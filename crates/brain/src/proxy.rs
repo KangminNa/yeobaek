@@ -1,0 +1,244 @@
+//! 모델 프록시. 모든 모델 호출이 지나는 한 출구다.
+//!
+//! 하는 일:
+//! - 역할마다 정한 회사·모델로 요청을 보낸다.
+//! - 패널 답을 차단 함수에 넘긴다([`crate::ask`], [`crate::collect`]).
+//! - 회사·모델별 사용량을 [`UsageSink`]에 남긴다.
+//!
+//! 하지 않는 일: 실패했을 때 다른 모델로 넘기기. 비용을 내는 곳과 데이터 경로가 바뀌므로 묻는다.
+//! 하루 한도는 자동 수집에만 걸리고, 6단계(차면 보내기)에서 붙인다.
+
+use std::fmt;
+
+use serde::Deserialize;
+use yeobaek_core::guard::GuardConfig;
+
+use crate::anthropic::AnthropicBrain;
+use crate::mock::MockBrain;
+use crate::{Answer, AskRequest, Brain, BrainError, CollectPacket, Usage};
+
+pub const DEFAULT_MODEL: &str = "anthropic/claude-opus-5-5";
+
+/// 역할. `/써줘`, 도표, 사진은 그 기능을 만드는 단계에서 더한다
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Role {
+    /// 패널 대화, 터미널 `ask`
+    Chat,
+    /// 차면 보내기
+    Auto,
+}
+
+/// `"회사/모델"`. 설정 파일의 `[models]` 값
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModelRef {
+    pub provider: String,
+    pub model: String,
+}
+
+impl ModelRef {
+    pub fn parse(s: &str) -> Result<Self, BrainError> {
+        match s.trim().split_once('/') {
+            Some((p, m)) if !p.is_empty() && !m.is_empty() => Ok(Self {
+                provider: p.to_string(),
+                model: m.to_string(),
+            }),
+            _ => Err(BrainError::Unavailable(format!(
+                "모델은 \"회사/모델\" 꼴로 적습니다: {s:?}"
+            ))),
+        }
+    }
+
+    /// 이 참조로 두뇌를 만든다. 모르는 회사면 실패한다(다른 회사로 바꾸지 않는다)
+    pub fn connect(&self) -> Result<Box<dyn Brain>, BrainError> {
+        match self.provider.as_str() {
+            "anthropic" => Ok(Box::new(AnthropicBrain::from_env(&self.model)?)),
+            "mock" => Ok(Box::new(MockBrain::default())),
+            other => Err(BrainError::Unavailable(format!(
+                "아직 연결하지 않은 회사입니다: {other}"
+            ))),
+        }
+    }
+}
+
+impl fmt::Display for ModelRef {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}/{}", self.provider, self.model)
+    }
+}
+
+/// 설정 파일 `[models]`. 비어 있으면 기본값
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct Models {
+    pub chat: String,
+    pub auto: String,
+}
+
+impl Default for Models {
+    fn default() -> Self {
+        Self {
+            chat: DEFAULT_MODEL.into(),
+            auto: DEFAULT_MODEL.into(),
+        }
+    }
+}
+
+/// 사용량을 받는 곳. 날짜를 정하고 저장하는 일은 받는 쪽이 한다(두뇌는 시계를 모른다)
+pub trait UsageSink {
+    fn record(&mut self, brain: &str, model: &str, usage: &Usage) -> Result<(), String>;
+}
+
+/// 사용량을 버리는 곳. 시험용
+pub struct NoUsage;
+
+impl UsageSink for NoUsage {
+    fn record(&mut self, _: &str, _: &str, _: &Usage) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+/// 프록시를 지난 답. 어느 두뇌가 답했는지 함께 돌려준다
+#[derive(Debug, Clone)]
+pub struct Routed {
+    pub answer: Answer,
+    pub brain: String,
+    pub model: String,
+}
+
+pub struct Proxy {
+    chat: Box<dyn Brain>,
+    auto: Box<dyn Brain>,
+    guard: GuardConfig,
+}
+
+impl Proxy {
+    pub fn connect(models: &Models) -> Result<Self, BrainError> {
+        Ok(Self::with_brains(
+            ModelRef::parse(&models.chat)?.connect()?,
+            ModelRef::parse(&models.auto)?.connect()?,
+        ))
+    }
+
+    pub fn with_brains(chat: Box<dyn Brain>, auto: Box<dyn Brain>) -> Self {
+        Self {
+            chat,
+            auto,
+            guard: GuardConfig::default(),
+        }
+    }
+
+    pub fn brain(&self, role: Role) -> &dyn Brain {
+        match role {
+            Role::Chat => self.chat.as_ref(),
+            Role::Auto => self.auto.as_ref(),
+        }
+    }
+
+    /// 그냥 물어보기. 차단 함수를 지나고, 사용량을 남긴다
+    pub fn ask(
+        &mut self,
+        req: &AskRequest,
+        sink: &mut dyn UsageSink,
+    ) -> Result<Routed, BrainError> {
+        let answer = crate::ask(self.chat.as_mut(), req, &self.guard)?;
+        finish(self.chat.as_ref(), answer, sink)
+    }
+
+    /// 차면 보내기. `draft`는 차단 함수의 비교용이고 두뇌로 가지 않는다
+    pub fn collect(
+        &mut self,
+        packet: &CollectPacket,
+        draft: &str,
+        sink: &mut dyn UsageSink,
+    ) -> Result<Routed, BrainError> {
+        let answer = crate::collect(self.auto.as_mut(), packet, draft, &self.guard)?;
+        finish(self.auto.as_ref(), answer, sink)
+    }
+}
+
+/// 사용량 기록이 실패해도 답은 돌려준다. 이미 돈을 낸 답을 버리지 않는다. 실패는 표준 오류로 알린다
+fn finish(
+    brain: &dyn Brain,
+    answer: Answer,
+    sink: &mut dyn UsageSink,
+) -> Result<Routed, BrainError> {
+    if let Err(e) = sink.record(brain.name(), brain.model(), &answer.usage) {
+        eprintln!("사용량을 기록하지 못했습니다: {e}");
+    }
+    Ok(Routed {
+        answer,
+        brain: brain.name().to_string(),
+        model: brain.model().to_string(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Default)]
+    struct Recorded(Vec<(String, String, Usage)>);
+
+    impl UsageSink for Recorded {
+        fn record(&mut self, brain: &str, model: &str, usage: &Usage) -> Result<(), String> {
+            self.0.push((brain.into(), model.into(), *usage));
+            Ok(())
+        }
+    }
+
+    fn mock_proxy() -> Proxy {
+        Proxy::connect(&Models {
+            chat: "mock/echo".into(),
+            auto: "mock/echo".into(),
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn parses_model_ref() {
+        let m = ModelRef::parse("anthropic/claude-opus-5-5").unwrap();
+        assert_eq!(m.provider, "anthropic");
+        assert_eq!(m.model, "claude-opus-5-5");
+        assert!(ModelRef::parse("claude-opus-5-5").is_err());
+        assert!(ModelRef::parse("anthropic/").is_err());
+    }
+
+    #[test]
+    fn unknown_provider_fails_instead_of_switching() {
+        let e = ModelRef::parse("nowhere/x")
+            .unwrap()
+            .connect()
+            .err()
+            .unwrap();
+        assert!(matches!(e, BrainError::Unavailable(_)));
+    }
+
+    #[test]
+    fn ask_goes_through_guard_and_records_usage() {
+        let mut p = mock_proxy();
+        let mut sink = Recorded::default();
+        let req = AskRequest {
+            question: "어때?".into(),
+            draft: "대규모 언어 모델은 긴 문맥에서 앞부분의 정보를 잘 활용하지 못하는 경향이 있다."
+                .into(),
+            ..Default::default()
+        };
+        let r = p.ask(&req, &mut sink).unwrap();
+        assert_eq!(r.answer.verdict.blocked.len(), 1);
+        assert_eq!(sink.0.len(), 1);
+        assert_eq!(sink.0[0].0, "mock");
+        assert_eq!(sink.0[0].2.input, 10);
+    }
+
+    #[test]
+    fn sink_failure_does_not_drop_answer() {
+        struct Broken;
+        impl UsageSink for Broken {
+            fn record(&mut self, _: &str, _: &str, _: &Usage) -> Result<(), String> {
+                Err("디스크 가득".into())
+            }
+        }
+        let mut p = mock_proxy();
+        assert!(p.ask(&AskRequest::default(), &mut Broken).is_ok());
+    }
+}

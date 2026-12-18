@@ -87,7 +87,7 @@ pub fn decide(cfg: &TriggerConfig, st: &TriggerState, now_ms: u64) -> Decision {
         waiting_on.push(Gate::Cooldown);
     }
     let send = waiting_on.is_empty();
-    let explore = send && cfg.explore_every > 0 && (st.calls + 1) % cfg.explore_every == 0;
+    let explore = send && cfg.explore_every > 0 && (st.calls + 1).is_multiple_of(cfg.explore_every);
     Decision {
         send,
         explore,

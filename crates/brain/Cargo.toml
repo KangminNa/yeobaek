@@ -1,6 +1,6 @@
 [package]
 name = "yeobaek-brain"
-description = "두뇌: collect()와 ask() 두 함수. 구현은 api, cli, mock."
+description = "두뇌: 모델 프록시(proxy)와 회사별 연결(anthropic, mock). 모든 모델 호출은 proxy를 지난다."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,3 +9,6 @@ publish.workspace = true
 [dependencies]
 yeobaek-core.workspace = true
 serde.workspace = true
+serde_json.workspace = true
+anthropic.workspace = true
+tokio.workspace = true

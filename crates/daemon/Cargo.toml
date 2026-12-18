@@ -11,7 +11,14 @@ name = "yeobaek"
 path = "src/main.rs"
 
 [dependencies]
+yeobaek-core.workspace = true
+yeobaek-brain.workspace = true
+yeobaek-store.workspace = true
 yeobaek-library.workspace = true
 clap.workspace = true
-# 쓰기 시작할 때 더한다: yeobaek-core·brain(3단계 ask), yeobaek-store·notify(4단계 watch),
-# keyring(5단계 login), toml(설정 파일)
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+dirs.workspace = true
+jiff.workspace = true
+# 쓰기 시작할 때 더한다: notify(6단계 watch), keyring(9단계 login)

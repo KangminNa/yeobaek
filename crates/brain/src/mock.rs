@@ -4,7 +4,7 @@
 use yeobaek_core::guard::{Item, ItemKind};
 use yeobaek_core::text::{char_len, sentences};
 
-use crate::{AskRequest, Brain, BrainError, CollectPacket};
+use crate::{AskRequest, Brain, BrainError, CollectPacket, Reply, Usage};
 
 #[derive(Debug, Default)]
 pub struct MockBrain {
@@ -16,14 +16,30 @@ impl Brain for MockBrain {
         "mock"
     }
 
-    fn collect(&mut self, packet: &CollectPacket) -> Result<Vec<Item>, BrainError> {
-        self.calls += 1;
-        Ok(items_for(&packet.recent.join("\n\n")))
+    fn model(&self) -> &str {
+        "echo"
     }
 
-    fn ask(&mut self, req: &AskRequest) -> Result<Vec<Item>, BrainError> {
+    fn collect(&mut self, packet: &CollectPacket) -> Result<Reply, BrainError> {
         self.calls += 1;
-        Ok(items_for(&req.draft))
+        Ok(reply(items_for(&packet.recent.join("\n\n"))))
+    }
+
+    fn ask(&mut self, req: &AskRequest) -> Result<Reply, BrainError> {
+        self.calls += 1;
+        Ok(reply(items_for(&req.draft)))
+    }
+}
+
+/// 시험용 두뇌도 사용량을 낸다(입력 10, 출력 5). 프록시의 기록 흐름을 네트워크 없이 시험하려고
+fn reply(items: Vec<Item>) -> Reply {
+    Reply {
+        items,
+        usage: Usage {
+            input: 10,
+            output: 5,
+            ..Default::default()
+        },
     }
 }
 

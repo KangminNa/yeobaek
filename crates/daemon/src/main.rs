@@ -4,6 +4,8 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
+
+mod ask;
 use yeobaek_library::Library;
 
 #[derive(Parser)]
@@ -25,6 +27,12 @@ enum Command {
     Watch { file: PathBuf },
     /// 무엇이든 묻는다. 답은 차단 함수를 거친다
     Ask {
+        /// 이 글의 초안, 옆의 목적.txt, 고정한 결정을 함께 보낸다
+        #[arg(long, short)]
+        file: Option<PathBuf>,
+        /// 이번만 쓸 모델("회사/모델"). 없으면 설정 파일의 [models] chat
+        #[arg(long, short)]
+        model: Option<String>,
         #[arg(required = true)]
         question: Vec<String>,
     },
@@ -54,7 +62,15 @@ fn main() -> ExitCode {
         } => library_init(root),
         Command::Login => not_yet(9, "login"),
         Command::Watch { file } => not_yet(6, &format!("watch {}", file.display())),
-        Command::Ask { question } => not_yet(3, &format!("ask {}", question.join(" "))),
+        Command::Ask {
+            file,
+            model,
+            question,
+        } => ask::run(ask::Args {
+            question: question.join(" "),
+            file,
+            model,
+        }),
         Command::Status => not_yet(5, "status"),
         Command::Mcp => not_yet(10, "mcp"),
         Command::Import { source } => not_yet(9, &format!("import {}", source.display())),

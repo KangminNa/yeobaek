@@ -91,6 +91,15 @@ CREATE TABLE IF NOT EXISTS usage (
 );
 "#;
 
+/// usage 표의 한 줄. `brain` 크레이트를 모르도록 숫자만 받는다
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct UsageRow {
+    pub input: u64,
+    pub output: u64,
+    pub cache_read: u64,
+    pub searches: u64,
+}
+
 pub struct Store {
     conn: Connection,
 }
@@ -118,6 +127,57 @@ impl Store {
         Ok(self.conn.last_insert_rowid())
     }
 
+    /// 사용량을 더한다. 같은 날·회사·모델이면 한 줄에 쌓는다
+    pub fn add_usage(&self, day: &str, brain: &str, model: &str, u: &UsageRow) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO usage (day, brain, model, input, output, cache_read, searches)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+             ON CONFLICT (day, brain, model) DO UPDATE SET
+                 input      = input      + excluded.input,
+                 output     = output     + excluded.output,
+                 cache_read = cache_read + excluded.cache_read,
+                 searches   = searches   + excluded.searches",
+            params![
+                day,
+                brain,
+                model,
+                u.input as i64,
+                u.output as i64,
+                u.cache_read as i64,
+                u.searches as i64
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// 그날의 사용량, 회사·모델별
+    pub fn usage_on(&self, day: &str) -> Result<Vec<(String, String, UsageRow)>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT brain, model, input, output, cache_read, searches
+             FROM usage WHERE day = ?1 ORDER BY brain, model",
+        )?;
+        let rows = stmt.query_map(params![day], |r| {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                UsageRow {
+                    input: r.get::<_, i64>(2)? as u64,
+                    output: r.get::<_, i64>(3)? as u64,
+                    cache_read: r.get::<_, i64>(4)? as u64,
+                    searches: r.get::<_, i64>(5)? as u64,
+                },
+            ))
+        })?;
+        rows.collect()
+    }
+
+    /// 고정한 결정, 고정한 순서대로. 원문 그대로 두뇌에 들어간다
+    pub fn pins(&self) -> Result<Vec<String>> {
+        let mut stmt = self.conn.prepare("SELECT text FROM pins ORDER BY id")?;
+        let rows = stmt.query_map([], |r| r.get(0))?;
+        rows.collect()
+    }
+
     pub fn event_count(&self, kind: &str) -> Result<i64> {
         self.conn.query_row(
             "SELECT COUNT(*) FROM events WHERE kind = ?1",
@@ -139,6 +199,29 @@ mod tests {
         s.append_event(2, kind::BLOCKED, "{}").unwrap();
         assert_eq!(s.event_count(kind::TRIGGER).unwrap(), 1);
         assert_eq!(s.event_count(kind::BLOCKED).unwrap(), 1);
+    }
+
+    #[test]
+    fn usage_adds_up_per_day_brain_model() {
+        let s = Store::open_in_memory().unwrap();
+        let one = UsageRow {
+            input: 100,
+            output: 20,
+            cache_read: 0,
+            searches: 1,
+        };
+        s.add_usage("2026-12-18", "anthropic", "claude-opus-5-5", &one)
+            .unwrap();
+        s.add_usage("2026-12-18", "anthropic", "claude-opus-5-5", &one)
+            .unwrap();
+        s.add_usage("2026-12-18", "mock", "echo", &one).unwrap();
+        s.add_usage("2026-12-19", "anthropic", "claude-opus-5-5", &one)
+            .unwrap();
+        let day = s.usage_on("2026-12-18").unwrap();
+        assert_eq!(day.len(), 2);
+        assert_eq!(day[0].0, "anthropic");
+        assert_eq!(day[0].2.input, 200);
+        assert_eq!(day[0].2.searches, 2);
     }
 
     #[test]
