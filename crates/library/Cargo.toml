@@ -1,0 +1,11 @@
+[package]
+name = "yeobaek-library"
+description = "서재: 뿌리 폴더, 가져오기, 본문 뽑기, FTS5 색인, 세션 가져오기"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+rusqlite.workspace = true
+blake3.workspace = true

@@ -1,0 +1,8 @@
+/target
+.DS_Store
+
+# 글 옆에 생기는 기록과 시험 중 만든 DB
+.yeobaek/
+*.db
+*.db-wal
+*.db-shm

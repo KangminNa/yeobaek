@@ -1,0 +1,17 @@
+[package]
+name = "yeobaek-daemon"
+description = "실행 파일 yeobaek: login, watch, ask, status, mcp, library, import"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "yeobaek"
+path = "src/main.rs"
+
+[dependencies]
+yeobaek-library.workspace = true
+clap.workspace = true
+# 쓰기 시작할 때 더한다: yeobaek-core·brain(3단계 ask), yeobaek-store·notify(4단계 watch),
+# keyring(5단계 login), toml(설정 파일)

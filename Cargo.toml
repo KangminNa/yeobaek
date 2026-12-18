@@ -1,0 +1,20 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+publish = false
+
+[workspace.dependencies]
+# 내부 크레이트. 패키지 이름이 `core`면 Rust 표준 `core`와 부딪혀서 `yeobaek-` 접두사를 붙인다.
+# 다른 크레이트가 쓰기 시작할 때 여기에 더한다(cargo가 안 쓰는 항목을 경고한다).
+yeobaek-core = { path = "crates/core" }
+yeobaek-library = { path = "crates/library" }
+
+serde = { version = "1", features = ["derive"] }
+blake3 = "1"
+rusqlite = { version = "0.37", features = ["bundled"] }
+clap = { version = "4", features = ["derive"] }

@@ -1,0 +1,116 @@
+//! 목적 파일. 빈칸 양식이고, 채운 칸만 쓴다. 비워둬도 시작된다.
+//! 원문(`raw`)을 그대로 들고 다니며 요약하지 않는다. 매 호출에 원문으로 들어간다.
+
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PurposeKind {
+    /// 논문
+    Paper,
+    /// 글
+    Essay,
+}
+
+pub const COMMON_FIELDS: &[&str] = &[
+    "누가 읽나",
+    "읽고 나서 무엇을",
+    "한 문장으로",
+    "다루지 않을 것",
+    "분량·마감·제출처",
+    "아직 확신 없는 것",
+];
+pub const PAPER_FIELDS: &[&str] = &["연구 질문", "기여"];
+pub const ESSAY_FIELDS: &[&str] = &["계기", "독자가 느낄 것"];
+
+/// 빈 목적 파일
+pub fn template(kind: PurposeKind) -> String {
+    let extra = match kind {
+        PurposeKind::Paper => PAPER_FIELDS,
+        PurposeKind::Essay => ESSAY_FIELDS,
+    };
+    let mut out = String::from("# 목적\n\n빈칸은 비워둬도 됩니다. 채운 칸만 씁니다.\n");
+    for f in COMMON_FIELDS.iter().chain(extra) {
+        out.push_str("\n## ");
+        out.push_str(f);
+        out.push_str("\n\n");
+    }
+    out
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Purpose {
+    /// 사용자가 쓴 그대로
+    pub raw: String,
+    /// 채운 칸만 (이름, 내용)
+    pub fields: Vec<(String, String)>,
+}
+
+impl Purpose {
+    pub fn parse(raw: &str) -> Self {
+        let mut fields = Vec::new();
+        let mut current: Option<(String, Vec<&str>)> = None;
+        for line in raw.lines() {
+            if let Some(name) = line.strip_prefix("## ") {
+                if let Some((n, body)) = current.take() {
+                    push_field(&mut fields, n, &body);
+                }
+                current = Some((name.trim().to_string(), Vec::new()));
+            } else if let Some((_, body)) = current.as_mut() {
+                body.push(line);
+            }
+        }
+        if let Some((n, body)) = current.take() {
+            push_field(&mut fields, n, &body);
+        }
+        Purpose {
+            raw: raw.to_string(),
+            fields,
+        }
+    }
+
+    pub fn get(&self, name: &str) -> Option<&str> {
+        self.fields
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, v)| v.as_str())
+    }
+
+    pub fn is_blank(&self) -> bool {
+        self.fields.is_empty()
+    }
+}
+
+fn push_field(fields: &mut Vec<(String, String)>, name: String, body: &[&str]) {
+    let text = body.join("\n").trim().to_string();
+    if !text.is_empty() {
+        fields.push((name, text));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn blank_template_parses_as_blank() {
+        let p = Purpose::parse(&template(PurposeKind::Paper));
+        assert!(p.is_blank());
+        assert!(p.raw.contains("## 연구 질문"));
+    }
+
+    #[test]
+    fn filled_fields_are_read_and_raw_is_untouched() {
+        let raw = template(PurposeKind::Essay).replace(
+            "## 한 문장으로\n\n",
+            "## 한 문장으로\n\n글쓰기는 생각하는 일이다.\n  두 번째 줄\n",
+        );
+        let p = Purpose::parse(&raw);
+        assert_eq!(
+            p.get("한 문장으로"),
+            Some("글쓰기는 생각하는 일이다.\n  두 번째 줄")
+        );
+        assert_eq!(p.get("계기"), None);
+        assert_eq!(p.raw, raw);
+    }
+}

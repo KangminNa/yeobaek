@@ -1,0 +1,10 @@
+[package]
+name = "yeobaek-store"
+description = "글별 기록(SQLite): events, cards, claims, pins, purpose_versions, sessions, usage"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+rusqlite.workspace = true

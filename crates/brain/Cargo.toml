@@ -1,0 +1,11 @@
+[package]
+name = "yeobaek-brain"
+description = "두뇌: collect()와 ask() 두 함수. 구현은 api, cli, mock."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+yeobaek-core.workspace = true
+serde.workspace = true
