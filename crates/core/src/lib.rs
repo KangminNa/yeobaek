@@ -2,6 +2,7 @@
 //! 시간은 늘 인자(`now_ms`)로 받는다. 그래서 정책을 모델 없이, 시계 없이 시험할 수 있다.
 
 pub mod card;
+pub mod edit;
 pub mod guard;
 pub mod purpose;
 pub mod signal;

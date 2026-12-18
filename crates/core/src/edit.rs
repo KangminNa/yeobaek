@@ -1,0 +1,359 @@
+//! 편집기에서 온 편집을 신호로 바꾼다.
+//!
+//! 편집기는 조합이 끝난 글자만 보낸다(한글 조합 중 입력과 자모 지우기는 편집기 쪽에서 거른다).
+//! 여기서는 받은 편집으로 본문 사본을 따라가며 "썼다 지운 표현", "오래 멈춤", "문단 완성"을 찾는다.
+//! 붙여넣기, 끌어넣기, 되돌리기는 사람이 쓴 것이 아니므로 신호를 만들지 않는다.
+//!
+//! 위치(`pos`)는 편집기 좌표, 즉 UTF-16 코드 단위다. 웹 편집기가 그렇게 세기 때문이다.
+
+use serde::{Deserialize, Serialize};
+
+use crate::signal::{Signal, Weights};
+use crate::text::char_len;
+
+/// 편집이 어떻게 들어왔나
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Via {
+    /// 타이핑(조합이 끝난 글자)
+    Type,
+    /// 지우기
+    Delete,
+    Paste,
+    Drop,
+    Undo,
+    Redo,
+    Other,
+}
+
+impl Via {
+    /// 사람이 이 자리에서 쓴 것인가. 신호는 사람이 쓴 것에서만 나온다
+    pub fn is_human(self) -> bool {
+        matches!(self, Via::Type | Via::Delete)
+    }
+}
+
+/// 편집 하나. `deleted`는 지운 원문이다. 이 글은 사용자 컴퓨터 밖으로 나가지 않는다
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Edit {
+    pub at_ms: u64,
+    /// 편집 시작 위치(UTF-16)
+    pub pos: usize,
+    pub deleted: String,
+    pub inserted: String,
+    pub via: Via,
+}
+
+/// 편집을 적용할 수 없다. 편집기와 사본이 어긋났다는 뜻이다
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutOfSync {
+    pub pos: usize,
+}
+
+/// 이어서 지우는 중인 구간
+#[derive(Debug, Clone, Default)]
+struct DeleteRun {
+    /// 지운 글, 본문 순서대로
+    text: String,
+    /// 지금 구간의 시작 위치(UTF-16)
+    pos: usize,
+}
+
+/// 본문 사본과 지우기 구간을 들고 신호를 만든다
+#[derive(Debug, Clone)]
+pub struct Tracker {
+    doc: String,
+    weights: Weights,
+    last_at: Option<u64>,
+    run: Option<DeleteRun>,
+}
+
+impl Tracker {
+    pub fn new(doc: impl Into<String>, weights: Weights) -> Self {
+        Self {
+            doc: doc.into(),
+            weights,
+            last_at: None,
+            run: None,
+        }
+    }
+
+    pub fn doc(&self) -> &str {
+        &self.doc
+    }
+
+    /// 저장할 때 편집기의 본문과 맞춘다. 어긋났으면 `true`
+    pub fn resync(&mut self, doc: &str) -> bool {
+        let drifted = self.doc != doc;
+        if drifted {
+            self.doc = doc.to_string();
+            self.run = None;
+        }
+        drifted
+    }
+
+    /// 편집 하나를 적용하고, 생긴 신호를 돌려준다
+    pub fn apply(&mut self, e: &Edit) -> Result<Vec<Signal>, OutOfSync> {
+        let mut out = Vec::new();
+
+        if let Some(last) = self.last_at {
+            let gap = e.at_ms.saturating_sub(last);
+            if gap >= self.weights.long_pause_ms {
+                out.extend(self.close_run());
+                out.push(Signal::LongPause { ms: gap });
+            }
+        }
+        self.last_at = Some(e.at_ms);
+
+        let start = byte_at(&self.doc, e.pos).ok_or(OutOfSync { pos: e.pos })?;
+        let end = start + e.deleted.len();
+        if self.doc.get(start..end) != Some(e.deleted.as_str()) {
+            return Err(OutOfSync { pos: e.pos });
+        }
+        self.doc.replace_range(start..end, &e.inserted);
+
+        if !e.via.is_human() {
+            out.extend(self.close_run());
+            return Ok(out);
+        }
+
+        if !e.deleted.is_empty() {
+            self.extend_run(e, &mut out);
+        }
+        if !e.inserted.is_empty() {
+            // 지운 자리에 바로 쳐도(선택 후 타이핑) 지우기는 끝난 것이다
+            out.extend(self.close_run());
+            if e.inserted.contains('\n') && ends_paragraph(&self.doc[..start + e.inserted.len()]) {
+                out.push(Signal::ParagraphDone);
+            }
+        }
+        Ok(out)
+    }
+
+    /// 입력이 멈췄다. 이어서 지우던 구간을 닫는다
+    pub fn idle(&mut self) -> Vec<Signal> {
+        self.close_run().into_iter().collect()
+    }
+
+    fn extend_run(&mut self, e: &Edit, out: &mut Vec<Signal>) {
+        let len = utf16_len(&e.deleted);
+        match &mut self.run {
+            // 뒤로 지우기(Backspace): 지운 글이 구간 앞에 붙는다
+            Some(run) if e.pos + len == run.pos => {
+                run.text.insert_str(0, &e.deleted);
+                run.pos = e.pos;
+            }
+            // 앞으로 지우기(Delete): 같은 자리에서 뒤 글자가 지워진다
+            Some(run) if e.pos == run.pos => run.text.push_str(&e.deleted),
+            _ => {
+                out.extend(self.close_run());
+                self.run = Some(DeleteRun {
+                    text: e.deleted.clone(),
+                    pos: e.pos,
+                });
+            }
+        }
+    }
+
+    /// 구간을 닫는다. 짧은 지우기(오타 고치기)는 신호가 아니다
+    fn close_run(&mut self) -> Option<Signal> {
+        let run = self.run.take()?;
+        let text = run.text.trim().to_string();
+        (char_len(&text) >= self.weights.deleted_min_chars).then_some(Signal::Deleted { text })
+    }
+}
+
+/// 커서 앞 글이 "내용 있는 줄 + 빈 줄 + 지금 줄(비어 있음)"로 끝나면 문단이 막 끝났다.
+/// 빈 줄을 더 쳐도 다시 세지 않는다
+fn ends_paragraph(before: &str) -> bool {
+    let lines: Vec<&str> = before.rsplitn(4, '\n').collect();
+    // rsplitn은 뒤에서부터: [지금 줄, 빈 줄, 앞 문단의 마지막 줄, ...]
+    lines.len() >= 3
+        && lines[0].trim().is_empty()
+        && lines[1].trim().is_empty()
+        && !lines[2].trim().is_empty()
+}
+
+/// UTF-16 위치를 바이트 위치로. 글자 가운데를 가리키면 `None`
+fn byte_at(s: &str, pos16: usize) -> Option<usize> {
+    let mut seen = 0;
+    for (i, c) in s.char_indices() {
+        if seen == pos16 {
+            return Some(i);
+        }
+        seen += c.len_utf16();
+        if seen > pos16 {
+            return None;
+        }
+    }
+    (seen == pos16).then_some(s.len())
+}
+
+fn utf16_len(s: &str) -> usize {
+    s.encode_utf16().count()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tracker(doc: &str) -> Tracker {
+        Tracker::new(doc, Weights::default())
+    }
+
+    fn typed(at: u64, pos: usize, s: &str) -> Edit {
+        Edit {
+            at_ms: at,
+            pos,
+            deleted: String::new(),
+            inserted: s.into(),
+            via: Via::Type,
+        }
+    }
+
+    fn deleted(at: u64, pos: usize, s: &str) -> Edit {
+        Edit {
+            at_ms: at,
+            pos,
+            deleted: s.into(),
+            inserted: String::new(),
+            via: Via::Delete,
+        }
+    }
+
+    /// 한 글자씩 뒤로 지운다
+    fn backspace_all(t: &mut Tracker, at: u64, end: usize, s: &str) -> Vec<Signal> {
+        let mut out = Vec::new();
+        let chars: Vec<char> = s.chars().collect();
+        let mut pos = end;
+        for (i, c) in chars.iter().rev().enumerate() {
+            pos -= c.len_utf16();
+            out.extend(
+                t.apply(&deleted(at + i as u64, pos, &c.to_string()))
+                    .unwrap(),
+            );
+        }
+        out
+    }
+
+    #[test]
+    fn applies_edits_with_utf16_positions() {
+        let mut t = tracker("가나다");
+        t.apply(&typed(0, 1, "x")).unwrap();
+        assert_eq!(t.doc(), "가x나다");
+        // 이모지는 UTF-16으로 2칸
+        let mut t = tracker("😀가");
+        t.apply(&typed(0, 2, "y")).unwrap();
+        assert_eq!(t.doc(), "😀y가");
+        assert!(t.apply(&typed(0, 1, "z")).is_err(), "이모지 가운데");
+    }
+
+    #[test]
+    fn wrong_deleted_text_is_out_of_sync() {
+        let mut t = tracker("가나다");
+        assert_eq!(t.apply(&deleted(0, 0, "나")), Err(OutOfSync { pos: 0 }));
+    }
+
+    #[test]
+    fn backspacing_a_phrase_is_one_deleted_signal() {
+        let phrase = "아마도 그럴 것이다";
+        let mut t = tracker(phrase);
+        let mut sig = backspace_all(&mut t, 0, phrase.encode_utf16().count(), phrase);
+        sig.extend(t.idle());
+        assert_eq!(
+            sig,
+            vec![Signal::Deleted {
+                text: phrase.into()
+            }]
+        );
+        assert_eq!(t.doc(), "");
+    }
+
+    #[test]
+    fn fixing_a_typo_is_not_a_signal() {
+        let mut t = tracker("오타타");
+        let sig = t.apply(&deleted(0, 2, "타")).unwrap();
+        assert!(sig.is_empty());
+        assert!(t.idle().is_empty());
+    }
+
+    #[test]
+    fn forward_delete_joins_the_run() {
+        let mut t = tracker("지울 문장을 앞에서부터");
+        let mut sig = Vec::new();
+        for c in "지울 문장을 앞에서".chars() {
+            sig.extend(t.apply(&deleted(0, 0, &c.to_string())).unwrap());
+        }
+        sig.extend(t.idle());
+        assert_eq!(
+            sig,
+            vec![Signal::Deleted {
+                text: "지울 문장을 앞에서".into()
+            }]
+        );
+    }
+
+    #[test]
+    fn typing_closes_the_run() {
+        let phrase = "확실하지 않은 주장";
+        let mut t = tracker(phrase);
+        let n = phrase.encode_utf16().count();
+        let mut sig = backspace_all(&mut t, 0, n, phrase);
+        sig.extend(t.apply(&typed(10, 0, "다른")).unwrap());
+        assert_eq!(sig.len(), 1);
+        assert!(t.idle().is_empty());
+    }
+
+    #[test]
+    fn pasted_or_undone_text_makes_no_signal() {
+        let mut t = tracker("");
+        let mut e = typed(0, 0, "첫 문단입니다.\n\n");
+        e.via = Via::Paste;
+        assert!(t.apply(&e).unwrap().is_empty());
+        let mut u = deleted(1, 0, "첫 문단입니다.\n\n");
+        u.via = Via::Undo;
+        assert!(t.apply(&u).unwrap().is_empty());
+        assert_eq!(t.doc(), "");
+    }
+
+    #[test]
+    fn second_enter_after_text_finishes_paragraph_once() {
+        let mut t = tracker("주장 하나.");
+        let n = t.doc().encode_utf16().count();
+        assert!(t.apply(&typed(0, n, "\n")).unwrap().is_empty());
+        assert_eq!(
+            t.apply(&typed(1, n + 1, "\n")).unwrap(),
+            vec![Signal::ParagraphDone]
+        );
+        assert!(t.apply(&typed(2, n + 2, "\n")).unwrap().is_empty());
+    }
+
+    #[test]
+    fn long_pause_is_a_signal() {
+        let mut t = tracker("");
+        t.apply(&typed(0, 0, "가")).unwrap();
+        let sig = t.apply(&typed(31_000, 1, "나")).unwrap();
+        assert_eq!(sig, vec![Signal::LongPause { ms: 31_000 }]);
+        assert!(t.apply(&typed(32_000, 2, "다")).unwrap().is_empty());
+    }
+
+    /// 화면(ui/src/input.ts)이 보내는 모양 그대로 읽힌다
+    #[test]
+    fn reads_edits_as_the_ui_sends_them() {
+        let json = r#"[{"at_ms":1734500000000,"pos":7,"deleted":"","inserted":"할","via":"type"},
+                       {"at_ms":1734500000001,"pos":9,"deleted":"k","inserted":"","via":"delete"},
+                       {"at_ms":1734500000002,"pos":0,"deleted":"","inserted":"붙여넣은 글","via":"paste"}]"#;
+        let edits: Vec<Edit> = serde_json::from_str(json).unwrap();
+        assert_eq!(edits[0].inserted, "할");
+        assert_eq!(edits[1].via, Via::Delete);
+        assert_eq!(edits[2].via, Via::Paste);
+    }
+
+    #[test]
+    fn resync_reports_drift() {
+        let mut t = tracker("가");
+        assert!(!t.resync("가"));
+        assert!(t.resync("가나"));
+        assert_eq!(t.doc(), "가나");
+    }
+}

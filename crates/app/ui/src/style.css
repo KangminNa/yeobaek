@@ -1,0 +1,48 @@
+:root {
+  --ink: #1f1f1f;
+  --muted: #8a8580;
+  --paper: #fbfaf7;
+  --rule: #e6e2da;
+  --accent: #6b5e4b;
+  font-family: "Pretendard", "Apple SD Gothic Neo", "Noto Sans KR", system-ui, sans-serif;
+  color: var(--ink);
+  background: var(--paper);
+}
+
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; }
+body { display: flex; flex-direction: column; }
+
+.bar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--rule);
+  font-size: 13px;
+}
+.bar button {
+  font: inherit;
+  padding: 4px 12px;
+  border: 1px solid var(--rule);
+  border-radius: 6px;
+  background: white;
+  cursor: pointer;
+}
+.title { flex: 1; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.saved { color: var(--accent); }
+
+.layout { flex: 1; display: grid; grid-template-columns: 1fr 280px; min-height: 0; }
+
+.editor { min-height: 0; overflow: auto; }
+.editor .cm-editor { height: 100%; }
+.editor .cm-editor.cm-focused { outline: none; }
+.editor .cm-scroller { font-family: inherit; line-height: 1.9; }
+.editor .cm-content { max-width: 720px; margin: 0 auto; padding: 48px 32px 30vh; font-size: 17px; }
+
+.panel { border-left: 1px solid var(--rule); padding: 20px; font-size: 13px; overflow: auto; }
+.panel h2 { font-size: 13px; margin: 0 0 12px; color: var(--muted); font-weight: 600; }
+.panel dl { display: grid; grid-template-columns: auto 1fr; gap: 6px 12px; margin: 0; }
+.panel dt { color: var(--muted); }
+.panel dd { margin: 0; }
+.panel .note { color: var(--muted); margin-top: 24px; }

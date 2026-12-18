@@ -1,0 +1,135 @@
+// 여백 화면: 가운데 편집기, 옆 패널.
+// 편집은 모아서 1초마다 앱에 보낸다. 4초 동안 입력이 없으면 "멈춤"을 알린다(지우던 구간이 닫힌다).
+// 패널은 타이핑 중에 바꾸지 않고, 멈췄을 때만 바꾼다.
+
+import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
+import { EditorState } from "@codemirror/state";
+import { EditorView, keymap, placeholder } from "@codemirror/view";
+
+import * as backend from "./backend";
+import type { Edit } from "./input";
+import { recorder } from "./recorder";
+
+const FLUSH_MS = 1_000;
+const IDLE_MS = 4_000;
+
+const $ = (id: string) => document.getElementById(id)!;
+
+let queue: Edit[] = [];
+let lastInput = 0;
+let idleSent = true;
+let dirty = false;
+let opened = false;
+let latest: backend.Status = { weight: 0, signals: 0, out_of_sync: false };
+
+const view = new EditorView({
+  parent: $("editor"),
+  state: newState(""),
+});
+
+function newState(doc: string): EditorState {
+  return EditorState.create({
+    doc,
+    extensions: [
+      history(),
+      keymap.of([
+        { key: "Mod-s", preventDefault: true, run: () => (void save(), true) },
+        { key: "Mod-o", preventDefault: true, run: () => (void openPicked(), true) },
+        ...defaultKeymap,
+        ...historyKeymap,
+      ]),
+      EditorView.lineWrapping,
+      EditorView.contentAttributes.of({ spellcheck: "false", lang: "ko" }),
+      placeholder("여기에 씁니다. 문장은 당신이 씁니다."),
+      EditorState.readOnly.of(!opened),
+      recorder((edits) => {
+        queue.push(...edits);
+        lastInput = Date.now();
+        idleSent = false;
+        setDirty(true);
+      }),
+    ],
+  });
+}
+
+async function flush(idleAt: number | null) {
+  if (!opened || (queue.length === 0 && idleAt === null)) return;
+  const batch = queue;
+  queue = [];
+  try {
+    latest = await backend.recordEdits(batch, idleAt);
+    if (latest.out_of_sync) latest = await backend.resync(view.state.doc.toString());
+  } catch (e) {
+    queue = batch.concat(queue); // 다음에 다시 보낸다
+    showState(`기록 실패: ${e}`);
+    return;
+  }
+  if (idleAt !== null) render();
+}
+
+setInterval(() => {
+  const now = Date.now();
+  if (!idleSent && now - lastInput >= IDLE_MS) {
+    idleSent = true;
+    void flush(now);
+  } else if (queue.length > 0) {
+    void flush(null);
+  }
+}, FLUSH_MS);
+
+async function openPicked() {
+  const path = await backend.pickDoc();
+  if (path) await openPath(path);
+}
+
+async function openPath(path: string) {
+  if (dirty && !confirm("저장하지 않은 내용이 있습니다. 그래도 열까요?")) return;
+  await flush(null);
+  try {
+    const doc = await backend.openDoc(path);
+    opened = true;
+    queue = [];
+    view.setState(newState(doc.text));
+    $("title").textContent = doc.path;
+    setDirty(false);
+    latest = { weight: 0, signals: 0, out_of_sync: false };
+    render();
+    view.focus();
+  } catch (e) {
+    showState(`열지 못했습니다: ${e}`);
+  }
+}
+
+async function save() {
+  if (!opened) return;
+  await flush(null);
+  try {
+    latest = await backend.saveDoc(view.state.doc.toString());
+    setDirty(false);
+    render();
+  } catch (e) {
+    showState(`저장하지 못했습니다: ${e}`);
+  }
+}
+
+function setDirty(d: boolean) {
+  dirty = d;
+  $("saved").textContent = opened ? (d ? "고침" : "저장됨") : "";
+}
+
+function render() {
+  $("weight").textContent = latest.weight.toFixed(1);
+  showState(latest.out_of_sync ? "본문을 다시 맞췄습니다" : "기록 중");
+}
+
+function showState(s: string) {
+  $("state").textContent = s;
+}
+
+$("open").addEventListener("click", () => void openPicked());
+window.addEventListener("beforeunload", (e) => {
+  if (dirty) e.preventDefault();
+});
+
+// 시험에서 화면을 다루려고 연다(배포판에서도 해가 없다: 같은 창 안의 함수일 뿐이다)
+Object.assign(window, { yeobaek: { view, openPath, save, flush } });

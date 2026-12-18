@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "메인 창. 파일은 앱(Rust)만 읽고 쓴다. 화면에는 열기 대화상자만 연다",
+  "windows": ["main"],
+  "permissions": ["core:default", "dialog:allow-open"]
+}

@@ -20,6 +20,10 @@ pub mod kind {
     pub const ANSWER: &str = "answer";
     pub const BLOCKED: &str = "blocked";
     pub const COMPACTION: &str = "compaction";
+    pub const PASTE: &str = "paste";
+    /// 문단 완성 외의 신호(썼다 지운 표현, 오래 멈춤)
+    pub const SIGNAL: &str = "signal";
+    pub const SAVE: &str = "save";
 }
 
 const SCHEMA: &str = r#"
@@ -127,6 +131,24 @@ impl Store {
         Ok(self.conn.last_insert_rowid())
     }
 
+    /// 이벤트 여러 개를 한 트랜잭션으로 더한다. 키 입력처럼 잦은 기록용
+    pub fn append_events<'a>(
+        &self,
+        events: impl IntoIterator<Item = (u64, &'a str, String)>,
+    ) -> Result<usize> {
+        let tx = self.conn.unchecked_transaction()?;
+        let mut n = 0;
+        {
+            let mut stmt = tx.prepare("INSERT INTO events (at, kind, data) VALUES (?1, ?2, ?3)")?;
+            for (at, kind, data) in events {
+                stmt.execute(params![at as i64, kind, data])?;
+                n += 1;
+            }
+        }
+        tx.commit()?;
+        Ok(n)
+    }
+
     /// 사용량을 더한다. 같은 날·회사·모델이면 한 줄에 쌓는다
     pub fn add_usage(&self, day: &str, brain: &str, model: &str, u: &UsageRow) -> Result<()> {
         self.conn.execute(
@@ -199,6 +221,18 @@ mod tests {
         s.append_event(2, kind::BLOCKED, "{}").unwrap();
         assert_eq!(s.event_count(kind::TRIGGER).unwrap(), 1);
         assert_eq!(s.event_count(kind::BLOCKED).unwrap(), 1);
+    }
+
+    #[test]
+    fn batch_of_events_is_recorded_together() {
+        let s = Store::open_in_memory().unwrap();
+        let batch = vec![
+            (1, kind::EDIT, "{}".to_string()),
+            (2, kind::EDIT, "{}".to_string()),
+            (3, kind::SIGNAL, "{}".to_string()),
+        ];
+        assert_eq!(s.append_events(batch).unwrap(), 3);
+        assert_eq!(s.event_count(kind::EDIT).unwrap(), 2);
     }
 
     #[test]

@@ -8,23 +8,45 @@ AI를 얼마나 쓸지는 쓰는 사람이 정하고, 여백은 그것을 재거
 
 ## 빌드
 
-Rust stable(1.85 이상)이 필요하다.
+Rust stable(1.94.1 이상)과 Node.js 20 이상이 필요하다. 리눅스는 WebKitGTK 개발 패키지도 필요하다
+(`libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev`). macOS는 Xcode 명령줄 도구만 있으면 된다.
 
 ```bash
 cargo test --workspace
-cargo run -p yeobaek-daemon -- --help
+(cd crates/app/ui && npm install && npm test)
 ```
+
+## 데스크톱 앱
+
+```bash
+cd crates/app/ui && npm install
+npx tauri dev          # 개발: 화면을 고치면 바로 바뀐다
+npx tauri build        # 배포판(.app, .dmg 등)
+```
+
+`열기`(⌘O)로 글 파일(`글/<제목>/본문.txt`)을 열고 ⌘S로 저장한다. 기록은 글 옆 `.yeobaek/본문.txt.db`에 남는다.
+
+## 터미널
+
+```bash
+cargo run -p yeobaek-daemon -- ask -f 글/첫글/본문.txt 이 문단 근거가 충분해?
+cargo run -p yeobaek-daemon -- ask -m mock/echo 네트워크 없이 시험
+```
+
+키는 `ant auth login` 또는 `ANTHROPIC_API_KEY`(키체인은 9단계).
 
 ## 크레이트
 
 | 크레이트 | 하는 일 |
 | --- | --- |
-| `yeobaek-core` | 문단, 유사도, 신호, 트리거, 차단 함수, 목적. 순수 함수 |
-| `yeobaek-brain` | `Brain` trait, 시험용 두뇌. 출력은 늘 차단 함수를 지난다 |
+| `yeobaek-core` | 문단, 유사도, 신호, 편집→신호, 트리거, 차단 함수, 목적. 순수 함수 |
+| `yeobaek-brain` | 모델 프록시, Anthropic 연결, 시험용 두뇌. 출력은 늘 차단 함수를 지난다 |
 | `yeobaek-store` | 글별 기록(SQLite). 이벤트는 append-only |
 | `yeobaek-library` | 서재 뿌리와 색인(FTS5) |
+| `yeobaek-app` | 데스크톱 앱(Tauri 2). 화면은 `crates/app/ui`(TypeScript, CodeMirror 6) |
 | `yeobaek-daemon` | 실행 파일 `yeobaek` |
 
 ## 지금 상태
 
-개발 순서 1~2단계의 뼈대. `yeobaek library init`만 동작하고, 나머지 명령은 몇 단계에서 만드는지 알려주고 끝난다.
+개발 순서 4단계까지. 데스크톱 앱에서 글을 열고 저장하며, 키 입력과 신호(썼다 지운 표현, 오래 멈춤, 문단 완성)가 기록된다.
+패널(5단계)과 자동 수집(6단계)은 아직 없다.

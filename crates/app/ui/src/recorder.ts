@@ -1,0 +1,52 @@
+// 편집기에 붙어 편집을 모은다.
+//
+// 한글 조합: 조합이 시작될 때 본문을 찍어 두고, 조합 중의 트랜잭션은 건너뛴다.
+// 조합이 끝나면 찍어 둔 본문과 지금 본문을 비교해 편집 하나만 낸다.
+// 그래서 "ㅎ → 하 → 한"이나 자모 지우기는 기록되지 않고, 조합이 끝난 "한"만 남는다.
+
+import type { Extension } from "@codemirror/state";
+import { EditorView, ViewPlugin, type ViewUpdate } from "@codemirror/view";
+
+import { diff, editsOf, viaOf, type Edit } from "./input";
+
+export function recorder(onEdits: (edits: Edit[]) => void, now: () => number = Date.now): Extension {
+  return ViewPlugin.fromClass(
+    class {
+      /** 조합이 시작될 때의 본문. 조합 중이 아니면 null */
+      snapshot: string | null = null;
+      readonly onEnd: () => void;
+
+      constructor(readonly view: EditorView) {
+        this.onEnd = () => setTimeout(() => this.finish(), 0);
+        view.contentDOM.addEventListener("compositionend", this.onEnd);
+      }
+
+      update(u: ViewUpdate) {
+        const composing = u.view.composing || u.view.compositionStarted;
+        for (const tr of u.transactions) {
+          if (!tr.docChanged) continue;
+          if (this.snapshot !== null) continue; // 조합 중: 끝날 때 한 번에 낸다
+          if (composing || tr.isUserEvent("input.type.compose")) {
+            this.snapshot = tr.startState.doc.toString();
+            continue;
+          }
+          const via = viaOf(tr);
+          if (via) onEdits(editsOf(tr, via, now()));
+        }
+        if (!composing) this.finish();
+      }
+
+      finish() {
+        if (this.snapshot === null) return;
+        if (this.view.composing || this.view.compositionStarted) return;
+        const e = diff(this.snapshot, this.view.state.doc.toString(), now());
+        this.snapshot = null;
+        if (e) onEdits([e]);
+      }
+
+      destroy() {
+        this.view.contentDOM.removeEventListener("compositionend", this.onEnd);
+      }
+    },
+  );
+}

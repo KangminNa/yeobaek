@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>여백</title>
+    <link rel="stylesheet" href="/src/style.css" />
+  </head>
+  <body>
+    <header class="bar">
+      <button id="open" type="button">열기</button>
+      <span id="title" class="title">글을 여세요</span>
+      <span id="saved" class="saved"></span>
+    </header>
+    <main class="layout">
+      <section id="editor" class="editor" aria-label="본문"></section>
+      <aside class="panel" aria-label="패널">
+        <h2>지금</h2>
+        <dl>
+          <dt>쌓인 신호</dt>
+          <dd id="weight">0</dd>
+          <dt>상태</dt>
+          <dd id="state">—</dd>
+        </dl>
+        <p class="note">패널은 5단계에서 채웁니다.</p>
+      </aside>
+    </main>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
