@@ -13,7 +13,8 @@ use yeobaek_core::guard::{Item, ItemKind};
 use yeobaek_core::text::{char_len, sentences};
 
 use crate::{
-    AskRequest, Brain, BrainError, CardDraft, CollectPacket, Collected, Reply, SourceDraft, Usage,
+    AskRequest, Brain, BrainError, CardDraft, CollectPacket, Collected, Made, MakeRequest, Reply,
+    SourceDraft, Usage,
 };
 
 /// 시험 쪽에 있어야 하는 구절
@@ -89,6 +90,25 @@ impl Brain for MockBrain {
             usage: Usage {
                 searches: 1,
                 ..reply(vec![]).usage
+            },
+        })
+    }
+
+    /// 요청을 그대로 드러내는 글을 쓴다(무엇이 갔는지 시험에서 보이게)
+    fn make(&mut self, req: &MakeRequest) -> Result<Made, BrainError> {
+        self.calls += 1;
+        let ask = req.instruction.trim();
+        let text = match (&req.target, &req.previous) {
+            (_, Some(p)) => format!("{} ({ask}에 맞춰 고침)", p.text),
+            (Some(t), None) => format!("{} ({ask}에 맞춰 다듬음)", t.trim()),
+            (None, None) => format!("시험 두뇌가 쓴 문단입니다. 요청은 \"{ask}\"였습니다."),
+        };
+        Ok(Made {
+            text,
+            usage: Usage {
+                input: 10,
+                output: 5,
+                ..Default::default()
             },
         })
     }

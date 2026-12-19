@@ -5,6 +5,7 @@
 //! [models]
 //! chat = "anthropic/claude-opus-5-5"
 //! auto = "anthropic/claude-opus-5-5"
+//! make = "anthropic/claude-opus-5-5"   # /써줘
 //!
 //! [budget]               # 자동 수집(차면 보내기)에만 걸린다. 직접 묻기는 막지 않는다
 //! auto_tokens_per_day = 200000

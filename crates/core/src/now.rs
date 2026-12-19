@@ -74,6 +74,9 @@ pub struct Next {
 
 pub struct Input<'a> {
     pub doc: &'a str,
+    /// 사람이 쓴 글만 남긴 본문(`provenance::Provenance::mask`). 초점 낱말은 여기서 뽑는다.
+    /// AI가 쓴 문단의 낱말이 초점이 되면 자료 수집이 AI 글을 따라간다
+    pub human: &'a str,
     pub purpose: &'a Purpose,
     pub hesitations: &'a [Hesitation],
     pub typed_today: usize,
@@ -83,7 +86,7 @@ pub struct Input<'a> {
 
 pub fn compute(i: &Input) -> Now {
     Now {
-        focus: keyword::top(&last_paragraphs(i.doc, FOCUS_PARAGRAPHS), FOCUS_WORDS),
+        focus: keyword::top(&last_paragraphs(i.human, FOCUS_PARAGRAPHS), FOCUS_WORDS),
         hesitations: i.hesitations.iter().rev().cloned().collect(),
         purpose: purpose_fit(i.purpose, &last_paragraphs(i.doc, PURPOSE_PARAGRAPHS)),
         today: Today {
@@ -157,6 +160,7 @@ mod tests {
         let d = decide(&TriggerConfig::default(), &st, 10_000);
         compute(&Input {
             doc,
+            human: doc,
             purpose: p,
             hesitations: &[],
             typed_today: 120,

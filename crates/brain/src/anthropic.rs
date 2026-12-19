@@ -19,7 +19,9 @@ use anthropic::types::messages::{
 };
 use anthropic::{ApiErrorKind, CallError, Client};
 
-use crate::{AskRequest, Brain, BrainError, CollectPacket, Collected, Reply, Usage, wire};
+use crate::{
+    AskRequest, Brain, BrainError, CollectPacket, Collected, Made, MakeRequest, Reply, Usage, wire,
+};
 
 /// 패널 답은 짧다. 생각(adaptive thinking)도 이 안에 들어가므로 넉넉히 둔다
 const MAX_TOKENS: i64 = 16_000;
@@ -70,6 +72,31 @@ impl AnthropicBrain {
             .block_on(async { self.client.messages().create(&params).await })
             .map_err(map_error)?;
         read(&message)
+    }
+
+    /// `/써줘`: 형식 없이 글을 받는다
+    fn write(&mut self, user: String) -> Result<Made, BrainError> {
+        let params =
+            MessageCreateParams::new(self.model.clone(), [MessageParam::user(user)], MAX_TOKENS)
+                .system(wire::MAKE_SYSTEM)
+                .output_config(OutputConfig::new().effort(self.effort.clone()));
+        let message = self
+            .rt
+            .block_on(async { self.client.messages().create(&params).await })
+            .map_err(map_error)?;
+        match message.stop_reason {
+            Some(StopReason::Refusal) => return Err(BrainError::Refused),
+            Some(StopReason::MaxTokens) => {
+                return Err(BrainError::Malformed(
+                    "답이 길이 한도에서 잘렸습니다".into(),
+                ));
+            }
+            _ => {}
+        }
+        Ok(Made {
+            text: final_text(&message),
+            usage: usage(&message),
+        })
     }
 
     /// 차면 보내기: 웹 검색을 켜고, `pause_turn`이면 이어 보낸다
@@ -160,6 +187,10 @@ impl Brain for AnthropicBrain {
         self.gather(wire::collect_message(packet))
     }
 
+    fn make(&mut self, req: &MakeRequest) -> Result<Made, BrainError> {
+        self.write(wire::make_message(req))
+    }
+
     fn ask(&mut self, req: &AskRequest) -> Result<Reply, BrainError> {
         self.call(wire::ask_message(req))
     }
@@ -225,6 +256,7 @@ mod tests {
     use yeobaek_core::guard::ItemKind;
 
     use super::*;
+    use crate::MakeRequest;
 
     /// 요청 하나를 받아 `status`와 `body`로 답하고, 받은 요청 본문을 돌려준다
     fn serve_once(status: u16, body: Value) -> (String, thread::JoinHandle<Value>) {
@@ -324,6 +356,42 @@ mod tests {
         assert!(sent.get("fallbacks").is_none(), "다른 모델로 넘기지 않는다");
         let user = sent["messages"][0]["content"].to_string();
         assert!(user.contains("<purpose>") && user.contains("<question>"));
+    }
+
+    #[test]
+    fn make_sends_writer_prompt_without_schema_and_reads_text() {
+        let (url, server) = serve_once(
+            200,
+            message("위치 인코딩이 먼 위치의 신호를 약하게 만든다.", "end_turn"),
+        );
+        let req = MakeRequest {
+            instruction: "한 문장으로".into(),
+            target: Some("고칠 글".into()),
+            ..Default::default()
+        };
+        let made = brain(&url).make(&req).unwrap();
+        let sent = server.join().unwrap();
+        assert_eq!(made.text, "위치 인코딩이 먼 위치의 신호를 약하게 만든다.");
+        assert_eq!(made.usage.input, 1200);
+        assert!(
+            sent["output_config"].get("format").is_none(),
+            "글을 받으므로 형식을 강제하지 않는다"
+        );
+        assert!(sent["system"].to_string().contains("/써줘"));
+        assert!(sent.get("fallbacks").is_none());
+        let user = sent["messages"][0]["content"].to_string();
+        assert!(user.contains("<target>") && user.contains("<instruction>"));
+    }
+
+    #[test]
+    fn make_refusal_is_reported() {
+        let (url, server) = serve_once(200, message("", "refusal"));
+        let req = MakeRequest {
+            instruction: "써줘".into(),
+            ..Default::default()
+        };
+        assert!(matches!(brain(&url).make(&req), Err(BrainError::Refused)));
+        server.join().unwrap();
     }
 
     #[test]

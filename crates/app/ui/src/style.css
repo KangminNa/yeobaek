@@ -96,3 +96,34 @@ ol.turns { list-style: none; padding: 0; margin: 0 0 12px; }
 .chip.fixed { cursor: default; border-color: var(--rule); }
 /* 이번 요청의 맥락으로 가는 문단. 글을 가리지 않을 만큼 옅게 */
 .editor .cm-context-line { background: #f3f3f3; }
+
+/* /써줘 칸: 넣을 자리 바로 아래에 뜬다. 미리보기는 점선(아직 본문이 아니다) */
+.write {
+  position: fixed;
+  z-index: 10;
+  padding: 10px 12px;
+  background: #fff;
+  border: 1px solid var(--ink);
+  border-radius: 6px;
+  font-size: 13px;
+  line-height: 1.6;
+}
+.write[hidden] { display: none; }
+.write-title { margin: 0 0 6px; color: var(--muted); font-size: 12px; }
+.write-preview {
+  margin-bottom: 8px;
+  padding: 8px 10px;
+  border: 1px dashed var(--muted);
+  border-radius: 4px;
+  font-size: 15px;
+  line-height: 1.8;
+  white-space: pre-wrap;
+}
+.write-preview.error { font-size: 13px; }
+.write-preview[hidden], .write-actions[hidden] { display: none; }
+.write-actions { display: flex; gap: 6px; margin-bottom: 8px; }
+.write-actions button { padding: 3px 10px; border: 1px solid var(--rule); border-radius: 4px; background: #fff; cursor: pointer; }
+.write-actions button.primary { background: var(--ink); color: #fff; border-color: var(--ink); }
+.write-actions button:disabled { opacity: 0.4; cursor: default; }
+.write textarea { width: 100%; font: inherit; padding: 6px; border: 1px solid var(--rule); border-radius: 4px; resize: vertical; }
+.write .quick { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }

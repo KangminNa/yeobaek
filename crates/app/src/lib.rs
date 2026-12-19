@@ -4,6 +4,7 @@
 pub mod collect;
 pub mod session;
 pub mod talk;
+pub mod write;
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -12,7 +13,7 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, RunEvent, State};
 use yeobaek_brain::config;
 use yeobaek_brain::proxy::{Models, NoUsage, Proxy, Role, Routed};
-use yeobaek_brain::{AskRequest, BrainError};
+use yeobaek_brain::{AskRequest, BrainError, Made, MakeRequest};
 use yeobaek_core::card::Card;
 use yeobaek_core::edit::Edit;
 use yeobaek_core::now::Now;
@@ -20,33 +21,55 @@ use yeobaek_core::purpose::PurposeKind;
 
 use crate::collect::Collector;
 use crate::session::{Clock, Pending, PurposeView, Session, Status, now_ms};
-use crate::talk::{ChatView, Turn};
+use crate::talk::{ChatView, ContextItem, Turn};
+use crate::write::Preview;
 
 struct AppState {
     session: Mutex<Option<Session>>,
     /// 실행할 때 준 글 경로(`yeobaek-app 본문.txt`). 화면이 처음 뜰 때 연다
     initial: Option<PathBuf>,
     collector: Arc<Collector>,
-    chat: Chat,
+    chat: Lane,
+    writer: Lane,
 }
 
-/// 대화 두뇌. 자동 수집과 따로 둔다(수집이 몇십 초 걸려도 대화는 기다리지 않게)
-struct Chat {
+/// 역할 하나의 두뇌(대화, `/써줘`). 역할마다 따로 둔다(수집이나 `/써줘`가 오래 걸려도 대화는 기다리지 않게).
+/// 처음 부를 때 연결한다. 사용량은 답과 함께 글별 기록에 남기므로(`finish_ask`, `finish_make`) 여기서는 버린다
+struct Lane {
+    role: Role,
     models: Models,
     proxy: Mutex<Option<Proxy>>,
 }
 
-impl Chat {
-    /// 사용량은 답과 함께 글별 기록에 남기므로(`finish_ask`) 여기서는 버린다
-    fn ask(&self, req: &AskRequest) -> Result<Routed, BrainError> {
+impl Lane {
+    fn new(role: Role, models: &Models) -> Self {
+        Self {
+            role,
+            models: models.clone(),
+            proxy: Mutex::new(None),
+        }
+    }
+
+    fn with<T>(
+        &self,
+        f: impl FnOnce(&mut Proxy) -> Result<T, BrainError>,
+    ) -> Result<T, BrainError> {
         let mut guard = self
             .proxy
             .lock()
             .map_err(|e| BrainError::Unavailable(e.to_string()))?;
         if guard.is_none() {
-            *guard = Some(Proxy::connect_role(&self.models, Role::Chat)?);
+            *guard = Some(Proxy::connect_role(&self.models, self.role)?);
         }
-        guard.as_mut().expect("방금 넣었다").ask(req, &mut NoUsage)
+        f(guard.as_mut().expect("방금 넣었다"))
+    }
+
+    fn ask(&self, req: &AskRequest) -> Result<Routed, BrainError> {
+        self.with(|p| p.ask(req, &mut NoUsage))
+    }
+
+    fn make(&self, req: &MakeRequest) -> Result<Routed<Made>, BrainError> {
+        self.with(|p| p.make(req, &mut NoUsage))
     }
 }
 
@@ -154,6 +177,46 @@ async fn ask(
                 return Err("그사이 다른 글을 열어 답을 버렸습니다".into());
             }
             s.finish_ask(&asking, &result, &today(), now_ms())
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// `/써줘` 칸 아래 맥락 항목. `selection`은 고칠 글(편집기 위치 [from, to))
+#[tauri::command]
+fn write_context(
+    cursor: Option<usize>,
+    selection: Option<[usize; 2]>,
+    state: State<'_, AppState>,
+) -> Result<Vec<ContextItem>, String> {
+    with_session(&state, |s| s.write_context(cursor, selection, clock()))
+}
+
+/// `/써줘`. 미리보기만 돌려준다. 본문에 넣는 것은 화면이 넣기를 누를 때(편집으로) 한다
+#[tauri::command]
+async fn make(
+    instruction: String,
+    cursor: Option<usize>,
+    selection: Option<[usize; 2]>,
+    previous: Option<i64>,
+    exclude: Vec<String>,
+    app: AppHandle,
+) -> Result<Preview, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let (making, path) = with_session(&state, |s| {
+            Ok((
+                s.begin_make(&instruction, cursor, selection, previous, &exclude, clock())?,
+                s.path().to_path_buf(),
+            ))
+        })?;
+        let result = state.writer.make(&making.req);
+        with_session(&state, |s| {
+            if s.path() != path {
+                return Err("그사이 다른 글을 열어 미리보기를 버렸습니다".into());
+            }
+            s.finish_make(&making, &result, &today(), now_ms())
         })
     })
     .await
@@ -269,10 +332,8 @@ pub fn run() {
         eprintln!("설정을 읽지 못해 기본값을 씁니다: {e}");
     }
     let usage_db = config::data_dir().ok().map(|d| d.join("auto-usage.db"));
-    let chat = Chat {
-        models: config.models.clone(),
-        proxy: Mutex::new(None),
-    };
+    let chat = Lane::new(Role::Chat, &config.models);
+    let writer = Lane::new(Role::Make, &config.models);
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(AppState {
@@ -280,6 +341,7 @@ pub fn run() {
             initial: std::env::args_os().nth(1).map(PathBuf::from),
             collector: Arc::new(Collector::new(config, usage_db.as_deref())),
             chat,
+            writer,
         })
         .invoke_handler(tauri::generate_handler![
             open_doc,
@@ -290,6 +352,8 @@ pub fn run() {
             list_cards,
             chat_view,
             ask,
+            write_context,
+            make,
             initial_path
         ])
         .build(tauri::generate_context!())

@@ -145,6 +145,27 @@ export const initialPath = () => invoke<string | null>("initial_path");
 export const listCards = () => invoke<Card[]>("list_cards");
 export const onCollected = (f: (note: CollectedNote) => void) =>
   listen<CollectedNote>("collected", (e) => f(e.payload));
+/** `/써줘` 미리보기(write.rs Preview) */
+export interface Preview {
+  /** 요청 번호. 넣기, 이어서 고치기에 쓴다 */
+  id: number;
+  text: string | null;
+  error: string | null;
+  model: string | null;
+}
+
+export type Range = [number, number];
+
+export const writeContext = (cursor: number | null, selection: Range | null) =>
+  invoke<ContextItem[]>("write_context", { cursor, selection });
+export const make = (
+  instruction: string,
+  cursor: number | null,
+  selection: Range | null,
+  previous: number | null,
+  exclude: string[],
+) => invoke<Preview>("make", { instruction, cursor, selection, previous, exclude });
+
 /** `cursor`는 편집기 위치(UTF-16). 커서 근처 문단이 맥락에 들어간다 */
 export const chatView = (cursor: number | null) => invoke<ChatView>("chat_view", { cursor });
 export const ask = (question: string, cursor: number | null, exclude: string[]) =>

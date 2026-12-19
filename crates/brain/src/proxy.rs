@@ -15,17 +15,22 @@ use yeobaek_core::guard::GuardConfig;
 
 use crate::anthropic::AnthropicBrain;
 use crate::mock::MockBrain;
-use crate::{Answer, AskRequest, Brain, BrainError, CollectPacket, Gathered, SourceCheck, Usage};
+use crate::{
+    Answer, AskRequest, Brain, BrainError, CollectPacket, Gathered, Made, MakeRequest, SourceCheck,
+    Usage,
+};
 
 pub const DEFAULT_MODEL: &str = "anthropic/claude-opus-5-5";
 
-/// 역할. `/써줘`, 도표, 사진은 그 기능을 만드는 단계에서 더한다
+/// 역할. 도표, 사진은 그 기능을 만드는 단계에서 더한다
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Role {
     /// 패널 대화, 터미널 `ask`
     Chat,
     /// 차면 보내기
     Auto,
+    /// `/써줘`
+    Make,
 }
 
 /// `"회사/모델"`. 설정 파일의 `[models]` 값
@@ -72,6 +77,7 @@ impl fmt::Display for ModelRef {
 pub struct Models {
     pub chat: String,
     pub auto: String,
+    pub make: String,
 }
 
 impl Default for Models {
@@ -79,6 +85,7 @@ impl Default for Models {
         Self {
             chat: DEFAULT_MODEL.into(),
             auto: DEFAULT_MODEL.into(),
+            make: DEFAULT_MODEL.into(),
         }
     }
 }
@@ -108,6 +115,7 @@ pub struct Routed<T = Answer> {
 pub struct Proxy {
     chat: Box<dyn Brain>,
     auto: Box<dyn Brain>,
+    make: Box<dyn Brain>,
     guard: GuardConfig,
 }
 
@@ -116,23 +124,26 @@ impl Proxy {
         Ok(Self::with_brains(
             ModelRef::parse(&models.chat)?.connect()?,
             ModelRef::parse(&models.auto)?.connect()?,
+            ModelRef::parse(&models.make)?.connect()?,
         ))
     }
 
     /// 한 역할만 쓸 프록시. 다른 역할의 연결이 실패해도(키 없음 등) 이 역할은 쓸 수 있게 한다.
-    /// 두 자리 모두 그 역할의 모델을 둔다
+    /// 모든 자리에 그 역할의 모델을 둔다
     pub fn connect_role(models: &Models, role: Role) -> Result<Self, BrainError> {
         let m = ModelRef::parse(match role {
             Role::Chat => &models.chat,
             Role::Auto => &models.auto,
+            Role::Make => &models.make,
         })?;
-        Ok(Self::with_brains(m.connect()?, m.connect()?))
+        Ok(Self::with_brains(m.connect()?, m.connect()?, m.connect()?))
     }
 
-    pub fn with_brains(chat: Box<dyn Brain>, auto: Box<dyn Brain>) -> Self {
+    pub fn with_brains(chat: Box<dyn Brain>, auto: Box<dyn Brain>, make: Box<dyn Brain>) -> Self {
         Self {
             chat,
             auto,
+            make,
             guard: GuardConfig::default(),
         }
     }
@@ -141,6 +152,7 @@ impl Proxy {
         match role {
             Role::Chat => self.chat.as_ref(),
             Role::Auto => self.auto.as_ref(),
+            Role::Make => self.make.as_ref(),
         }
     }
 
@@ -153,6 +165,17 @@ impl Proxy {
         let answer = crate::ask(self.chat.as_mut(), req, &self.guard)?;
         let usage = answer.usage;
         finish(self.chat.as_ref(), answer, &usage, sink)
+    }
+
+    /// `/써줘`. 차단 함수를 지나지 않는다(미리보기 → 넣기 → 작성 출처를 지난다). 사용량을 남긴다
+    pub fn make(
+        &mut self,
+        req: &MakeRequest,
+        sink: &mut dyn UsageSink,
+    ) -> Result<Routed<Made>, BrainError> {
+        let made = crate::make(self.make.as_mut(), req)?;
+        let usage = made.usage;
+        finish(self.make.as_ref(), made, &usage, sink)
     }
 
     /// 차면 보내기. `draft`는 차단 함수의 비교용이고 두뇌로 가지 않는다.
@@ -205,6 +228,7 @@ mod tests {
         Proxy::connect(&Models {
             chat: "mock/echo".into(),
             auto: "mock/echo".into(),
+            make: "mock/echo".into(),
         })
         .unwrap()
     }

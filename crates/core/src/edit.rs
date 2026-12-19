@@ -2,7 +2,8 @@
 //!
 //! 편집기는 조합이 끝난 글자만 보낸다(한글 조합 중 입력과 자모 지우기는 편집기 쪽에서 거른다).
 //! 여기서는 받은 편집으로 본문 사본을 따라가며 "썼다 지운 표현", "오래 멈춤", "문단 완성"을 찾는다.
-//! 붙여넣기, 끌어넣기, 되돌리기는 사람이 쓴 것이 아니므로 신호를 만들지 않는다.
+//! 붙여넣기, 끌어넣기, 되돌리기, `/써줘` 넣기는 사람이 쓴 것이 아니므로 신호를 만들지 않는다.
+//! 사람이 쓰지 않은 글(작성 출처가 사람이 아닌 구간)을 지우는 것도 망설임이 아니다([`Tracker::apply_as`]).
 //!
 //! 위치(`pos`)는 편집기 좌표, 즉 UTF-16 코드 단위다. 웹 편집기가 그렇게 세기 때문이다.
 
@@ -27,6 +28,10 @@ pub enum Via {
     Undo,
     Redo,
     Other,
+    /// `/써줘` 미리보기를 넣음
+    AiWrite,
+    /// 선택한 글을 `/써줘` 미리보기로 바꿈
+    AiEdit,
 }
 
 impl Via {
@@ -45,6 +50,9 @@ pub struct Edit {
     pub deleted: String,
     pub inserted: String,
     pub via: Via,
+    /// `/써줘` 요청 번호(make 이벤트). `AiWrite`, `AiEdit`에만
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub make: Option<i64>,
 }
 
 /// 편집을 적용할 수 없다. 편집기와 사본이 어긋났다는 뜻이다
@@ -113,6 +121,11 @@ impl Tracker {
 
     /// 편집 하나를 적용하고, 생긴 신호를 돌려준다
     pub fn apply(&mut self, e: &Edit) -> Result<Vec<Signal>, OutOfSync> {
+        self.apply_as(e, e.via.is_human())
+    }
+
+    /// `human`이 거짓이면 본문만 따라가고 신호를 내지 않는다(작성 출처가 사람이 아닌 글을 지울 때)
+    pub fn apply_as(&mut self, e: &Edit, human: bool) -> Result<Vec<Signal>, OutOfSync> {
         let mut out = Vec::new();
 
         if let Some(last) = self.last_at {
@@ -131,7 +144,7 @@ impl Tracker {
         }
         self.doc.replace_range(start..end, &e.inserted);
 
-        if !e.via.is_human() {
+        if !human {
             out.extend(self.close_run());
             return Ok(out);
         }
@@ -241,6 +254,7 @@ mod tests {
             deleted: String::new(),
             inserted: s.into(),
             via: Via::Type,
+            make: None,
         }
     }
 
@@ -251,6 +265,7 @@ mod tests {
             deleted: s.into(),
             inserted: String::new(),
             via: Via::Delete,
+            make: None,
         }
     }
 

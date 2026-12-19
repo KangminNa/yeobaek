@@ -1,0 +1,239 @@
+// `/써줘` 칸. 부르면 쓴다. 먼저 써주지 않는다.
+//
+// 본문에서 `/써줘`를 치거나, 글을 선택하고 `/`를 누르면 그 자리 아래에 칸이 열린다.
+// 요청을 보내면 미리보기가 칸 안(점선)에만 뜬다. 본문은 넣기를 눌러야 바뀐다.
+// 넣기는 `input.ai` 트랜잭션에 요청 번호를 달아 보낸다. 앱이 미리보기와 같은 글인지 확인하고 작성 출처에 AI로 남긴다.
+// 미리보기가 있는 채로 또 요청하면 그 미리보기를 이어서 고친다("더 짧게").
+// 글은 늘 textContent로 넣는다.
+
+import type { ChangeDesc } from "@codemirror/state";
+import type { EditorView } from "@codemirror/view";
+
+import * as backend from "./backend";
+import { aiMake } from "./input";
+import { el, renderContext } from "./panel";
+
+export type Mode = "write" | "edit";
+
+export interface WriterDeps {
+  view: EditorView;
+  /** 쌓인 편집을 앱에 먼저 보낸다(맥락이 지금 본문을 보게) */
+  flush: () => Promise<void>;
+  notice: (s: string) => void;
+  /** 표시할 문단이 바뀌었다 */
+  marksChanged: () => void;
+}
+
+const QUICK: Record<Mode, string[]> = {
+  write: ["이어쓰기", "앞 문단을 받는 한 문단", "요약 한 문단"],
+  edit: ["다듬기", "줄이기", "늘리기", "맞춤법", "영어로"],
+};
+
+export function createWriter(root: HTMLElement, d: WriterDeps) {
+  let open = false;
+  let mode: Mode = "write";
+  /** 넣을 자리(write) */
+  let anchor = 0;
+  /** 고칠 글의 자리와 그때의 글(edit) */
+  let sel: backend.Range | null = null;
+  let selText = "";
+  let items: backend.ContextItem[] = [];
+  let excluded = new Set<string>();
+  let preview: backend.Preview | null = null;
+  /** "다시"에 쓰는 마지막 요청 */
+  let last: { instruction: string; previous: number | null } | null = null;
+  let waiting = false;
+  /** 칸을 열 때마다 는다. 그사이 닫거나 다시 열었으면 온 답을 버린다 */
+  let seq = 0;
+
+  const title = el("p", { class: "write-title" });
+  const shown = el("div", { class: "write-preview", "aria-live": "polite" });
+  const insertBtn = el("button", { type: "button", class: "primary" }, "넣기") as HTMLButtonElement;
+  const againBtn = el("button", { type: "button" }, "다시") as HTMLButtonElement;
+  const dropBtn = el("button", { type: "button" }, "버리기") as HTMLButtonElement;
+  const actions = el("div", { class: "write-actions" }, insertBtn, againBtn, dropBtn);
+  const box = el("textarea", { rows: "2", "aria-label": "써줘 요청" }) as HTMLTextAreaElement;
+  const quick = el("div", { class: "quick" });
+  const chips = el("div", { class: "context", "aria-label": "이번 요청에 들어갈 맥락" });
+  root.replaceChildren(title, shown, actions, box, quick, chips);
+  root.hidden = true;
+  chips.addEventListener("mousedown", (e) => e.preventDefault());
+  quick.addEventListener("mousedown", (e) => e.preventDefault());
+
+  function draw() {
+    title.textContent = mode === "edit" ? `써줘 · 선택한 글 고치기 (${selText.length}자)` : "써줘";
+    shown.hidden = !preview && !waiting;
+    if (waiting) shown.textContent = "…";
+    else if (preview?.error) shown.textContent = `만들지 못했습니다: ${preview.error}`;
+    else shown.textContent = preview?.text ?? "";
+    shown.classList.toggle("error", !!preview?.error && !waiting);
+    actions.hidden = !preview || waiting;
+    insertBtn.disabled = !preview?.text;
+    box.disabled = waiting;
+    box.placeholder = preview?.text
+      ? "이어서 고칠 것을 적으세요(예: 더 짧게). Esc로 닫습니다"
+      : mode === "edit"
+        ? "어떻게 고칠까요? Enter로 보내고 Esc로 닫습니다"
+        : "무엇을 쓸까요? Enter로 보내고 Esc로 닫습니다";
+    quick.replaceChildren(
+      ...QUICK[mode].map((q) => {
+        const b = el("button", { type: "button", class: "chip" }, q) as HTMLButtonElement;
+        b.disabled = waiting;
+        b.addEventListener("click", () => void send(q, null));
+        return b;
+      }),
+    );
+    drawChips();
+    place();
+  }
+
+  function drawChips() {
+    renderContext(chips, items, excluded, (key) => {
+      if (excluded.has(key)) excluded.delete(key);
+      else excluded.add(key);
+      drawChips();
+      d.marksChanged();
+    });
+  }
+
+  /** 넣을 자리 바로 아래에 띄운다 */
+  function place() {
+    if (!open) return;
+    const at = mode === "edit" && sel ? sel[1] : anchor;
+    const c = d.view.coordsAtPos(Math.min(at, d.view.state.doc.length));
+    const content = d.view.contentDOM.getBoundingClientRect();
+    if (!c) return;
+    root.style.top = `${Math.round(c.bottom + 8)}px`;
+    root.style.left = `${Math.round(content.left)}px`;
+    root.style.width = `${Math.round(content.width)}px`;
+  }
+
+  async function refreshItems() {
+    const s = seq;
+    try {
+      const got = await backend.writeContext(mode === "write" ? anchor : null, sel);
+      if (s !== seq) return;
+      items = got;
+      drawChips();
+      d.marksChanged();
+    } catch (e) {
+      d.notice(`맥락을 읽지 못했습니다: ${e}`);
+    }
+  }
+
+  async function send(instruction: string, previous: number | null) {
+    instruction = instruction.trim();
+    if (!open || waiting || !instruction) return;
+    const s = seq;
+    waiting = true;
+    last = { instruction, previous };
+    draw();
+    await d.flush();
+    let p: backend.Preview;
+    try {
+      p = await backend.make(instruction, mode === "write" ? anchor : null, sel, previous, [...excluded]);
+    } catch (e) {
+      p = { id: -1, text: null, error: String(e), model: null };
+    }
+    if (s !== seq) return; // 그사이 닫았다
+    waiting = false;
+    preview = p;
+    if (p.text) box.value = "";
+    draw();
+    box.focus();
+  }
+
+  function insert() {
+    if (!preview?.text) return;
+    const v = d.view;
+    if (mode === "edit" && sel) {
+      if (v.state.sliceDoc(sel[0], sel[1]) !== selText) {
+        d.notice("선택한 글이 그사이 바뀌어 넣지 않았습니다. 다시 선택해 주세요");
+        return;
+      }
+      v.dispatch({
+        changes: { from: sel[0], to: sel[1], insert: preview.text },
+        selection: { anchor: sel[0] + preview.text.length },
+        userEvent: "input.ai.edit",
+        annotations: aiMake.of(preview.id),
+      });
+    } else {
+      // 글자 바로 뒤면 띄어 쓴다(앞뒤 공백은 앱이 미리보기와 비교할 때 뺀다)
+      const before = v.state.sliceDoc(Math.max(0, anchor - 1), anchor);
+      const text = before && !/\s/.test(before) ? ` ${preview.text}` : preview.text;
+      v.dispatch({
+        changes: { from: anchor, insert: text },
+        selection: { anchor: anchor + text.length },
+        userEvent: "input.ai",
+        annotations: aiMake.of(preview.id),
+      });
+    }
+    close();
+  }
+
+  function close() {
+    if (!open) return;
+    open = false;
+    seq += 1;
+    waiting = false;
+    preview = null;
+    root.hidden = true;
+    d.marksChanged();
+    d.view.focus();
+  }
+
+  box.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      close();
+      return;
+    }
+    // 한글 조합 중의 Enter는 글자를 확정하는 것이다
+    if (e.key !== "Enter" || e.shiftKey || e.isComposing || e.keyCode === 229) return;
+    e.preventDefault();
+    void send(box.value, preview?.text ? preview.id : null);
+  });
+  root.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") close();
+  });
+  insertBtn.addEventListener("click", insert);
+  againBtn.addEventListener("click", () => last && void send(last.instruction, last.previous));
+  dropBtn.addEventListener("click", close);
+
+  return {
+    /** 칸을 연다. write는 `at`에 새로 쓰고, edit는 `range`의 글을 고친다 */
+    open(m: Mode, at: number, range: backend.Range | null) {
+      seq += 1;
+      open = true;
+      mode = m;
+      anchor = at;
+      sel = m === "edit" ? range : null;
+      selText = sel ? d.view.state.sliceDoc(sel[0], sel[1]) : "";
+      items = [];
+      excluded = new Set();
+      preview = null;
+      last = null;
+      waiting = false;
+      box.value = "";
+      root.hidden = false;
+      draw();
+      box.focus();
+      void refreshItems();
+    },
+    close,
+    isOpen: () => open,
+    /** 본문에 표시할 맥락 문단(뺀 항목 제외) */
+    marks: (): backend.Range[] => items.filter((c) => !excluded.has(c.key)).flatMap((c) => c.ranges ?? []),
+    /** 본문이 바뀌면 자리를 따라 옮긴다 */
+    map(changes: ChangeDesc) {
+      if (!open) return;
+      anchor = changes.mapPos(anchor, -1);
+      if (sel) sel = [changes.mapPos(sel[0], 1), changes.mapPos(sel[1], -1)];
+      items = items.map((c) =>
+        c.ranges ? { ...c, ranges: c.ranges.map(([a, b]) => [changes.mapPos(a, 1), changes.mapPos(b, -1)] as backend.Range) } : c,
+      );
+      place();
+    },
+    place,
+  };
+}

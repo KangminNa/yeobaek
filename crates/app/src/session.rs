@@ -1,9 +1,10 @@
 //! 열린 글 하나. 편집을 받아 기록하고, 신호를 모으고, 저장한다. 목적 파일도 여기서 읽고 쓴다.
 //! 차면 보내기의 묶음을 만들고([`Session::take_collect`]), 돌아온 카드를 쌓는다([`Session::add_gathered`]).
 //! 두뇌를 부르는 일은 하지 않는다(앱이 잠금 밖의 스레드에서 한다).
+//! 작성 출처(내부용)를 편집마다 옮기고, 저장할 때 남긴다. 신호와 초점은 사람이 쓴 구간에서만 나온다.
 //! Tauri를 모르는 코드라서 창 없이 시험한다. 시계는 인자([`Clock`])로 받는다.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
@@ -14,11 +15,12 @@ use yeobaek_core::card::{Card, CardStatus, Source};
 use yeobaek_core::edit::{Edit, Tracker, Via};
 use yeobaek_core::keyword;
 use yeobaek_core::now::{self, Now};
+use yeobaek_core::provenance::{Insert, Origin, Provenance, Span};
 use yeobaek_core::purpose::{self, Purpose, PurposeKind};
 use yeobaek_core::signal::{Signal, Weights};
 use yeobaek_core::text::{char_len, paragraphs};
 use yeobaek_core::trigger::{self, Decision, TriggerConfig, TriggerState};
-use yeobaek_store::{CardRow, Store, kind};
+use yeobaek_store::{CardRow, SpanRow, Store, kind};
 
 /// 멈출 때마다 "새 키워드" 신호는 이만큼까지만 낸다. 붙여 넣은 글 하나로 무게가 넘치지 않게
 pub const MAX_NEW_KEYWORDS: usize = 3;
@@ -94,6 +96,10 @@ pub struct Session {
     known: HashSet<String>,
     /// 지난 호출 뒤 신호 종류별 개수. 호출 기준에 함께 남긴다
     since: BTreeMap<&'static str, u32>,
+    /// 작성 출처. 본문 사본(`tracker`)과 같이 움직인다
+    pub(crate) prov: Provenance,
+    /// 이번에 받은 `/써줘` 미리보기, 요청 번호 → 글. 넣을 때 같은 글인지 확인한다(없으면 기록에서 찾는다)
+    pub(crate) previews: HashMap<i64, String>,
 }
 
 impl Session {
@@ -114,6 +120,7 @@ impl Session {
                 .map_err(|e| format!("기록하지 못했습니다: {e}"))?;
         }
         let mut s = Self::with_store(path, store, &text, &purpose_raw);
+        s.load_provenance(&text)?;
         s.begin_session(now_ms())?;
         Ok((s, text))
     }
@@ -152,7 +159,42 @@ impl Session {
             known: keyword::keywords(text).into_iter().collect(),
             since: BTreeMap::new(),
             session: None,
+            prov: Provenance::unknown(text),
+            previews: HashMap::new(),
         }
+    }
+
+    /// 저장해 둔 작성 출처를 읽는다. 그 뒤 앱 밖에서 글이 바뀌었으면 바뀐 가운데만 "모름"으로 둔다
+    fn load_provenance(&mut self, text: &str) -> Result<(), String> {
+        let saved = self
+            .store
+            .saved_spans()
+            .map_err(|e| format!("기록을 읽지 못했습니다: {e}"))?;
+        let Some(saved) = saved else { return Ok(()) };
+        let spans: Option<Vec<Span>> = saved
+            .spans
+            .iter()
+            .map(|r| {
+                Some(Span {
+                    start: r.start,
+                    end: r.end,
+                    origin: serde_json::from_value(Value::String(r.origin.clone())).ok()?,
+                    make: r.make,
+                })
+            })
+            .collect();
+        if let Some(mut p) = spans.and_then(|s| Provenance::from_spans(&s, &saved.text)) {
+            if saved.hash != doc_hash(text) {
+                p.resync(&saved.text, text);
+            }
+            self.prov = p;
+        }
+        Ok(())
+    }
+
+    /// `/써줘` 미리보기 글. 이번에 받은 것이 없으면 기록(made 이벤트)에서 찾는다
+    pub(crate) fn preview_text(&self, make: i64) -> Option<String> {
+        preview_text(&self.store, &self.previews, make)
     }
 
     pub fn path(&self) -> &Path {
@@ -166,8 +208,10 @@ impl Session {
             .typed_chars_since(clock.day_start_ms)
             .map_err(|e| format!("기록을 읽지 못했습니다: {e}"))?;
         let decision = trigger::decide(&self.trigger_cfg, &self.trigger, clock.now_ms);
+        let human = self.human_doc();
         Ok(now::compute(&now::Input {
             doc: self.tracker.doc(),
+            human: &human,
             purpose: &self.purpose,
             hesitations: self.tracker.hesitations(),
             typed_today,
@@ -248,25 +292,48 @@ impl Session {
         let mut signals: Vec<(u64, Signal)> = Vec::new();
 
         for e in edits {
-            let k = if e.via == Via::Paste {
-                kind::PASTE
-            } else {
-                kind::EDIT
-            };
-            let data = json!({ "pos": e.pos, "del": e.deleted, "ins": e.inserted, "via": e.via });
+            let (k, how) = self.origin_of(e);
+            let mut data =
+                json!({ "pos": e.pos, "del": e.deleted, "ins": e.inserted, "via": e.via });
+            if let Some(m) = e.make {
+                data["make"] = json!(m);
+            }
             rows.push((e.at_ms, k, data.to_string()));
             self.trigger.input(e.at_ms);
             if self.out_of_sync {
                 continue; // 다시 맞출 때까지 기록만 한다
             }
-            match self.tracker.apply(e) {
-                Ok(s) => signals.extend(s.into_iter().map(|s| (e.at_ms, s))),
+            // 사람이 쓰지 않은 글(AI, 붙여넣음)을 지우는 것은 망설임이 아니다
+            let human =
+                e.via.is_human() && self.prov.is_human(e.pos, e.deleted.encode_utf16().count());
+            match self.tracker.apply_as(e, human) {
+                Ok(s) => {
+                    signals.extend(s.into_iter().map(|s| (e.at_ms, s)));
+                    if self
+                        .prov
+                        .apply(e.pos, &e.deleted, &e.inserted, how)
+                        .is_err()
+                    {
+                        self.out_of_sync = true;
+                    }
+                }
                 Err(_) => self.out_of_sync = true,
             }
         }
         if let Some(c) = idle {
             signals.extend(self.tracker.idle().into_iter().map(|s| (c.now_ms, s)));
             if !self.out_of_sync {
+                let (store, previews) = (&self.store, &self.previews);
+                for m in self
+                    .prov
+                    .settle(self.tracker.doc(), |id| preview_text(store, previews, id))
+                {
+                    rows.push((
+                        c.now_ms,
+                        kind::AI_REWRITTEN,
+                        json!({ "make": m }).to_string(),
+                    ));
+                }
                 signals.extend(self.new_keywords().into_iter().map(|s| (c.now_ms, s)));
             }
         }
@@ -294,10 +361,42 @@ impl Session {
         Ok(status)
     }
 
-    /// 처음 나온 키워드. 모두 아는 것으로 넣되, 신호는 [`MAX_NEW_KEYWORDS`]개까지만 낸다
+    /// 편집이 남길 이벤트 종류와 넣는 글의 출처.
+    /// AI 편집은 이번(또는 기록에 있는) 미리보기와 글자 하나까지 같아야 AI 구간이 된다(앞뒤 공백·줄바꿈은 화면이
+    /// 문단으로 넣으려고 붙일 수 있다). 다르면 "모름"으로 두고 따로 남긴다
+    fn origin_of(&self, e: &Edit) -> (&'static str, Insert) {
+        let ai = |origin, k| {
+            let same = e
+                .make
+                .and_then(|m| self.preview_text(m))
+                .is_some_and(|t| !t.trim().is_empty() && t.trim() == e.inserted.trim());
+            let shape = origin == Origin::AiEdit || e.deleted.is_empty();
+            if same && shape {
+                (k, Insert::As(origin, e.make))
+            } else {
+                (kind::AI_UNVERIFIED, Insert::As(Origin::Unknown, None))
+            }
+        };
+        match e.via {
+            Via::Type | Via::Delete => (kind::EDIT, Insert::As(Origin::Human, None)),
+            Via::Paste => (kind::PASTE, Insert::As(Origin::Paste, None)),
+            Via::Drop => (kind::EDIT, Insert::As(Origin::Paste, None)),
+            Via::Undo | Via::Redo | Via::Other => (kind::EDIT, Insert::Restore),
+            Via::AiWrite => ai(Origin::AiWrite, kind::AI_INSERT),
+            Via::AiEdit => ai(Origin::AiEdit, kind::AI_REPLACE),
+        }
+    }
+
+    /// 사람이 쓴 글만 남긴 본문. 신호와 초점은 여기서 센다
+    pub(crate) fn human_doc(&self) -> String {
+        self.prov.mask(self.tracker.doc())
+    }
+
+    /// 처음 나온 키워드. 모두 아는 것으로 넣되, 신호는 [`MAX_NEW_KEYWORDS`]개까지만 낸다.
+    /// 사람이 쓴 구간에서만 센다
     fn new_keywords(&mut self) -> Vec<Signal> {
         let mut out = Vec::new();
-        for w in keyword::keywords(self.tracker.doc()) {
+        for w in keyword::keywords(&self.human_doc()) {
             if self.known.insert(w.clone()) && out.len() < MAX_NEW_KEYWORDS {
                 out.push(Signal::NewKeyword { word: w });
             }
@@ -329,7 +428,8 @@ impl Session {
         self.since.clear();
 
         let doc = self.tracker.doc().to_string();
-        let paras = paragraphs(&doc);
+        // 최근 문단은 사람이 쓴 것만(AI 문단을 따라 자료를 모으지 않는다)
+        let paras = paragraphs(&self.human_doc());
         let recent: Vec<String> = paras
             .iter()
             .skip(paras.len().saturating_sub(RECENT_PARAGRAPHS))
@@ -465,6 +565,7 @@ impl Session {
 
     /// 편집기 본문으로 사본을 맞춘다
     pub fn resync(&mut self, text: &str) -> Status {
+        self.prov.resync(self.tracker.doc(), text);
         self.tracker.resync(text);
         self.out_of_sync = false;
         self.status(0)
@@ -474,6 +575,7 @@ impl Session {
     pub fn save(&mut self, text: &str, at_ms: u64) -> Result<Status, String> {
         write_atomically(&self.path, text)?;
 
+        self.prov.resync(self.tracker.doc(), text);
         let drifted = self.tracker.resync(text) || self.out_of_sync;
         self.out_of_sync = false;
         let data = json!({
@@ -484,6 +586,20 @@ impl Session {
         self.store
             .append_event(at_ms, kind::SAVE, &data.to_string())
             .map_err(|e| format!("기록하지 못했습니다: {e}"))?;
+        let rows: Vec<SpanRow> = self
+            .prov
+            .spans()
+            .into_iter()
+            .map(|s| SpanRow {
+                start: s.start,
+                end: s.end,
+                origin: enum_name(&s.origin),
+                make: s.make,
+            })
+            .collect();
+        self.store
+            .save_spans(at_ms, &doc_hash(text), text, &rows)
+            .map_err(|e| format!("작성 출처를 기록하지 못했습니다: {e}"))?;
         Ok(self.status(0))
     }
 
@@ -504,6 +620,19 @@ impl Session {
 }
 
 /// 신호 종류 이름(기록용). `Signal`의 serde 이름과 같다
+fn doc_hash(text: &str) -> String {
+    blake3::hash(text.as_bytes()).to_hex().to_string()
+}
+
+fn preview_text(store: &Store, previews: &HashMap<i64, String>, make: i64) -> Option<String> {
+    if let Some(t) = previews.get(&make) {
+        return Some(t.clone());
+    }
+    let row = store.event_by(kind::MADE, "make", make).ok()??;
+    let v: Value = serde_json::from_str(&row.data).ok()?;
+    Some(v.get("text")?.as_str()?.to_string())
+}
+
 fn signal_name(s: &Signal) -> &'static str {
     match s {
         Signal::NewKeyword { .. } => "new_keyword",
@@ -596,6 +725,7 @@ mod tests {
             deleted: del.into(),
             inserted: ins.into(),
             via,
+            make: None,
         }
     }
 

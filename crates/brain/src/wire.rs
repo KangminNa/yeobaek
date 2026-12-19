@@ -8,7 +8,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use yeobaek_core::guard::Item;
 
-use crate::{AskRequest, BrainError, CardDraft, CollectPacket};
+use crate::{AskRequest, BrainError, CardDraft, CollectPacket, MakeRequest};
 
 /// 모든 회사에 같은 지시를 보낸다. 바뀌지 않는 앞부분이라 프롬프트 캐시에 걸린다
 pub const SYSTEM: &str = "\
@@ -22,6 +22,18 @@ gap(빠진 것, 받쳐야 할 주장), info(질문에 대한 정보), check(사�
 - 모르는 것은 지어내지 않는다. 출처를 댈 수 없으면 check 항목으로 확인하라고 쓴다.
 - 사용자가 쓴 언어로 답한다.
 - 목적과 고정한 결정은 사용자가 정한 기준이다. 거기에 맞춰 판단한다.";
+
+/// `/써줘` 지시. 사용자가 불렀을 때만 본문에 들어갈 글을 쓴다. 답은 넣을 글 그대로다(설명, 따옴표, 머리말 없음)
+pub const MAKE_SYSTEM: &str = "\
+당신은 글쓰기 앱 '여백'의 `/써줘`다. 사용자가 불러서, 본문에 넣을 글을 쓴다. 사용자가 미리보기를 보고 넣을지 정한다.
+
+규칙:
+- 답은 본문에 그대로 넣을 글뿐이다. 설명, 인사, 따옴표, 머리말, 마크다운 울타리를 붙이지 않는다.
+- target이 있으면 그 글을 instruction대로 고친 글만 낸다. 없으면 near의 흐름에 이어질 글을 쓴다.
+- previous가 있으면 앞 미리보기를 instruction대로 다시 고친다.
+- 목적과 고정한 결정은 사용자가 정한 기준이다. 어긋나는 주장을 쓰지 않는다. '다루지 않을 것'은 다루지 않는다.
+- 숫자, 인용, 출처는 cards에 있는 것만 쓴다. 없는 자료를 지어내지 않는다. 필요하면 [확인 필요]라고 적는다.
+- 사용자가 쓴 언어와 문체(높임, 문장 길이)를 따른다.";
 
 /// 차면 보내기 지시. 웹 검색 결과는 인용을 붙여 오므로 구조화 출력을 쓸 수 없다(함께 쓰면 400).
 /// 그래서 JSON만 내라고 지시하고, 받은 글은 [`parse_cards`]가 엄격하게 읽는다
@@ -117,6 +129,25 @@ pub fn ask_message(req: &AskRequest) -> String {
     out
 }
 
+/// `/써줘`의 사용자 메시지
+pub fn make_message(req: &MakeRequest) -> String {
+    let mut out = String::new();
+    section(&mut out, "purpose", &req.purpose);
+    section(&mut out, "pins", &req.pins.join("\n"));
+    for part in &req.context {
+        section(&mut out, &part.tag, &part.body);
+    }
+    if let Some(t) = &req.target {
+        section(&mut out, "target", t);
+    }
+    if let Some(p) = &req.previous {
+        section(&mut out, "previous_instruction", &p.instruction);
+        section(&mut out, "previous", &p.text);
+    }
+    section(&mut out, "instruction", &req.instruction);
+    out
+}
+
 /// 차면 보내기의 사용자 메시지
 pub fn collect_message(p: &CollectPacket) -> String {
     let mut out = String::new();
@@ -146,6 +177,37 @@ fn section(out: &mut String, tag: &str, body: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn make_message_puts_instruction_last_and_skips_empty() {
+        let req = MakeRequest {
+            instruction: "더 짧게".into(),
+            purpose: "## 한 문장으로\n\n위치 인코딩 탓".into(),
+            context: vec![crate::ContextPart {
+                tag: "near".into(),
+                body: "앞 문단".into(),
+            }],
+            target: Some("고칠 문장".into()),
+            previous: Some(crate::Previous {
+                instruction: "다듬어".into(),
+                text: "앞 미리보기".into(),
+            }),
+            ..Default::default()
+        };
+        let m = make_message(&req);
+        for tag in [
+            "purpose",
+            "near",
+            "target",
+            "previous_instruction",
+            "previous",
+            "instruction",
+        ] {
+            assert!(m.contains(&format!("<{tag}>")), "{tag}: {m}");
+        }
+        assert!(!m.contains("<pins>"), "빈 항목은 빠진다");
+        assert!(m.trim_end().ends_with("</instruction>"));
+    }
     use yeobaek_core::guard::ItemKind;
 
     #[test]

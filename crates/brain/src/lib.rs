@@ -56,6 +56,36 @@ pub struct AskRequest {
     pub draft: String,
 }
 
+/// `/써줘`: 본문에 들어갈 글을 쓴다.
+///
+/// 패널 답과 달리 차단 함수를 지나지 않는다(문장을 쓰라고 부른 것이다). 대신 미리보기로만 뜨고,
+/// 사용자가 넣기를 눌러야 본문이 되며, 넣은 구간은 작성 출처에 AI로 남는다.
+/// 맥락은 대화와 같은 규칙이다: 목적, 고정한 결정, 화면에 보인 맥락 항목뿐.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct MakeRequest {
+    pub instruction: String,
+    pub purpose: String,
+    pub pins: Vec<String>,
+    pub context: Vec<ContextPart>,
+    /// 고칠 글(선택한 부분). 없으면 그 자리에 새로 쓴다
+    pub target: Option<String>,
+    /// 이어서 고칠 때: 앞 요청과 그 미리보기
+    pub previous: Option<Previous>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct Previous {
+    pub instruction: String,
+    pub text: String,
+}
+
+/// `/써줘`의 답. 미리보기로만 쓴다
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Made {
+    pub text: String,
+    pub usage: Usage,
+}
+
 /// 맥락 항목 하나. `tag`는 두뇌에게 보내는 이름(`near`, `cards` 등), `body`는 그대로 보내는 글
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct ContextPart {
@@ -158,6 +188,8 @@ pub trait Brain: Send {
     fn collect(&mut self, packet: &CollectPacket) -> Result<Collected, BrainError>;
     /// 그냥 물어보기. 날것의 답을 돌려준다. 밖에서는 [`ask`]로 부른다
     fn ask(&mut self, req: &AskRequest) -> Result<Reply, BrainError>;
+    /// `/써줘`. 밖에서는 [`make`]로 부른다
+    fn make(&mut self, req: &MakeRequest) -> Result<Made, BrainError>;
 }
 
 /// 차단 함수를 지난 답
@@ -277,10 +309,41 @@ pub fn ask(
     })
 }
 
+/// `/써줘`. 앞뒤 공백만 다듬는다. 빈 답은 형식 오류다(미리보기로 띄울 것이 없다)
+pub fn make(brain: &mut dyn Brain, req: &MakeRequest) -> Result<Made, BrainError> {
+    if req.instruction.trim().is_empty() {
+        return Err(BrainError::Malformed("무엇을 쓸지 적어 주세요".into()));
+    }
+    let mut made = brain.make(req)?;
+    made.text = made.text.trim().to_string();
+    if made.text.is_empty() {
+        return Err(BrainError::Malformed("빈 답이 왔습니다".into()));
+    }
+    Ok(made)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::mock::MockBrain;
+
+    #[test]
+    fn make_trims_and_refuses_empty_requests() {
+        let mut b = MockBrain::default();
+        let req = MakeRequest {
+            instruction: "  ".into(),
+            ..Default::default()
+        };
+        assert!(matches!(make(&mut b, &req), Err(BrainError::Malformed(_))));
+        assert_eq!(b.calls, 0, "빈 요청은 두뇌를 부르지 않는다");
+        let req = MakeRequest {
+            instruction: "줄여".into(),
+            target: Some(" 긴 문장 ".into()),
+            ..Default::default()
+        };
+        let made = make(&mut b, &req).unwrap();
+        assert_eq!(made.text, "긴 문장 (줄여에 맞춰 다듬음)");
+    }
 
     const DRAFT: &str = "대규모 언어 모델은 긴 문맥에서 앞부분의 정보를 잘 활용하지 못하는 경향이 있다.\n\n\
                          이 글은 그 원인을 위치 인코딩에서 찾는다.";

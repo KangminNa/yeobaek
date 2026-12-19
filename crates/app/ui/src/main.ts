@@ -5,6 +5,8 @@
 // 새 카드를 알리는 소리, 깜빡임, 숫자 표시는 없다.
 // 대화: 칸 아래에 이번 물음에 함께 갈 맥락을 보여주고(보이는 것이 맥락이다), 눌러서 뺄 수 있다.
 // 칸에 있는 동안 본문에 들어갈 문단을 옅게 표시한다.
+// `/써줘`: 본문에서 `/써줘`를 치거나 글을 선택하고 `/`를 누르면 그 자리에 칸이 열린다(write.ts).
+// 칸이 열려 있는 동안은 그 칸의 맥락 문단을 표시한다.
 
 import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
 import { EditorState } from "@codemirror/state";
@@ -15,6 +17,7 @@ import { contextMarks, setContextMarks } from "./context-mark";
 import type { Edit } from "./input";
 import { purposeForm, renderCards, renderContext, renderNow, renderPrevious, renderPurpose, renderTurns } from "./panel";
 import { recorder } from "./recorder";
+import { createWriter } from "./write";
 
 const FLUSH_MS = 1_000;
 const IDLE_MS = 4_000;
@@ -49,6 +52,9 @@ function takeNotice(): string {
 
 const isIdle = () => queue.length === 0 && Date.now() - lastInput >= IDLE_MS;
 
+/** `/써줘` 칸. 편집기를 만든 뒤에 만든다 */
+let writer: ReturnType<typeof createWriter> | null = null;
+
 const view = new EditorView({
   parent: $("editor"),
   state: newState(""),
@@ -62,6 +68,16 @@ function newState(doc: string): EditorState {
       keymap.of([
         { key: "Mod-s", preventDefault: true, run: () => (void save(), true) },
         { key: "Mod-o", preventDefault: true, run: () => (void openPicked(), true) },
+        // 글을 선택하고 /: 그 글을 고치는 칸을 연다(선택이 없으면 그냥 / 글자)
+        {
+          key: "/",
+          run: (v) => {
+            const r = v.state.selection.main;
+            if (!opened || r.empty || !writer) return false;
+            writer.open("edit", r.from, [r.from, r.to]);
+            return true;
+          },
+        },
         ...defaultKeymap,
         ...historyKeymap,
       ]),
@@ -75,9 +91,25 @@ function newState(doc: string): EditorState {
         lastInput = Date.now();
         idleSent = false;
         setDirty(true);
+        setTimeout(checkSlash, 0);
+      }),
+      EditorView.updateListener.of((u) => {
+        if (u.docChanged) writer?.map(u.changes);
+        else if (u.geometryChanged || u.viewportChanged) writer?.place();
       }),
     ],
   });
+}
+
+/** `/써줘`를 쳤으면 지우고 그 자리에 칸을 연다. 한글은 다음 글쇠에서 조합이 끝나므로 뒤에 붙은 공백·줄바꿈 하나도 지운다 */
+function checkSlash() {
+  if (!opened || !writer || writer.isOpen()) return;
+  const head = view.state.selection.main.head;
+  const m = /\/써줘[ \n]?$/.exec(view.state.sliceDoc(Math.max(0, head - 5), head));
+  if (!m) return;
+  const from = head - m[0].length;
+  view.dispatch({ changes: { from, to: head }, selection: { anchor: from }, userEvent: "delete.slash" });
+  writer.open("write", from, null);
 }
 
 async function flush(idleAt: number | null) {
@@ -116,6 +148,7 @@ async function openPath(path: string) {
   await flush(null);
   try {
     const doc = await backend.openDoc(path);
+    writer?.close();
     opened = true;
     queue = [];
     view.setState(newState(doc.text));
@@ -199,10 +232,12 @@ function drawContext() {
   markContext();
 }
 
-/** 칸에 있거나 답을 기다리는 동안만 본문에 맥락 문단을 표시한다 */
+/** 칸에 있거나 답을 기다리는 동안만 본문에 맥락 문단을 표시한다. `/써줘` 칸이 열려 있으면 그 칸의 것 */
 function markContext() {
-  const on = opened && (asking || inBox);
-  const ranges = on ? contextItems.filter((c) => !excluded.has(c.key)).flatMap((c) => c.ranges ?? []) : [];
+  let ranges: [number, number][] = [];
+  if (opened && writer?.isOpen()) ranges = writer.marks();
+  else if (opened && (asking || inBox))
+    ranges = contextItems.filter((c) => !excluded.has(c.key)).flatMap((c) => c.ranges ?? []);
   view.dispatch({ effects: setContextMarks.of(ranges) });
 }
 
@@ -274,6 +309,15 @@ void backend
   })
   .catch(() => undefined);
 
+writer = createWriter($("write"), {
+  view,
+  flush: () => flush(null),
+  notice,
+  marksChanged: markContext,
+});
+view.scrollDOM.addEventListener("scroll", () => writer?.place());
+window.addEventListener("resize", () => writer?.place());
+
 $("open").addEventListener("click", () => void openPicked());
 $("purpose-edit").addEventListener("click", editPurpose);
 questionBox().addEventListener("focus", () => void refreshContext());
@@ -310,4 +354,4 @@ void backend
   .catch(() => undefined);
 
 // 시험에서 화면을 다루려고 연다(배포판에서도 해가 없다: 같은 창 안의 함수일 뿐이다)
-Object.assign(window, { yeobaek: { view, openPath, save, flush } });
+Object.assign(window, { yeobaek: { view, openPath, save, flush, writer } });

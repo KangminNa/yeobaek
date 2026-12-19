@@ -1,9 +1,12 @@
 // 편집기 트랜잭션을 여백의 편집(Edit)으로 바꾼다. 화면을 모르는 순수 함수만 둔다.
 // 모양은 Rust의 yeobaek_core::edit::Edit와 같다(필드 이름도 같아야 한다).
 
-import type { Transaction } from "@codemirror/state";
+import { Annotation, type Transaction } from "@codemirror/state";
 
-export type Via = "type" | "delete" | "paste" | "drop" | "undo" | "redo" | "other";
+export type Via = "type" | "delete" | "paste" | "drop" | "undo" | "redo" | "other" | "ai_write" | "ai_edit";
+
+/** `/써줘` 미리보기를 넣는 트랜잭션에 요청 번호를 단다. 앱이 미리보기와 같은 글인지 확인한다 */
+export const aiMake = Annotation.define<number>();
 
 export interface Edit {
   at_ms: number;
@@ -12,10 +15,14 @@ export interface Edit {
   deleted: string;
   inserted: string;
   via: Via;
+  /** `/써줘` 요청 번호. ai_write, ai_edit에만 */
+  make?: number;
 }
 
 /** CodeMirror의 userEvent로 출처를 정한다. 사용자 입력이 아니면(글 불러오기 등) null */
 export function viaOf(tr: Transaction): Via | null {
+  if (tr.isUserEvent("input.ai.edit")) return "ai_edit";
+  if (tr.isUserEvent("input.ai")) return "ai_write";
   if (tr.isUserEvent("input.paste")) return "paste";
   if (tr.isUserEvent("input.drop")) return "drop";
   if (tr.isUserEvent("undo")) return "undo";
@@ -33,14 +40,17 @@ export function viaOf(tr: Transaction): Via | null {
 export function editsOf(tr: Transaction, via: Via, at: number): Edit[] {
   const out: Edit[] = [];
   const before = tr.startState.doc;
+  const make = tr.annotation(aiMake);
   tr.changes.iterChanges((fromA, toA, _fromB, _toB, inserted) => {
-    out.push({
+    const e: Edit = {
       at_ms: at,
       pos: fromA,
       deleted: before.sliceString(fromA, toA),
       inserted: inserted.toString(),
       via: via === "type" && toA > fromA && inserted.length === 0 ? "delete" : via,
-    });
+    };
+    if (make !== undefined && (via === "ai_write" || via === "ai_edit")) e.make = make;
+    out.push(e);
   });
   return out.reverse();
 }

@@ -26,6 +26,18 @@ pub mod kind {
     pub const SAVE: &str = "save";
     /// 차면 보내기가 실패함(연결, 한도, 형식 등). 이유와 호출 기준을 남긴다
     pub const COLLECT_FAILED: &str = "collect_failed";
+    /// `/써줘` 요청(무엇을, 어떤 맥락 항목으로). 이 이벤트 번호가 요청 번호다
+    pub const MAKE: &str = "make";
+    /// `/써줘` 답(미리보기 글) 또는 실패. `make`에 요청 번호
+    pub const MADE: &str = "made";
+    /// 미리보기를 넣음
+    pub const AI_INSERT: &str = "ai_insert";
+    /// 선택한 글을 미리보기로 바꿈
+    pub const AI_REPLACE: &str = "ai_replace";
+    /// AI 구간을 고쳐 써서 사람 구간이 됨
+    pub const AI_REWRITTEN: &str = "ai_rewritten";
+    /// AI로 표시된 편집인데 미리보기와 글이 달라 출처를 모름으로 둠
+    pub const AI_UNVERIFIED: &str = "ai_unverified";
 }
 
 const SCHEMA: &str = r#"
@@ -85,6 +97,23 @@ CREATE TABLE IF NOT EXISTS sessions (
     focus          TEXT NOT NULL DEFAULT '[]'
 );
 
+-- 작성 출처(내부용). 저장할 때마다 통째로 바꾼다(이벤트가 아니라 지금 본문의 지도다).
+-- 요청, 맥락, 모델은 make·made 이벤트에 있고 여기서는 요청 번호(make)로 잇는다
+CREATE TABLE IF NOT EXISTS spans (
+    start  INTEGER NOT NULL,
+    "end"  INTEGER NOT NULL,
+    origin TEXT    NOT NULL CHECK (origin IN ('human','ai_write','ai_edit','paste','unknown')),
+    make   INTEGER
+);
+
+-- spans가 가리키는 본문(저장한 그대로)과 해시. 앱 밖에서 고쳐졌으면 이것과 비교해 다시 맞춘다
+CREATE TABLE IF NOT EXISTS span_doc (
+    id   INTEGER PRIMARY KEY CHECK (id = 1),
+    at   INTEGER NOT NULL,
+    hash TEXT    NOT NULL,
+    text TEXT    NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS usage (
     day        TEXT    NOT NULL,
     brain      TEXT    NOT NULL,
@@ -140,6 +169,23 @@ pub struct SessionRow {
     pub summary: String,
     pub open_questions: String,
     pub focus: String,
+}
+
+/// spans 표의 한 줄. 위치는 UTF-16
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SpanRow {
+    pub start: usize,
+    pub end: usize,
+    pub origin: String,
+    pub make: Option<i64>,
+}
+
+/// 저장해 둔 작성 출처: 그때의 본문과 구간
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SavedSpans {
+    pub hash: String,
+    pub text: String,
+    pub spans: Vec<SpanRow>,
 }
 
 pub struct Store {
@@ -362,6 +408,75 @@ impl Store {
         )?;
         let rows = stmt.query_map(params![kind, from_ms as i64, clamp(to_ms)], event_row)?;
         rows.collect()
+    }
+
+    /// 이벤트 하나
+    pub fn event(&self, id: i64) -> Result<Option<EventRow>> {
+        self.conn
+            .query_row(
+                "SELECT id, at, kind, data FROM events WHERE id = ?1",
+                [id],
+                event_row,
+            )
+            .optional()
+    }
+
+    /// 이 종류 중 `data.<field>`가 `value`인 가장 최근 이벤트(예: 요청 번호로 `/써줘` 답 찾기)
+    pub fn event_by(&self, kind: &str, field: &str, value: i64) -> Result<Option<EventRow>> {
+        self.conn
+            .query_row(
+                "SELECT id, at, kind, data FROM events \
+                 WHERE kind = ?1 AND json_extract(data, '$.' || ?2) = ?3 ORDER BY id DESC LIMIT 1",
+                params![kind, field, value],
+                event_row,
+            )
+            .optional()
+    }
+
+    /// 작성 출처를 통째로 바꾼다(저장할 때)
+    pub fn save_spans(&self, at_ms: u64, hash: &str, text: &str, spans: &[SpanRow]) -> Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute("DELETE FROM spans", [])?;
+        {
+            let mut stmt = tx.prepare(
+                "INSERT INTO spans (start, \"end\", origin, make) VALUES (?1, ?2, ?3, ?4)",
+            )?;
+            for s in spans {
+                stmt.execute(params![s.start as i64, s.end as i64, s.origin, s.make])?;
+            }
+        }
+        tx.execute(
+            "INSERT INTO span_doc (id, at, hash, text) VALUES (1, ?1, ?2, ?3) \
+             ON CONFLICT(id) DO UPDATE SET at = excluded.at, hash = excluded.hash, text = excluded.text",
+            params![at_ms as i64, hash, text],
+        )?;
+        tx.commit()
+    }
+
+    pub fn saved_spans(&self) -> Result<Option<SavedSpans>> {
+        let Some((hash, text)) = self
+            .conn
+            .query_row("SELECT hash, text FROM span_doc WHERE id = 1", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .optional()?
+        else {
+            return Ok(None);
+        };
+        let mut stmt = self
+            .conn
+            .prepare("SELECT start, \"end\", origin, make FROM spans ORDER BY start")?;
+        let spans = stmt
+            .query_map([], |r| {
+                Ok(SpanRow {
+                    start: r.get::<_, i64>(0)?.max(0) as usize,
+                    end: r.get::<_, i64>(1)?.max(0) as usize,
+                    origin: r.get(2)?,
+                    make: r.get(3)?,
+                })
+            })?
+            .collect::<Result<Vec<_>>>()?;
+        Ok(Some(SavedSpans { hash, text, spans }))
     }
 
     pub fn last_event_at(&self) -> Result<Option<u64>> {
@@ -596,5 +711,55 @@ mod tests {
         assert!(s.conn.execute("UPDATE events SET kind = 'x'", []).is_err());
         assert!(s.conn.execute("DELETE FROM events", []).is_err());
         assert_eq!(s.event_count(kind::EDIT).unwrap(), 1);
+    }
+
+    #[test]
+    fn spans_are_replaced_on_save_and_make_results_found_by_id() {
+        let s = Store::open_in_memory().unwrap();
+        assert!(s.saved_spans().unwrap().is_none());
+        let row = |a, b, o: &str, m| SpanRow {
+            start: a,
+            end: b,
+            origin: o.into(),
+            make: m,
+        };
+        s.save_spans(
+            1,
+            "h1",
+            "가나다",
+            &[row(0, 1, "human", None), row(1, 3, "ai_write", Some(7))],
+        )
+        .unwrap();
+        s.save_spans(2, "h2", "가나", &[row(0, 2, "unknown", None)])
+            .unwrap();
+        let saved = s.saved_spans().unwrap().unwrap();
+        assert_eq!((saved.hash.as_str(), saved.text.as_str()), ("h2", "가나"));
+        assert_eq!(saved.spans, [row(0, 2, "unknown", None)]);
+        // 모르는 출처는 받지 않는다
+        assert!(
+            s.save_spans(3, "h3", "x", &[row(0, 1, "robot", None)])
+                .is_err()
+        );
+        assert_eq!(
+            s.saved_spans().unwrap().unwrap().hash,
+            "h2",
+            "실패하면 앞 기록이 남는다"
+        );
+
+        let id = s
+            .append_event(5, kind::MAKE, r#"{"instruction":"써줘"}"#)
+            .unwrap();
+        s.append_event(6, kind::MADE, &format!(r#"{{"make":{id},"text":"첫 답"}}"#))
+            .unwrap();
+        s.append_event(
+            7,
+            kind::MADE,
+            &format!(r#"{{"make":{},"text":"남의 답"}}"#, id + 100),
+        )
+        .unwrap();
+        let made = s.event_by(kind::MADE, "make", id).unwrap().unwrap();
+        assert!(made.data.contains("첫 답"));
+        assert_eq!(s.event(id).unwrap().unwrap().kind, kind::MAKE);
+        assert!(s.event_by(kind::MADE, "make", 9999).unwrap().is_none());
     }
 }

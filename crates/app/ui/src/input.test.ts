@@ -1,7 +1,7 @@
 import { EditorState } from "@codemirror/state";
 import { describe, expect, it } from "vitest";
 
-import { applyEdits, diff, editsOf, viaOf } from "./input";
+import { aiMake, applyEdits, diff, editsOf, viaOf } from "./input";
 
 describe("diff: 조합 전후 비교", () => {
   it("조합이 끝난 한 글자만 남는다", () => {
@@ -57,5 +57,33 @@ describe("editsOf: 트랜잭션 → 편집", () => {
     expect(ev("delete.backward")).toBe("delete");
     expect(ev("undo")).toBe("undo");
     expect(ev(undefined)).toBeNull();
+  });
+});
+
+describe("viaOf, editsOf: /써줘 넣기", () => {
+  it("넣기는 ai_write, 고치기는 ai_edit이고 요청 번호가 실린다", () => {
+    const st = EditorState.create({ doc: "가나다" });
+    const tr = st.update({
+      changes: { from: 3, insert: " AI 글" },
+      userEvent: "input.ai",
+      annotations: aiMake.of(7),
+    });
+    expect(viaOf(tr)).toBe("ai_write");
+    expect(editsOf(tr, "ai_write", 1)).toEqual([
+      { at_ms: 1, pos: 3, deleted: "", inserted: " AI 글", via: "ai_write", make: 7 },
+    ]);
+    const tr2 = st.update({
+      changes: { from: 0, to: 2, insert: "고친" },
+      userEvent: "input.ai.edit",
+      annotations: aiMake.of(8),
+    });
+    expect(viaOf(tr2)).toBe("ai_edit");
+    expect(editsOf(tr2, "ai_edit", 1)[0].make).toBe(8);
+  });
+
+  it("타이핑에는 요청 번호가 붙지 않는다", () => {
+    const st = EditorState.create({ doc: "" });
+    const tr = st.update({ changes: { from: 0, insert: "가" }, userEvent: "input.type", annotations: aiMake.of(1) });
+    expect(editsOf(tr, viaOf(tr)!, 1)[0].make).toBeUndefined();
   });
 });

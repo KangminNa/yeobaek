@@ -326,7 +326,7 @@ impl Session {
     }
 
     /// 맥락 항목과 두뇌로 갈 글. 목적과 고정한 결정은 `AskRequest`의 제자리로 가므로 글이 없다
-    fn context(
+    pub(crate) fn context(
         &self,
         cursor: Option<usize>,
         clock: Clock,
@@ -522,7 +522,7 @@ fn recent_text(doc: &str, n: usize) -> String {
 }
 
 /// UTF-16 위치(편집기 위치)를 바이트 위치로. 넘치면 끝
-fn byte_of_utf16(text: &str, pos: usize) -> usize {
+pub(crate) fn byte_of_utf16(text: &str, pos: usize) -> usize {
     let mut units = 0;
     for (i, c) in text.char_indices() {
         if units >= pos {
@@ -598,6 +598,7 @@ mod tests {
         let m = Models {
             chat: "mock/echo".into(),
             auto: "mock/echo".into(),
+            make: "mock/echo".into(),
         };
         Proxy::connect_role(&m, Role::Chat).unwrap()
     }
@@ -612,6 +613,7 @@ mod tests {
             deleted: del.into(),
             inserted: ins.into(),
             via,
+            make: None,
         };
         let mut edits = vec![edit(end, "", phrase, Via::Type)];
         edits.extend(phrase.char_indices().rev().map(|(i, c)| {
