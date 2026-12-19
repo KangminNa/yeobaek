@@ -98,7 +98,7 @@ pub struct Session {
     since: BTreeMap<&'static str, u32>,
     /// 작성 출처. 본문 사본(`tracker`)과 같이 움직인다
     pub(crate) prov: Provenance,
-    /// 이번에 받은 `/써줘` 미리보기, 요청 번호 → 글. 넣을 때 같은 글인지 확인한다(없으면 기록에서 찾는다)
+    /// 이번에 받은 써줘 미리보기, 요청 번호 → 글. 넣을 때 같은 글인지 확인한다(없으면 기록에서 찾는다)
     pub(crate) previews: HashMap<i64, String>,
 }
 
@@ -192,7 +192,7 @@ impl Session {
         Ok(())
     }
 
-    /// `/써줘` 미리보기 글. 이번에 받은 것이 없으면 기록(made 이벤트)에서 찾는다
+    /// 써줘 미리보기 글. 이번에 받은 것이 없으면 기록(made 이벤트)에서 찾는다
     pub(crate) fn preview_text(&self, make: i64) -> Option<String> {
         preview_text(&self.store, &self.previews, make)
     }

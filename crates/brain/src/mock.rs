@@ -94,10 +94,43 @@ impl Brain for MockBrain {
         })
     }
 
-    /// 요청을 그대로 드러내는 글을 쓴다(무엇이 갔는지 시험에서 보이게)
+    /// 요청을 그대로 드러내는 글을 쓴다(무엇이 갔는지 시험에서 보이게).
+    /// 찾아 쓰기면 출처 둘을 단다: 확인될 것(`mock/http://...`의 /mock 쪽)과 지어낸 주소
     fn make(&mut self, req: &MakeRequest) -> Result<Made, BrainError> {
         self.calls += 1;
         let ask = req.instruction.trim();
+        if req.research {
+            let page = self
+                .sources_at
+                .as_ref()
+                .map(|b| format!("{b}/mock"))
+                .unwrap_or_else(|| "https://mock.invalid/mock".into());
+            return Ok(Made {
+                text: format!(
+                    "\"{ask}\"에 맞춰 찾아 쓴 문단입니다. 긴 문맥에서는 가운데 정보가 덜 쓰인다[1]. 근거 없는 주장도 섞었다[2]."
+                ),
+                sources: vec![
+                    SourceDraft {
+                        title: "시험 자료".into(),
+                        url: page.clone(),
+                        quote: MOCK_QUOTE.into(),
+                    },
+                    SourceDraft {
+                        title: "지어낸 자료".into(),
+                        url: "https://made.up.invalid/paper".into(),
+                        quote: "이 문장은 어디에도 없다 지어낸 인용이다".into(),
+                    },
+                ],
+                seen: vec![page],
+                usage: Usage {
+                    input: 10,
+                    output: 5,
+                    searches: 1,
+                    ..Default::default()
+                },
+                ..Default::default()
+            });
+        }
         let text = match (&req.target, &req.previous) {
             (_, Some(p)) => format!("{} ({ask}에 맞춰 고침)", p.text),
             (Some(t), None) => format!("{} ({ask}에 맞춰 다듬음)", t.trim()),
@@ -110,6 +143,7 @@ impl Brain for MockBrain {
                 output: 5,
                 ..Default::default()
             },
+            ..Default::default()
         })
     }
 

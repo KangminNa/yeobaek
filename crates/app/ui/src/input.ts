@@ -5,7 +5,7 @@ import { Annotation, type Transaction } from "@codemirror/state";
 
 export type Via = "type" | "delete" | "paste" | "drop" | "undo" | "redo" | "other" | "ai_write" | "ai_edit";
 
-/** `/써줘` 미리보기를 넣는 트랜잭션에 요청 번호를 단다. 앱이 미리보기와 같은 글인지 확인한다 */
+/** 써줘 미리보기를 넣는 트랜잭션에 요청 번호를 단다. 앱이 미리보기와 같은 글인지 확인한다 */
 export const aiMake = Annotation.define<number>();
 
 export interface Edit {
@@ -15,7 +15,7 @@ export interface Edit {
   deleted: string;
   inserted: string;
   via: Via;
-  /** `/써줘` 요청 번호. ai_write, ai_edit에만 */
+  /** 써줘 요청 번호. ai_write, ai_edit에만 */
   make?: number;
 }
 

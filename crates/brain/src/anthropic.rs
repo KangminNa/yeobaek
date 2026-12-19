@@ -74,75 +74,104 @@ impl AnthropicBrain {
         read(&message)
     }
 
-    /// `/써줘`: 형식 없이 글을 받는다
-    fn write(&mut self, user: String) -> Result<Made, BrainError> {
+    /// 써줘: 그냥 쓰기는 형식 없이 글을 받는다. 찾아 쓰기는 웹 검색을 켜고 JSON(글 + 출처)을 받는다
+    fn write(&mut self, user: String, research: bool) -> Result<Made, BrainError> {
+        if !research {
+            let params = MessageCreateParams::new(
+                self.model.clone(),
+                [MessageParam::user(user)],
+                MAX_TOKENS,
+            )
+            .system(wire::MAKE_SYSTEM)
+            .output_config(OutputConfig::new().effort(self.effort.clone()));
+            let message = self
+                .rt
+                .block_on(async { self.client.messages().create(&params).await })
+                .map_err(map_error)?;
+            stopped(&message)?;
+            return Ok(Made {
+                text: final_text(&message),
+                usage: usage(&message),
+                ..Default::default()
+            });
+        }
+        let system = format!("{}{}", wire::MAKE_SYSTEM, wire::MAKE_RESEARCH);
         let params =
             MessageCreateParams::new(self.model.clone(), [MessageParam::user(user)], MAX_TOKENS)
-                .system(wire::MAKE_SYSTEM)
-                .output_config(OutputConfig::new().effort(self.effort.clone()));
-        let message = self
-            .rt
-            .block_on(async { self.client.messages().create(&params).await })
-            .map_err(map_error)?;
-        match message.stop_reason {
-            Some(StopReason::Refusal) => return Err(BrainError::Refused),
-            Some(StopReason::MaxTokens) => {
-                return Err(BrainError::Malformed(
-                    "답이 길이 한도에서 잘렸습니다".into(),
-                ));
-            }
-            _ => {}
-        }
+                .system(system)
+                .output_config(OutputConfig::new().effort(self.effort.clone()))
+                .add_tool(WebSearchTool20260318::new().max_uses(MAX_SEARCHES));
+        let (message, seen, used) = self.search(params)?;
+        let (text, sources) = wire::parse_made(&final_text(&message))?;
         Ok(Made {
-            text: final_text(&message),
-            usage: usage(&message),
+            text,
+            sources,
+            seen,
+            usage: used,
+            ..Default::default()
         })
     }
 
     /// 차면 보내기: 웹 검색을 켜고, `pause_turn`이면 이어 보낸다
     fn gather(&mut self, user: String) -> Result<Collected, BrainError> {
-        let mut params =
+        let params =
             MessageCreateParams::new(self.model.clone(), [MessageParam::user(user)], MAX_TOKENS)
                 .system(wire::COLLECT_SYSTEM)
                 .output_config(OutputConfig::new().effort(self.effort.clone()))
                 .add_tool(WebSearchTool20260318::new().max_uses(MAX_SEARCHES));
-        let mut out = Collected::default();
+        let (message, seen, usage) = self.search(params)?;
+        Ok(Collected {
+            cards: wire::parse_cards(&final_text(&message))?,
+            seen,
+            usage,
+        })
+    }
+
+    /// 웹 검색을 켠 호출. 서버 쪽 검색 반복이 한도에 닿아 `pause_turn`으로 멈추면 답을 그대로 붙여 이어 보낸다.
+    /// 마지막 답, 검색 결과에 나온 주소, 모든 차례의 사용량 합을 돌려준다
+    fn search(
+        &mut self,
+        mut params: MessageCreateParams,
+    ) -> Result<(Message, Vec<String>, Usage), BrainError> {
+        let mut seen = Vec::new();
+        let mut total = Usage::default();
         let mut resumes = 0;
         loop {
             let message = self
                 .rt
                 .block_on(async { self.client.messages().create(&params).await })
                 .map_err(map_error)?;
-            out.usage.add(&usage(&message));
-            seen_urls(&message, &mut out.seen);
-            match message.stop_reason {
-                Some(StopReason::Refusal) => return Err(BrainError::Refused),
-                Some(StopReason::MaxTokens) => {
+            total.add(&usage(&message));
+            seen_urls(&message, &mut seen);
+            if message.stop_reason == Some(StopReason::PauseTurn) {
+                if resumes >= MAX_RESUMES {
                     return Err(BrainError::Malformed(
-                        "답이 길이 한도에서 잘렸습니다".into(),
+                        "검색이 끝나지 않아 멈췄습니다".into(),
                     ));
                 }
-                Some(StopReason::PauseTurn) => {
-                    if resumes >= MAX_RESUMES {
-                        return Err(BrainError::Malformed(
-                            "검색이 끝나지 않아 멈췄습니다".into(),
-                        ));
-                    }
-                    resumes += 1;
-                    // 검색 도구가 쓰는 실행 칸을 이어 쓴다. 없으면 이어진 차례가 새 칸에서 돈다
-                    if let Some(c) = &message.container {
-                        params =
-                            params.container(MessageCreateParamsContainer::String(c.id.clone()));
-                    }
-                    // 받은 답을 그대로 붙인다. "계속"같은 글을 더하지 않는다
-                    params = params.add_message(message);
-                    continue;
+                resumes += 1;
+                // 검색 도구가 쓰는 실행 칸을 이어 쓴다. 없으면 이어진 차례가 새 칸에서 돈다
+                if let Some(c) = &message.container {
+                    params = params.container(MessageCreateParamsContainer::String(c.id.clone()));
                 }
-                _ => {}
+                // 받은 답을 그대로 붙인다. "계속"같은 글을 더하지 않는다
+                params = params.add_message(message);
+                continue;
             }
-            out.cards = wire::parse_cards(&final_text(&message))?;
-            return Ok(out);
+            stopped(&message)?;
+            return Ok((message, seen, total));
         }
+    }
+}
+
+/// 거절과 길이 한도는 답으로 쓰지 않는다
+fn stopped(message: &Message) -> Result<(), BrainError> {
+    match message.stop_reason {
+        Some(StopReason::Refusal) => Err(BrainError::Refused),
+        Some(StopReason::MaxTokens) => Err(BrainError::Malformed(
+            "답이 길이 한도에서 잘렸습니다".into(),
+        )),
+        _ => Ok(()),
     }
 }
 
@@ -188,7 +217,7 @@ impl Brain for AnthropicBrain {
     }
 
     fn make(&mut self, req: &MakeRequest) -> Result<Made, BrainError> {
-        self.write(wire::make_message(req))
+        self.write(wire::make_message(req), req.research)
     }
 
     fn ask(&mut self, req: &AskRequest) -> Result<Reply, BrainError> {
@@ -377,7 +406,7 @@ mod tests {
             sent["output_config"].get("format").is_none(),
             "글을 받으므로 형식을 강제하지 않는다"
         );
-        assert!(sent["system"].to_string().contains("/써줘"));
+        assert!(sent["system"].to_string().contains("써줘"));
         assert!(sent.get("fallbacks").is_none());
         let user = sent["messages"][0]["content"].to_string();
         assert!(user.contains("<target>") && user.contains("<instruction>"));
@@ -441,6 +470,41 @@ mod tests {
                 json!({ "id": id, "expires_at": "2026-12-19T00:00:00Z", "skills": null });
         }
         m
+    }
+
+    /// 찾아 쓰기: 웹 검색을 켜고 JSON(글 + 출처)을 읽는다. 검색 결과 주소를 모은다
+    #[test]
+    fn research_make_searches_and_reads_text_with_sources() {
+        let written = r#"{"text":"가운데 정보가 덜 쓰인다[1].","sources":[{"title":"논문","url":"https://a.example/1","quote":"원문 구절"}]}"#;
+        let mut content = search_hit("srvtoolu_1", "https://a.example/1").to_vec();
+        content.push(json!({ "type": "text", "text": written }));
+        let (url, server) = serve_seq(vec![(200, turn(content, "end_turn", None))]);
+        let req = MakeRequest {
+            instruction: "근거 붙여서".into(),
+            research: true,
+            ..Default::default()
+        };
+        let made = brain(&url).make(&req).unwrap();
+        let sent = server.join().unwrap();
+        assert_eq!(made.text, "가운데 정보가 덜 쓰인다[1].");
+        assert_eq!(made.sources[0].url, "https://a.example/1");
+        assert_eq!(made.seen, ["https://a.example/1"]);
+        assert_eq!(made.usage.searches, 1);
+        assert_eq!(sent[0]["tools"][0]["type"], "web_search_20260318");
+        assert!(sent[0]["system"].to_string().contains("찾아 쓰기"));
+        assert!(sent[0]["output_config"].get("format").is_none());
+    }
+
+    /// 그냥 쓰기에는 검색 도구를 붙이지 않는다
+    #[test]
+    fn plain_make_has_no_search_tool() {
+        let (url, server) = serve_once(200, message("글", "end_turn"));
+        let req = MakeRequest {
+            instruction: "써".into(),
+            ..Default::default()
+        };
+        brain(&url).make(&req).unwrap();
+        assert!(server.join().unwrap().get("tools").is_none());
     }
 
     /// 차면 보내기: 웹 검색을 켜고, pause_turn이면 답을 그대로 붙여 이어 보내고, 검색 결과의 주소를 모은다

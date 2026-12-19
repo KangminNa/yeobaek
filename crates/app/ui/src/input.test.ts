@@ -60,7 +60,7 @@ describe("editsOf: 트랜잭션 → 편집", () => {
   });
 });
 
-describe("viaOf, editsOf: /써줘 넣기", () => {
+describe("viaOf, editsOf: 써줘 넣기", () => {
   it("넣기는 ai_write, 고치기는 ai_edit이고 요청 번호가 실린다", () => {
     const st = EditorState.create({ doc: "가나다" });
     const tr = st.update({

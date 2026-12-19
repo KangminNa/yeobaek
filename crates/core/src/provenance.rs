@@ -23,9 +23,9 @@ const GRAVEYARD: usize = 32;
 pub enum Origin {
     /// 직접 타이핑
     Human,
-    /// `/써줘`로 넣음
+    /// 써줘로 넣음
     AiWrite,
-    /// 선택한 글을 `/써줘`로 바꿈
+    /// 선택한 글을 써줘로 바꿈
     AiEdit,
     /// 밖에서 붙여넣음, 끌어넣음
     Paste,
@@ -43,7 +43,7 @@ impl Origin {
 /// 넣는 글의 출처
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Insert {
-    /// 이 출처로(`make`는 `/써줘` 요청 번호)
+    /// 이 출처로(`make`는 써줘 요청 번호)
     As(Origin, Option<i64>),
     /// 되돌리기, 다시하기, 옮기기: 방금 지운 같은 글이 있으면 그 출처를 되살린다
     Restore,
@@ -54,7 +54,7 @@ pub struct Segment {
     /// UTF-16 길이
     pub len: usize,
     pub origin: Origin,
-    /// `/써줘` 요청 번호(make 이벤트). AI 구간에만
+    /// 써줘 요청 번호(make 이벤트). AI 구간에만
     pub make: Option<i64>,
 }
 

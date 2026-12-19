@@ -97,7 +97,7 @@ ol.turns { list-style: none; padding: 0; margin: 0 0 12px; }
 /* 이번 요청의 맥락으로 가는 문단. 글을 가리지 않을 만큼 옅게 */
 .editor .cm-context-line { background: #f3f3f3; }
 
-/* /써줘 칸: 넣을 자리 바로 아래에 뜬다. 미리보기는 점선(아직 본문이 아니다) */
+/* AI 쓰기 칸: 넣을 자리 바로 아래에 뜬다. 미리보기는 점선(아직 본문이 아니다) */
 .write {
   position: fixed;
   z-index: 10;
@@ -109,7 +109,15 @@ ol.turns { list-style: none; padding: 0; margin: 0 0 12px; }
   line-height: 1.6;
 }
 .write[hidden] { display: none; }
-.write-title { margin: 0 0 6px; color: var(--muted); font-size: 12px; }
+.write-title { display: flex; align-items: center; justify-content: space-between; margin: 0 0 6px; color: var(--muted); font-size: 12px; }
+.write .web { white-space: nowrap; padding: 1px 8px; border: 1px solid var(--rule); border-radius: 10px; background: #fff; color: var(--muted); font-size: 12px; cursor: pointer; }
+.write .web[aria-pressed="true"] { border-color: var(--ink); color: var(--ink); }
+.write .web[aria-pressed="true"]::before { content: "✓ "; }
+.write-sources { margin: -4px 0 8px; color: var(--muted); font-size: 12px; }
+.write-sources[hidden] { display: none; }
+/* 선택 위에 뜨는 버튼 */
+.ask-ai { position: fixed; z-index: 9; padding: 2px 8px; border: 1px solid var(--ink); border-radius: 4px; background: #fff; font-size: 12px; cursor: pointer; }
+.ask-ai[hidden] { display: none; }
 .write-preview {
   margin-bottom: 8px;
   padding: 8px 10px;

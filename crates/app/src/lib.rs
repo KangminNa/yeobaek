@@ -13,6 +13,7 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, RunEvent, State};
 use yeobaek_brain::config;
 use yeobaek_brain::proxy::{Models, NoUsage, Proxy, Role, Routed};
+use yeobaek_brain::verify::Verifier;
 use yeobaek_brain::{AskRequest, BrainError, Made, MakeRequest};
 use yeobaek_core::card::Card;
 use yeobaek_core::edit::Edit;
@@ -22,7 +23,7 @@ use yeobaek_core::purpose::PurposeKind;
 use crate::collect::Collector;
 use crate::session::{Clock, Pending, PurposeView, Session, Status, now_ms};
 use crate::talk::{ChatView, ContextItem, Turn};
-use crate::write::Preview;
+use crate::write::{MakeAsk, Preview};
 
 struct AppState {
     session: Mutex<Option<Session>>,
@@ -33,7 +34,7 @@ struct AppState {
     writer: Lane,
 }
 
-/// 역할 하나의 두뇌(대화, `/써줘`). 역할마다 따로 둔다(수집이나 `/써줘`가 오래 걸려도 대화는 기다리지 않게).
+/// 역할 하나의 두뇌(대화, 써줘). 역할마다 따로 둔다(수집이나 써줘가 오래 걸려도 대화는 기다리지 않게).
 /// 처음 부를 때 연결한다. 사용량은 답과 함께 글별 기록에 남기므로(`finish_ask`, `finish_make`) 여기서는 버린다
 struct Lane {
     role: Role,
@@ -68,8 +69,14 @@ impl Lane {
         self.with(|p| p.ask(req, &mut NoUsage))
     }
 
+    /// 찾아 쓰기의 출처는 링크를 열어 구절을 확인한다. 시험 두뇌(`mock/`)일 때만 이 컴퓨터 안쪽 주소를 연다
     fn make(&self, req: &MakeRequest) -> Result<Routed<Made>, BrainError> {
-        self.with(|p| p.make(req, &mut NoUsage))
+        let check = if self.models.make.starts_with("mock/") {
+            Verifier::allowing_local()?
+        } else {
+            Verifier::new()?
+        };
+        self.with(|p| p.make(req, &check, &mut NoUsage))
     }
 }
 
@@ -183,7 +190,7 @@ async fn ask(
     .map_err(|e| e.to_string())?
 }
 
-/// `/써줘` 칸 아래 맥락 항목. `selection`은 고칠 글(편집기 위치 [from, to))
+/// 써줘 칸 아래 맥락 항목. `selection`은 고칠 글(편집기 위치 [from, to))
 #[tauri::command]
 fn write_context(
     cursor: Option<usize>,
@@ -193,7 +200,7 @@ fn write_context(
     with_session(&state, |s| s.write_context(cursor, selection, clock()))
 }
 
-/// `/써줘`. 미리보기만 돌려준다. 본문에 넣는 것은 화면이 넣기를 누를 때(편집으로) 한다
+/// 써줘. 미리보기만 돌려준다. 본문에 넣는 것은 화면이 넣기를 누를 때(편집으로) 한다
 #[tauri::command]
 async fn make(
     instruction: String,
@@ -201,13 +208,24 @@ async fn make(
     selection: Option<[usize; 2]>,
     previous: Option<i64>,
     exclude: Vec<String>,
+    research: bool,
     app: AppHandle,
 ) -> Result<Preview, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
         let (making, path) = with_session(&state, |s| {
             Ok((
-                s.begin_make(&instruction, cursor, selection, previous, &exclude, clock())?,
+                s.begin_make(
+                    &MakeAsk {
+                        instruction,
+                        cursor,
+                        selection,
+                        previous,
+                        exclude,
+                        research,
+                    },
+                    clock(),
+                )?,
                 s.path().to_path_buf(),
             ))
         })?;

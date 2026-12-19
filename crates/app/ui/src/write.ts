@@ -1,6 +1,8 @@
-// `/써줘` 칸. 부르면 쓴다. 먼저 써주지 않는다.
+// AI 쓰기 칸. 부르면 쓴다. 먼저 써주지 않는다.
 //
-// 본문에서 `/써줘`를 치거나, 글을 선택하고 `/`를 누르면 그 자리 아래에 칸이 열린다.
+// 부르는 법(main.ts): 빈 줄에서 Space, Mod-J, 글을 선택하면 뜨는 "AI" 버튼(또는 선택하고 `/`).
+// 빈 줄 Space로 열었는데 아무것도 적지 않고 Space를 또 누르면 칸을 닫고 공백을 넣는다(들여쓰기).
+// "웹에서 찾기"를 켜면 웹을 찾아 쓰고 [n]으로 출처를 단다. 앱이 확인한 출처만 남고, 모은 것에도 쌓인다.
 // 요청을 보내면 미리보기가 칸 안(점선)에만 뜬다. 본문은 넣기를 눌러야 바뀐다.
 // 넣기는 `input.ai` 트랜잭션에 요청 번호를 달아 보낸다. 앱이 미리보기와 같은 글인지 확인하고 작성 출처에 AI로 남긴다.
 // 미리보기가 있는 채로 또 요청하면 그 미리보기를 이어서 고친다("더 짧게").
@@ -14,6 +16,10 @@ import { aiMake } from "./input";
 import { el, renderContext } from "./panel";
 
 export type Mode = "write" | "edit";
+/** 어떻게 열었나. space면 빈 칸에서 Space를 다시 누를 때 공백으로 돌려준다 */
+export type Trigger = "space" | "key" | "button";
+
+const RESEARCH_KEY = "yeobaek.research";
 
 export interface WriterDeps {
   view: EditorView;
@@ -22,6 +28,8 @@ export interface WriterDeps {
   notice: (s: string) => void;
   /** 표시할 문단이 바뀌었다 */
   marksChanged: () => void;
+  /** 찾아 쓴 출처가 모은 것에 쌓였다 */
+  cardsChanged: () => void;
 }
 
 const QUICK: Record<Mode, string[]> = {
@@ -45,28 +53,48 @@ export function createWriter(root: HTMLElement, d: WriterDeps) {
   let waiting = false;
   /** 칸을 열 때마다 는다. 그사이 닫거나 다시 열었으면 온 답을 버린다 */
   let seq = 0;
+  let trigger: Trigger = "key";
+  /** 웹에서 찾아 쓰기. 마지막 선택을 기억한다(처음엔 켬) */
+  let research = localStorage.getItem(RESEARCH_KEY) !== "off";
 
-  const title = el("p", { class: "write-title" });
+  const titleText = el("span");
+  const webBtn = el("button", { type: "button", class: "web" }, "웹에서 찾기") as HTMLButtonElement;
+  const title = el("p", { class: "write-title" }, titleText, webBtn);
   const shown = el("div", { class: "write-preview", "aria-live": "polite" });
+  const cited = el("p", { class: "write-sources" });
   const insertBtn = el("button", { type: "button", class: "primary" }, "넣기") as HTMLButtonElement;
   const againBtn = el("button", { type: "button" }, "다시") as HTMLButtonElement;
   const dropBtn = el("button", { type: "button" }, "버리기") as HTMLButtonElement;
   const actions = el("div", { class: "write-actions" }, insertBtn, againBtn, dropBtn);
-  const box = el("textarea", { rows: "2", "aria-label": "써줘 요청" }) as HTMLTextAreaElement;
+  const box = el("textarea", { rows: "2", "aria-label": "AI에게 할 요청" }) as HTMLTextAreaElement;
   const quick = el("div", { class: "quick" });
   const chips = el("div", { class: "context", "aria-label": "이번 요청에 들어갈 맥락" });
-  root.replaceChildren(title, shown, actions, box, quick, chips);
+  root.replaceChildren(title, shown, cited, actions, box, quick, chips);
+  webBtn.addEventListener("mousedown", (e) => e.preventDefault());
+  webBtn.addEventListener("click", () => {
+    research = !research;
+    localStorage.setItem(RESEARCH_KEY, research ? "on" : "off");
+    draw();
+  });
   root.hidden = true;
   chips.addEventListener("mousedown", (e) => e.preventDefault());
   quick.addEventListener("mousedown", (e) => e.preventDefault());
 
   function draw() {
-    title.textContent = mode === "edit" ? `써줘 · 선택한 글 고치기 (${selText.length}자)` : "써줘";
+    titleText.textContent = mode === "edit" ? `AI에게 고치기 · 선택한 글 ${selText.length}자` : "AI에게 쓰기";
+    webBtn.setAttribute("aria-pressed", String(research));
+    webBtn.title = research ? "웹을 찾아 쓰고 출처를 답니다" : "찾지 않고 본문 맥락만으로 씁니다";
+    webBtn.disabled = waiting;
     shown.hidden = !preview && !waiting;
-    if (waiting) shown.textContent = "…";
+    if (waiting) shown.textContent = research ? "자료를 찾아 쓰는 중…" : "쓰는 중…";
     else if (preview?.error) shown.textContent = `만들지 못했습니다: ${preview.error}`;
     else shown.textContent = preview?.text ?? "";
     shown.classList.toggle("error", !!preview?.error && !waiting);
+    const n = preview?.sources.length ?? 0;
+    const lost = preview?.dropped ?? 0;
+    cited.hidden = waiting || !preview?.text || (n === 0 && lost === 0);
+    cited.textContent =
+      `출처 ${n}개 확인` + (n ? " · 모은 것에 담았습니다" : "") + (lost ? ` · ${lost}개는 확인되지 않아 뺐습니다` : "");
     actions.hidden = !preview || waiting;
     insertBtn.disabled = !preview?.text;
     box.disabled = waiting;
@@ -131,14 +159,15 @@ export function createWriter(root: HTMLElement, d: WriterDeps) {
     await d.flush();
     let p: backend.Preview;
     try {
-      p = await backend.make(instruction, mode === "write" ? anchor : null, sel, previous, [...excluded]);
+      p = await backend.make(instruction, mode === "write" ? anchor : null, sel, previous, [...excluded], research);
     } catch (e) {
-      p = { id: -1, text: null, error: String(e), model: null };
+      p = { id: -1, text: null, error: String(e), model: null, sources: [], dropped: 0 };
     }
     if (s !== seq) return; // 그사이 닫았다
     waiting = false;
     preview = p;
     if (p.text) box.value = "";
+    if (p.sources.length) d.cardsChanged();
     draw();
     box.focus();
   }
@@ -188,6 +217,14 @@ export function createWriter(root: HTMLElement, d: WriterDeps) {
       close();
       return;
     }
+    // 빈 줄 Space로 열었는데 쓰려던 게 공백이었다: 칸을 닫고 공백을 넣는다
+    if (e.key === " " && trigger === "space" && box.value === "" && !preview && !waiting && !e.isComposing) {
+      e.preventDefault();
+      const at = anchor;
+      close();
+      d.view.dispatch({ changes: { from: at, insert: " " }, selection: { anchor: at + 1 }, userEvent: "input.type" });
+      return;
+    }
     // 한글 조합 중의 Enter는 글자를 확정하는 것이다
     if (e.key !== "Enter" || e.shiftKey || e.isComposing || e.keyCode === 229) return;
     e.preventDefault();
@@ -202,8 +239,9 @@ export function createWriter(root: HTMLElement, d: WriterDeps) {
 
   return {
     /** 칸을 연다. write는 `at`에 새로 쓰고, edit는 `range`의 글을 고친다 */
-    open(m: Mode, at: number, range: backend.Range | null) {
+    open(m: Mode, at: number, range: backend.Range | null, how: Trigger = "key") {
       seq += 1;
+      trigger = how;
       open = true;
       mode = m;
       anchor = at;

@@ -145,13 +145,17 @@ export const initialPath = () => invoke<string | null>("initial_path");
 export const listCards = () => invoke<Card[]>("list_cards");
 export const onCollected = (f: (note: CollectedNote) => void) =>
   listen<CollectedNote>("collected", (e) => f(e.payload));
-/** `/써줘` 미리보기(write.rs Preview) */
+/** AI 쓰기 칸의 미리보기(write.rs Preview) */
 export interface Preview {
   /** 요청 번호. 넣기, 이어서 고치기에 쓴다 */
   id: number;
   text: string | null;
   error: string | null;
   model: string | null;
+  /** 웹에서 찾아 쓸 때 확인을 통과한 출처. 본문 [n]과 끝 목록의 순서와 같다 */
+  sources: Source[];
+  /** 확인하지 못해 뺀 출처 수(그 번호는 [확인 필요]가 된다) */
+  dropped: number;
 }
 
 export type Range = [number, number];
@@ -164,7 +168,8 @@ export const make = (
   selection: Range | null,
   previous: number | null,
   exclude: string[],
-) => invoke<Preview>("make", { instruction, cursor, selection, previous, exclude });
+  research: boolean,
+) => invoke<Preview>("make", { instruction, cursor, selection, previous, exclude, research });
 
 /** `cursor`는 편집기 위치(UTF-16). 커서 근처 문단이 맥락에 들어간다 */
 export const chatView = (cursor: number | null) => invoke<ChatView>("chat_view", { cursor });

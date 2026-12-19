@@ -26,9 +26,9 @@ pub mod kind {
     pub const SAVE: &str = "save";
     /// 차면 보내기가 실패함(연결, 한도, 형식 등). 이유와 호출 기준을 남긴다
     pub const COLLECT_FAILED: &str = "collect_failed";
-    /// `/써줘` 요청(무엇을, 어떤 맥락 항목으로). 이 이벤트 번호가 요청 번호다
+    /// 써줘 요청(무엇을, 어떤 맥락 항목으로). 이 이벤트 번호가 요청 번호다
     pub const MAKE: &str = "make";
-    /// `/써줘` 답(미리보기 글) 또는 실패. `make`에 요청 번호
+    /// 써줘 답(미리보기 글) 또는 실패. `make`에 요청 번호
     pub const MADE: &str = "made";
     /// 미리보기를 넣음
     pub const AI_INSERT: &str = "ai_insert";
@@ -421,7 +421,7 @@ impl Store {
             .optional()
     }
 
-    /// 이 종류 중 `data.<field>`가 `value`인 가장 최근 이벤트(예: 요청 번호로 `/써줘` 답 찾기)
+    /// 이 종류 중 `data.<field>`가 `value`인 가장 최근 이벤트(예: 요청 번호로 써줘 답 찾기)
     pub fn event_by(&self, kind: &str, field: &str, value: i64) -> Result<Option<EventRow>> {
         self.conn
             .query_row(

@@ -5,7 +5,7 @@
 // 새 카드를 알리는 소리, 깜빡임, 숫자 표시는 없다.
 // 대화: 칸 아래에 이번 물음에 함께 갈 맥락을 보여주고(보이는 것이 맥락이다), 눌러서 뺄 수 있다.
 // 칸에 있는 동안 본문에 들어갈 문단을 옅게 표시한다.
-// `/써줘`: 본문에서 `/써줘`를 치거나 글을 선택하고 `/`를 누르면 그 자리에 칸이 열린다(write.ts).
+// AI 쓰기(write.ts): 빈 줄에서 Space, Mod-J, 글을 선택하면 뜨는 "AI" 버튼(또는 선택하고 `/`)으로 부른다.
 // 칸이 열려 있는 동안은 그 칸의 맥락 문단을 표시한다.
 
 import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
@@ -52,7 +52,7 @@ function takeNotice(): string {
 
 const isIdle = () => queue.length === 0 && Date.now() - lastInput >= IDLE_MS;
 
-/** `/써줘` 칸. 편집기를 만든 뒤에 만든다 */
+/** AI 쓰기 칸. 편집기를 만든 뒤에 만든다 */
 let writer: ReturnType<typeof createWriter> | null = null;
 
 const view = new EditorView({
@@ -68,6 +68,29 @@ function newState(doc: string): EditorState {
       keymap.of([
         { key: "Mod-s", preventDefault: true, run: () => (void save(), true) },
         { key: "Mod-o", preventDefault: true, run: () => (void openPicked(), true) },
+        // 빈 줄에서 Space: 여기에 쓰는 칸을 연다(칸이 빈 채로 Space를 또 누르면 공백이 들어간다)
+        {
+          key: "Space",
+          run: (v) => {
+            const r = v.state.selection.main;
+            if (!opened || !r.empty || !writer || v.composing) return false;
+            if (v.state.doc.lineAt(r.head).length !== 0) return false;
+            writer.open("write", r.head, null, "space");
+            return true;
+          },
+        },
+        // Mod-J: 선택이 있으면 고치고, 없으면 커서 자리에 쓴다
+        {
+          key: "Mod-j",
+          preventDefault: true,
+          run: (v) => {
+            if (!opened || !writer) return false;
+            const r = v.state.selection.main;
+            if (r.empty) writer.open("write", r.head, null);
+            else writer.open("edit", r.from, [r.from, r.to]);
+            return true;
+          },
+        },
         // 글을 선택하고 /: 그 글을 고치는 칸을 연다(선택이 없으면 그냥 / 글자)
         {
           key: "/",
@@ -91,25 +114,26 @@ function newState(doc: string): EditorState {
         lastInput = Date.now();
         idleSent = false;
         setDirty(true);
-        setTimeout(checkSlash, 0);
       }),
       EditorView.updateListener.of((u) => {
         if (u.docChanged) writer?.map(u.changes);
         else if (u.geometryChanged || u.viewportChanged) writer?.place();
+        if (u.selectionSet || u.docChanged || u.focusChanged || u.geometryChanged) placeAskButton();
       }),
     ],
   });
 }
 
-/** `/써줘`를 쳤으면 지우고 그 자리에 칸을 연다. 한글은 다음 글쇠에서 조합이 끝나므로 뒤에 붙은 공백·줄바꿈 하나도 지운다 */
-function checkSlash() {
-  if (!opened || !writer || writer.isOpen()) return;
-  const head = view.state.selection.main.head;
-  const m = /\/써줘[ \n]?$/.exec(view.state.sliceDoc(Math.max(0, head - 5), head));
-  if (!m) return;
-  const from = head - m[0].length;
-  view.dispatch({ changes: { from, to: head }, selection: { anchor: from }, userEvent: "delete.slash" });
-  writer.open("write", from, null);
+/** 글을 선택하면 선택 위에 "AI" 버튼을 띄운다. 누르면 그 글을 고치는 칸이 열린다 */
+function placeAskButton() {
+  const btn = $("ask-ai");
+  const r = view.state.selection.main;
+  const show = opened && !r.empty && view.hasFocus && !writer?.isOpen();
+  const c = show ? view.coordsAtPos(r.from) : null;
+  btn.hidden = !c;
+  if (!c) return;
+  btn.style.top = `${Math.round(Math.max(4, c.top - 30))}px`;
+  btn.style.left = `${Math.round(c.left)}px`;
 }
 
 async function flush(idleAt: number | null) {
@@ -232,7 +256,7 @@ function drawContext() {
   markContext();
 }
 
-/** 칸에 있거나 답을 기다리는 동안만 본문에 맥락 문단을 표시한다. `/써줘` 칸이 열려 있으면 그 칸의 것 */
+/** 칸에 있거나 답을 기다리는 동안만 본문에 맥락 문단을 표시한다. AI 쓰기 칸이 열려 있으면 그 칸의 것 */
 function markContext() {
   let ranges: [number, number][] = [];
   if (opened && writer?.isOpen()) ranges = writer.marks();
@@ -313,7 +337,23 @@ writer = createWriter($("write"), {
   view,
   flush: () => flush(null),
   notice,
-  marksChanged: markContext,
+  marksChanged: () => {
+    markContext();
+    placeAskButton();
+  },
+  cardsChanged: () => {
+    backend
+      .listCards()
+      .then((c) => renderCards($("cards"), c))
+      .catch(() => undefined);
+  },
+});
+// 버튼을 눌러도 본문 선택과 초점이 그대로 있게 한다
+$("ask-ai").addEventListener("mousedown", (e) => e.preventDefault());
+$("ask-ai").addEventListener("click", () => {
+  const r = view.state.selection.main;
+  if (!opened || r.empty || !writer) return;
+  writer.open("edit", r.from, [r.from, r.to], "button");
 });
 view.scrollDOM.addEventListener("scroll", () => writer?.place());
 window.addEventListener("resize", () => writer?.place());

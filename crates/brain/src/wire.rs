@@ -8,7 +8,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use yeobaek_core::guard::Item;
 
-use crate::{AskRequest, BrainError, CardDraft, CollectPacket, MakeRequest};
+use crate::{AskRequest, BrainError, CardDraft, CollectPacket, MakeRequest, SourceDraft};
 
 /// 모든 회사에 같은 지시를 보낸다. 바뀌지 않는 앞부분이라 프롬프트 캐시에 걸린다
 pub const SYSTEM: &str = "\
@@ -23,9 +23,9 @@ gap(빠진 것, 받쳐야 할 주장), info(질문에 대한 정보), check(사�
 - 사용자가 쓴 언어로 답한다.
 - 목적과 고정한 결정은 사용자가 정한 기준이다. 거기에 맞춰 판단한다.";
 
-/// `/써줘` 지시. 사용자가 불렀을 때만 본문에 들어갈 글을 쓴다. 답은 넣을 글 그대로다(설명, 따옴표, 머리말 없음)
+/// 써줘 지시. 사용자가 불렀을 때만 본문에 들어갈 글을 쓴다. 답은 넣을 글 그대로다(설명, 따옴표, 머리말 없음)
 pub const MAKE_SYSTEM: &str = "\
-당신은 글쓰기 앱 '여백'의 `/써줘`다. 사용자가 불러서, 본문에 넣을 글을 쓴다. 사용자가 미리보기를 보고 넣을지 정한다.
+당신은 글쓰기 앱 '여백'의 써줘다. 사용자가 불러서, 본문에 넣을 글을 쓴다. 사용자가 미리보기를 보고 넣을지 정한다.
 
 규칙:
 - 답은 본문에 그대로 넣을 글뿐이다. 설명, 인사, 따옴표, 머리말, 마크다운 울타리를 붙이지 않는다.
@@ -34,6 +34,42 @@ pub const MAKE_SYSTEM: &str = "\
 - 목적과 고정한 결정은 사용자가 정한 기준이다. 어긋나는 주장을 쓰지 않는다. '다루지 않을 것'은 다루지 않는다.
 - 숫자, 인용, 출처는 cards에 있는 것만 쓴다. 없는 자료를 지어내지 않는다. 필요하면 [확인 필요]라고 적는다.
 - 사용자가 쓴 언어와 문체(높임, 문장 길이)를 따른다.";
+
+/// 찾아 쓰기(웹 검색을 켠 써줘)에 덧붙이는 지시. 검색 결과에는 인용이 붙어 구조화 출력을 쓸 수 없으므로(400)
+/// JSON만 내라고 지시하고 [`parse_made`]가 엄격하게 읽는다
+pub const MAKE_RESEARCH: &str = "
+
+찾아 쓰기:
+- 필요한 사실, 숫자, 최근 소식은 웹 검색으로 찾는다. cards에 있는 자료도 쓸 수 있다.
+- 답은 JSON 하나뿐이다: {\"text\": 본문에 넣을 글, \"sources\": [{\"title\": 쪽 제목, \"url\": 주소, \"quote\": 원문 구절}]}
+- text 안에서 자료를 쓴 문장 끝에 [1]처럼 sources의 번호(1부터)를 단다. 출처 목록은 text에 쓰지 않는다(앱이 붙인다).
+- url은 이번 검색 결과에 나온 주소만 쓴다. quote는 그 쪽 원문에 실제로 있는 구절을 한 글자도 바꾸지 않고 20~200자로 옮긴다.
+- 확인한 자료로 받칠 수 없는 주장은 쓰지 않거나 [확인 필요]라고 단다.";
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Written {
+    text: String,
+    #[serde(default)]
+    sources: Vec<SourceDraft>,
+}
+
+/// 찾아 쓰기의 답을 읽는다. 형식 밖이면 버린다(봐주는 것은 앞뒤 공백과 ```json 울타리뿐)
+pub fn parse_made(raw: &str) -> Result<(String, Vec<SourceDraft>), BrainError> {
+    let t = unfence(raw);
+    serde_json::from_str::<Written>(t)
+        .map(|w| (w.text, w.sources))
+        .map_err(|e| BrainError::Malformed(e.to_string()))
+}
+
+fn unfence(raw: &str) -> &str {
+    let t = raw.trim();
+    t.strip_prefix("```json")
+        .or_else(|| t.strip_prefix("```"))
+        .and_then(|r| r.trim_end().strip_suffix("```"))
+        .unwrap_or(t)
+        .trim()
+}
 
 /// 차면 보내기 지시. 웹 검색 결과는 인용을 붙여 오므로 구조화 출력을 쓸 수 없다(함께 쓰면 400).
 /// 그래서 JSON만 내라고 지시하고, 받은 글은 [`parse_cards`]가 엄격하게 읽는다
@@ -104,14 +140,7 @@ struct Cards {
 /// 차면 보내기의 답을 카드 초안으로 읽는다. 형식 밖이면 전부 버린다.
 /// 봐주는 것은 앞뒤 공백과 ```json 울타리뿐이다
 pub fn parse_cards(raw: &str) -> Result<Vec<CardDraft>, BrainError> {
-    let t = raw.trim();
-    let t = t
-        .strip_prefix("```json")
-        .or_else(|| t.strip_prefix("```"))
-        .and_then(|r| r.trim_end().strip_suffix("```"))
-        .unwrap_or(t)
-        .trim();
-    serde_json::from_str::<Cards>(t)
+    serde_json::from_str::<Cards>(unfence(raw))
         .map(|c| c.cards)
         .map_err(|e| BrainError::Malformed(e.to_string()))
 }
@@ -129,7 +158,7 @@ pub fn ask_message(req: &AskRequest) -> String {
     out
 }
 
-/// `/써줘`의 사용자 메시지
+/// 써줘의 사용자 메시지
 pub fn make_message(req: &MakeRequest) -> String {
     let mut out = String::new();
     section(&mut out, "purpose", &req.purpose);
@@ -177,6 +206,16 @@ fn section(out: &mut String, tag: &str, body: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parse_made_reads_text_and_sources_strictly() {
+        let (t, s) = parse_made("```json\n{\"text\":\"글[1]\",\"sources\":[{\"title\":\"a\",\"url\":\"https://x\",\"quote\":\"q\"}]}\n```").unwrap();
+        assert_eq!(t, "글[1]");
+        assert_eq!(s[0].url, "https://x");
+        assert!(parse_made("{\"text\":\"글\"}").unwrap().1.is_empty());
+        assert!(parse_made("이렇게 쓰면 됩니다").is_err());
+        assert!(parse_made("{\"text\":\"글\",\"note\":\"덤\"}").is_err());
+    }
 
     #[test]
     fn make_message_puts_instruction_last_and_skips_empty() {

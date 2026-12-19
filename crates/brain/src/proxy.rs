@@ -29,7 +29,7 @@ pub enum Role {
     Chat,
     /// 차면 보내기
     Auto,
-    /// `/써줘`
+    /// 써줘
     Make,
 }
 
@@ -167,13 +167,15 @@ impl Proxy {
         finish(self.chat.as_ref(), answer, &usage, sink)
     }
 
-    /// `/써줘`. 차단 함수를 지나지 않는다(미리보기 → 넣기 → 작성 출처를 지난다). 사용량을 남긴다
+    /// 써줘. 차단 함수를 지나지 않는다(미리보기 → 넣기 → 작성 출처를 지난다).
+    /// 찾아 쓰기면 출처가 `check`를 지난다. 사용량을 남긴다
     pub fn make(
         &mut self,
         req: &MakeRequest,
+        check: &dyn SourceCheck,
         sink: &mut dyn UsageSink,
     ) -> Result<Routed<Made>, BrainError> {
-        let made = crate::make(self.make.as_mut(), req)?;
+        let made = crate::make(self.make.as_mut(), req, check)?;
         let usage = made.usage;
         finish(self.make.as_ref(), made, &usage, sink)
     }

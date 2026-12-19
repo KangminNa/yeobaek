@@ -56,7 +56,7 @@ pub struct AskRequest {
     pub draft: String,
 }
 
-/// `/써줘`: 본문에 들어갈 글을 쓴다.
+/// 써줘: 본문에 들어갈 글을 쓴다.
 ///
 /// 패널 답과 달리 차단 함수를 지나지 않는다(문장을 쓰라고 부른 것이다). 대신 미리보기로만 뜨고,
 /// 사용자가 넣기를 눌러야 본문이 되며, 넣은 구간은 작성 출처에 AI로 남는다.
@@ -71,6 +71,8 @@ pub struct MakeRequest {
     pub target: Option<String>,
     /// 이어서 고칠 때: 앞 요청과 그 미리보기
     pub previous: Option<Previous>,
+    /// 웹에서 찾아 쓴다. 출처 번호([1])를 달고, 출처는 확인을 지난 것만 남는다
+    pub research: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
@@ -79,10 +81,17 @@ pub struct Previous {
     pub text: String,
 }
 
-/// `/써줘`의 답. 미리보기로만 쓴다
+/// 써줘의 답. 미리보기로만 쓴다.
+/// 두뇌가 낸 날것은 `text`에 `[1]` 같은 출처 번호를 달고 `sources`(1번부터)를 댄다.
+/// [`make`]를 지나면 확인을 통과한 출처만 남고 번호가 다시 매겨지며, 끝에 출처 목록이 붙는다
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Made {
     pub text: String,
+    pub sources: Vec<SourceDraft>,
+    /// 이번 호출에서 실제로 본 주소(웹 검색 결과)
+    pub seen: Vec<String>,
+    /// 확인하지 못해 뺀 출처
+    pub failures: Vec<SourceFailure>,
     pub usage: Usage,
 }
 
@@ -188,7 +197,7 @@ pub trait Brain: Send {
     fn collect(&mut self, packet: &CollectPacket) -> Result<Collected, BrainError>;
     /// 그냥 물어보기. 날것의 답을 돌려준다. 밖에서는 [`ask`]로 부른다
     fn ask(&mut self, req: &AskRequest) -> Result<Reply, BrainError>;
-    /// `/써줘`. 밖에서는 [`make`]로 부른다
+    /// 써줘. 밖에서는 [`make`]로 부른다
     fn make(&mut self, req: &MakeRequest) -> Result<Made, BrainError>;
 }
 
@@ -309,23 +318,176 @@ pub fn ask(
     })
 }
 
-/// `/써줘`. 앞뒤 공백만 다듬는다. 빈 답은 형식 오류다(미리보기로 띄울 것이 없다)
-pub fn make(brain: &mut dyn Brain, req: &MakeRequest) -> Result<Made, BrainError> {
+/// 써줘 + 출처 확인. 빈 답은 형식 오류다(미리보기로 띄울 것이 없다).
+///
+/// 찾아 쓰기(`research`)면 출처마다 이번 검색 결과에 있던 주소인지, `check`(링크, 인용 구절)를 지나는지 본다.
+/// 통과한 출처만 1번부터 다시 번호를 매기고, 통과하지 못한 번호는 본문에서 `[확인 필요]`로 바꾼다.
+/// 끝에 출처 목록(`[1] 제목, 주소`)을 붙인다. 목록도 넣는 글의 일부다(넣기 전에 사용자가 본다)
+pub fn make(
+    brain: &mut dyn Brain,
+    req: &MakeRequest,
+    check: &dyn SourceCheck,
+) -> Result<Made, BrainError> {
     if req.instruction.trim().is_empty() {
         return Err(BrainError::Malformed("무엇을 쓸지 적어 주세요".into()));
     }
     let mut made = brain.make(req)?;
-    made.text = made.text.trim().to_string();
-    if made.text.is_empty() {
+    let raw = std::mem::take(&mut made.sources);
+    if !req.research {
+        made.text = made.text.trim().to_string();
+    } else {
+        let seen: Vec<String> = made.seen.iter().map(|u| same_page(u)).collect();
+        // 두뇌 번호(1부터) → 새 번호(1부터), 버리면 None
+        let mut map: Vec<Option<usize>> = Vec::new();
+        for s in raw {
+            let why = if !seen.contains(&same_page(&s.url)) {
+                Some("이번 검색 결과에 없던 주소".to_string())
+            } else {
+                check.check(&s.url, &s.quote).err()
+            };
+            match why {
+                None => match made
+                    .sources
+                    .iter()
+                    .position(|k| same_page(&k.url) == same_page(&s.url))
+                {
+                    Some(i) => map.push(Some(i + 1)),
+                    None => {
+                        made.sources.push(s);
+                        map.push(Some(made.sources.len()));
+                    }
+                },
+                Some(why) => {
+                    made.failures.push(SourceFailure { url: s.url, why });
+                    map.push(None);
+                }
+            }
+        }
+        let mut text = renumber(made.text.trim(), &map);
+        if !made.sources.is_empty() {
+            text.push_str("\n\n");
+            let list: Vec<String> = made
+                .sources
+                .iter()
+                .enumerate()
+                .map(|(i, s)| format!("[{}] {}, {}", i + 1, s.title.trim(), s.url.trim()))
+                .collect();
+            text.push_str(&list.join("\n"));
+        }
+        made.text = text;
+    }
+    if made.text.trim().is_empty() {
         return Err(BrainError::Malformed("빈 답이 왔습니다".into()));
     }
     Ok(made)
+}
+
+/// 본문의 출처 번호를 바꾼다. `[2]`, `[1, 3]`, `[1][3]` 꼴을 읽는다. 버린 번호는 `[확인 필요]`
+fn renumber(text: &str, map: &[Option<usize>]) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(open) = rest.find('[') {
+        out.push_str(&rest[..open]);
+        let after = &rest[open + 1..];
+        let Some(close) = after.find(']') else {
+            out.push_str(&rest[open..]);
+            return out;
+        };
+        let inner = &after[..close];
+        let nums: Option<Vec<usize>> = inner
+            .split(',')
+            .map(|n| n.trim().parse::<usize>().ok())
+            .collect();
+        match nums {
+            Some(ns) if !inner.trim().is_empty() => {
+                let mut new: Vec<usize> = Vec::new();
+                let mut lost = false;
+                for n in ns {
+                    match n.checked_sub(1).and_then(|i| map.get(i).copied().flatten()) {
+                        Some(m) if !new.contains(&m) => new.push(m),
+                        Some(_) => {}
+                        None => lost = true,
+                    }
+                }
+                for m in &new {
+                    out.push_str(&format!("[{m}]"));
+                }
+                if lost && new.is_empty() {
+                    out.push_str("[확인 필요]");
+                }
+            }
+            _ => {
+                out.push('[');
+                out.push_str(inner);
+                out.push(']');
+            }
+        }
+        rest = &after[close + 1..];
+    }
+    out.push_str(rest);
+    out
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::mock::MockBrain;
+
+    /// 링크와 구절 확인을 늘 통과시킨다(검색 결과 대조는 그대로 한다)
+    struct Pass;
+    impl SourceCheck for Pass {
+        fn check(&self, _: &str, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn renumber_keeps_good_sources_and_marks_lost_ones() {
+        let map = [Some(1), None, Some(2), Some(1)];
+        assert_eq!(
+            renumber("가[1]. 나[2]. 다[3]. 라[1, 4].", &map),
+            "가[1]. 나[확인 필요]. 다[2]. 라[1]."
+        );
+        assert_eq!(renumber("[2][3] [9]", &map), "[확인 필요][2] [확인 필요]");
+        assert_eq!(
+            renumber("[링크](주소) [확인 필요] [", &map),
+            "[링크](주소) [확인 필요] ["
+        );
+    }
+
+    /// 찾아 쓰기: 지어낸 주소의 출처는 빠지고 그 번호는 [확인 필요]가 된다. 끝에 확인한 출처 목록이 붙는다
+    #[test]
+    fn research_make_keeps_only_checked_sources() {
+        let mut b = MockBrain::from_model("http://127.0.0.1:9");
+        let req = MakeRequest {
+            instruction: "근거".into(),
+            research: true,
+            ..Default::default()
+        };
+        let made = make(&mut b, &req, &Pass).unwrap();
+        assert_eq!(made.sources.len(), 1);
+        assert_eq!(made.failures.len(), 1);
+        assert_eq!(made.failures[0].url, "https://made.up.invalid/paper");
+        assert!(made.text.contains("덜 쓰인다[1]."), "{}", made.text);
+        assert!(made.text.contains("섞었다[확인 필요]."), "{}", made.text);
+        assert!(
+            made.text
+                .ends_with("\n\n[1] 시험 자료, http://127.0.0.1:9/mock"),
+            "{}",
+            made.text
+        );
+
+        // 확인에 실패하면 출처가 하나도 남지 않고 목록도 붙지 않는다
+        struct Fail;
+        impl SourceCheck for Fail {
+            fn check(&self, _: &str, _: &str) -> Result<(), String> {
+                Err("열리지 않음".into())
+            }
+        }
+        let made = make(&mut b, &req, &Fail).unwrap();
+        assert!(made.sources.is_empty());
+        assert!(!made.text.contains("[1]") && !made.text.contains("시험 자료"));
+    }
 
     #[test]
     fn make_trims_and_refuses_empty_requests() {
@@ -334,14 +496,17 @@ mod tests {
             instruction: "  ".into(),
             ..Default::default()
         };
-        assert!(matches!(make(&mut b, &req), Err(BrainError::Malformed(_))));
+        assert!(matches!(
+            make(&mut b, &req, &Pass),
+            Err(BrainError::Malformed(_))
+        ));
         assert_eq!(b.calls, 0, "빈 요청은 두뇌를 부르지 않는다");
         let req = MakeRequest {
             instruction: "줄여".into(),
             target: Some(" 긴 문장 ".into()),
             ..Default::default()
         };
-        let made = make(&mut b, &req).unwrap();
+        let made = make(&mut b, &req, &Pass).unwrap();
         assert_eq!(made.text, "긴 문장 (줄여에 맞춰 다듬음)");
     }
 

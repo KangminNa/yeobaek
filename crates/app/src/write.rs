@@ -1,9 +1,12 @@
-//! `/써줘`: 부르면 쓴다. 먼저 써주지 않는다.
+//! 써줘: 부르면 쓴다. 먼저 써주지 않는다.
 //!
-//! 흐름: 본문에서 `/써줘`를 치거나 글을 선택하고 `/`를 누르면 칸이 열린다 → 자연어로 요청 →
+//! 흐름: 빈 줄에서 Space, Mod-J, 선택 위 "AI" 버튼으로 칸이 열린다 → 자연어로 요청 →
 //! [`Session::begin_make`](잠금 안: 묶음과 make 이벤트) → 두뇌(잠금 밖) → [`Session::finish_make`](made 이벤트, 미리보기).
 //! 미리보기는 본문 밖(칸 안)에만 있다. 넣기를 누르면 화면이 `AiWrite`/`AiEdit` 편집으로 넣고,
 //! [`Session::record`]가 미리보기와 글자 하나까지 같은지 확인한 뒤 작성 출처에 AI 구간으로 남긴다.
+//!
+//! 찾아 쓰기(`research`): 두뇌가 웹을 찾아 [n]을 단다. 자동 수집과 같은 두 겹 확인을 지난 출처만 남고(본문 끝 목록),
+//! 나머지 번호는 `[확인 필요]`가 된다. 남은 출처는 "모은 것"에 근거 카드로도 쌓는다(넣지 않아도 자료는 남는다).
 //!
 //! 맥락은 대화와 같은 규칙이다(보이는 것이 맥락이다). 선택한 글은 고칠 대상이라 뺄 수 없다.
 
@@ -11,12 +14,29 @@ use serde::Serialize;
 use serde_json::json;
 use yeobaek_brain::proxy::Routed;
 use yeobaek_brain::{BrainError, Made, MakeRequest, Previous};
-use yeobaek_store::{UsageRow, kind};
+use yeobaek_core::card::{CardKind, CardStatus, Source};
+use yeobaek_store::{CardRow, UsageRow, kind};
 
 use crate::session::{Clock, Session};
 use crate::talk::{ContextItem, byte_of_utf16};
 
-/// 두뇌로 보낼 `/써줘` 요청. `begin_make`가 만들고 `finish_make`가 마무리한다
+/// 화면이 보낸 써줘 요청 하나
+#[derive(Debug, Default, Clone)]
+pub struct MakeAsk {
+    pub instruction: String,
+    /// 쓸 자리(편집기 위치, UTF-16). 고칠 때는 없음
+    pub cursor: Option<usize>,
+    /// 고칠 글 [from, to)
+    pub selection: Option<[usize; 2]>,
+    /// 이어서 고칠 앞 미리보기의 요청 번호
+    pub previous: Option<i64>,
+    /// 칩에서 뺀 맥락 항목
+    pub exclude: Vec<String>,
+    /// 웹에서 찾아 쓰고 확인한 출처를 단다
+    pub research: bool,
+}
+
+/// 두뇌로 보낼 써줘 요청. `begin_make`가 만들고 `finish_make`가 마무리한다
 #[derive(Debug, Clone)]
 pub struct Making {
     /// make 이벤트 번호(요청 번호). 넣을 때 편집에 실려 온다
@@ -33,6 +53,17 @@ pub struct Preview {
     pub text: Option<String>,
     pub error: Option<String>,
     pub model: Option<String>,
+    /// 찾아 쓰기에서 확인을 통과한 출처(본문 끝 목록과 같은 순서). "모은 것"에도 카드로 쌓인다
+    pub sources: Vec<Source>,
+    /// 확인하지 못해 뺀 출처 수. 그 번호는 본문에서 `[확인 필요]`가 된다
+    pub dropped: usize,
+}
+
+fn card_name<T: Serialize>(v: T) -> String {
+    serde_json::to_value(v)
+        .ok()
+        .and_then(|v| v.as_str().map(String::from))
+        .unwrap_or_default()
 }
 
 fn err(e: yeobaek_store::Error) -> String {
@@ -84,16 +115,16 @@ impl Session {
     }
 
     /// 요청을 만들고 make 이벤트를 남긴다. `previous`가 있으면 그 미리보기를 이어서 고친다
-    pub fn begin_make(
-        &mut self,
-        instruction: &str,
-        cursor: Option<usize>,
-        selection: Option<[usize; 2]>,
-        previous: Option<i64>,
-        exclude: &[String],
-        clock: Clock,
-    ) -> Result<Making, String> {
-        let instruction = instruction.trim();
+    pub fn begin_make(&mut self, ask: &MakeAsk, clock: Clock) -> Result<Making, String> {
+        let MakeAsk {
+            cursor,
+            selection,
+            previous,
+            research,
+            ..
+        } = *ask;
+        let exclude = &ask.exclude;
+        let instruction = ask.instruction.trim();
         if instruction.is_empty() {
             return Err("무엇을 쓸지 적어 주세요".into());
         }
@@ -122,6 +153,7 @@ impl Session {
             pins: self.store.pins().map_err(err)?,
             target,
             previous: prev,
+            research,
             ..Default::default()
         };
         let mut used = Vec::new();
@@ -136,6 +168,7 @@ impl Session {
             "context": used,
             "selection": selection,
             "previous": previous,
+            "research": research,
         });
         let id = self
             .store
@@ -167,15 +200,31 @@ impl Session {
                     text: None,
                     error: Some(e.to_string()),
                     model: None,
+                    sources: vec![],
+                    dropped: 0,
                 })
             }
             Ok(r) => {
                 let who = format!("{}/{}", r.brain, r.model);
                 let text = r.answer.text.clone();
-                let data = json!({ "make": m.id, "model": who, "text": text });
+                let made = &r.answer;
+                let data = json!({
+                    "make": m.id, "model": who, "text": text,
+                    "sources": made.sources, "failures": made.failures,
+                });
                 self.store
                     .append_event(at_ms, kind::MADE, &data.to_string())
                     .map_err(err)?;
+                let sources: Vec<Source> = made
+                    .sources
+                    .iter()
+                    .map(|s| Source {
+                        title: s.title.clone(),
+                        locator: s.url.clone(),
+                        quote: Some(s.quote.clone()),
+                    })
+                    .collect();
+                self.add_found(m, &who, &sources, at_ms)?;
                 let u = &r.answer.usage;
                 let row = UsageRow {
                     input: u.input,
@@ -192,9 +241,51 @@ impl Session {
                     text: Some(text),
                     error: None,
                     model: Some(who),
+                    dropped: made.failures.len(),
+                    sources,
                 })
             }
         }
+    }
+
+    /// 찾아 쓰며 확인한 출처를 "모은 것"에 카드로 쌓는다(넣지 않아도 자료는 남는다). 이미 모은 주소는 건너뛴다
+    fn add_found(
+        &mut self,
+        m: &Making,
+        who: &str,
+        sources: &[Source],
+        at_ms: u64,
+    ) -> Result<(), String> {
+        let mut known = self.store.card_locators().map_err(err)?;
+        let mut rows: Vec<(u64, &str, String)> = Vec::new();
+        for s in sources {
+            if known.contains(&s.locator) {
+                continue;
+            }
+            known.push(s.locator.clone());
+            let id = blake3::hash(format!("make:{}:{}", m.id, s.locator).as_bytes()).to_hex()[..16]
+                .to_string();
+            let row = CardRow {
+                id: id.clone(),
+                kind: card_name(CardKind::Evidence),
+                about: s.title.clone(),
+                summary: format!("\"{}\"를 찾아 쓰며 확인한 자료입니다.", m.req.instruction),
+                sources: serde_json::to_string(&[s]).unwrap_or_else(|_| "[]".into()),
+                keywords: "[]".into(),
+                anchor_text: String::new(),
+                status: card_name(CardStatus::New),
+                trigger_reason: json!({ "via": "make", "make": m.id }).to_string(),
+                created_at: at_ms,
+            };
+            self.store.add_card(&row).map_err(err)?;
+            rows.push((
+                at_ms,
+                kind::CARD_ADDED,
+                json!({ "id": id, "model": who, "make": m.id }).to_string(),
+            ));
+        }
+        self.store.append_events(rows).map_err(err)?;
+        Ok(())
     }
 
     /// 그 요청의 글(make 이벤트의 instruction)
@@ -214,6 +305,7 @@ impl Session {
 mod tests {
     use std::path::PathBuf;
 
+    use yeobaek_brain::SourceCheck;
     use yeobaek_brain::proxy::{Models, NoUsage, Proxy, Role};
     use yeobaek_core::edit::{Edit, Via};
     use yeobaek_core::provenance::Origin;
@@ -239,11 +331,29 @@ mod tests {
         }
     }
 
+    /// 출처 확인을 언제나 통과시키는 시험용 검사(링크를 실제로 열지 않는다)
+    struct Pass;
+    impl SourceCheck for Pass {
+        fn check(&self, _url: &str, _quote: &str) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
     fn make(
         s: &mut Session,
         instruction: &str,
         selection: Option<[usize; 2]>,
         previous: Option<i64>,
+    ) -> Preview {
+        make_with(s, instruction, selection, previous, false)
+    }
+
+    fn make_with(
+        s: &mut Session,
+        instruction: &str,
+        selection: Option<[usize; 2]>,
+        previous: Option<i64>,
+        research: bool,
     ) -> Preview {
         let m = Models {
             make: "mock/echo".into(),
@@ -252,10 +362,75 @@ mod tests {
         let mut p = Proxy::connect_role(&m, Role::Make).unwrap();
         let at = now_ms();
         let mk = s
-            .begin_make(instruction, None, selection, previous, &[], clock(at))
+            .begin_make(
+                &MakeAsk {
+                    instruction: instruction.into(),
+                    selection,
+                    previous,
+                    research,
+                    ..MakeAsk::default()
+                },
+                clock(at),
+            )
             .unwrap();
-        let r = p.make(&mk.req, &mut NoUsage);
+        let r = p.make(&mk.req, &Pass, &mut NoUsage);
         s.finish_make(&mk, &r, "2026-12-19", at + 1).unwrap()
+    }
+
+    /// 찾아 쓰기: 확인한 출처만 [n]과 목록으로 남고, 모은 것에 카드로 쌓이며, 같은 자료는 두 번 쌓이지 않는다
+    #[test]
+    fn research_make_cites_checked_sources_and_collects_them() {
+        let path = temp_doc("research");
+        let (mut s, _) = Session::open(&path).unwrap();
+        let p = make_with(&mut s, "근거를 찾아 써줘", None, None, true);
+        let text = p.text.clone().unwrap();
+        assert!(text.contains("[1]"), "{text}");
+        assert!(
+            text.contains("[확인 필요]"),
+            "검색에 없던 출처는 번호를 잃는다: {text}"
+        );
+        assert_eq!(p.sources.len(), 1);
+        assert_eq!(p.dropped, 1);
+        assert!(text.ends_with(&format!(
+            "[1] {}, {}",
+            p.sources[0].title, p.sources[0].locator
+        )));
+        assert_eq!(s.tracker.doc(), DOC, "미리보기는 본문 밖");
+        let cards = s.store().cards().unwrap();
+        assert_eq!(cards.len(), 1);
+        assert_eq!(cards[0].kind, "evidence");
+        assert!(cards[0].trigger_reason.contains("\"make\""));
+        assert_eq!(s.store().event_count(kind::CARD_ADDED).unwrap(), 1);
+        let made = s
+            .store()
+            .event_by(kind::MADE, "make", p.id)
+            .unwrap()
+            .unwrap();
+        assert!(made.data.contains("failures"), "{}", made.data);
+
+        let again = make_with(&mut s, "근거를 찾아 써줘", None, None, true);
+        assert_eq!(again.sources.len(), 1);
+        assert_eq!(
+            s.store().cards().unwrap().len(),
+            1,
+            "같은 자료는 한 번만 모은다"
+        );
+
+        // 넣으면 AI 구간이 된다
+        let end = u16len(DOC);
+        s.record(
+            &[edit(
+                end,
+                "",
+                &format!("\n\n{text}"),
+                Via::AiWrite,
+                Some(p.id),
+            )],
+            Some(clock(now_ms())),
+        )
+        .unwrap();
+        assert_eq!(origins(&s), [Origin::Unknown, Origin::AiWrite]);
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 
     fn edit(pos: usize, del: &str, ins: &str, via: Via, make: Option<i64>) -> Edit {
@@ -390,10 +565,26 @@ mod tests {
         assert_covers(&s);
 
         assert!(
-            s.begin_make("다듬어", None, Some([0, 99999]), None, &[], clock(1))
-                .is_err()
+            s.begin_make(
+                &MakeAsk {
+                    instruction: "다듬어".into(),
+                    selection: Some([0, 99999]),
+                    ..MakeAsk::default()
+                },
+                clock(1)
+            )
+            .is_err()
         );
-        assert!(s.begin_make("  ", None, None, None, &[], clock(1)).is_err());
+        assert!(
+            s.begin_make(
+                &MakeAsk {
+                    instruction: "  ".into(),
+                    ..MakeAsk::default()
+                },
+                clock(1)
+            )
+            .is_err()
+        );
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 
