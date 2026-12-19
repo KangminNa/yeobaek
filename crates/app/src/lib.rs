@@ -3,13 +3,16 @@
 
 pub mod collect;
 pub mod session;
+pub mod talk;
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, RunEvent, State};
 use yeobaek_brain::config;
+use yeobaek_brain::proxy::{Models, NoUsage, Proxy, Role, Routed};
+use yeobaek_brain::{AskRequest, BrainError};
 use yeobaek_core::card::Card;
 use yeobaek_core::edit::Edit;
 use yeobaek_core::now::Now;
@@ -17,12 +20,34 @@ use yeobaek_core::purpose::PurposeKind;
 
 use crate::collect::Collector;
 use crate::session::{Clock, Pending, PurposeView, Session, Status, now_ms};
+use crate::talk::{ChatView, Turn};
 
 struct AppState {
     session: Mutex<Option<Session>>,
     /// 실행할 때 준 글 경로(`yeobaek-app 본문.txt`). 화면이 처음 뜰 때 연다
     initial: Option<PathBuf>,
     collector: Arc<Collector>,
+    chat: Chat,
+}
+
+/// 대화 두뇌. 자동 수집과 따로 둔다(수집이 몇십 초 걸려도 대화는 기다리지 않게)
+struct Chat {
+    models: Models,
+    proxy: Mutex<Option<Proxy>>,
+}
+
+impl Chat {
+    /// 사용량은 답과 함께 글별 기록에 남기므로(`finish_ask`) 여기서는 버린다
+    fn ask(&self, req: &AskRequest) -> Result<Routed, BrainError> {
+        let mut guard = self
+            .proxy
+            .lock()
+            .map_err(|e| BrainError::Unavailable(e.to_string()))?;
+        if guard.is_none() {
+            *guard = Some(Proxy::connect_role(&self.models, Role::Chat)?);
+        }
+        guard.as_mut().expect("방금 넣었다").ask(req, &mut NoUsage)
+    }
 }
 
 /// 수집이 끝났다는 알림. 화면은 입력이 멈춰 있을 때만 "모은 것"을 다시 그린다
@@ -45,6 +70,7 @@ struct Opened {
     purpose: PurposeView,
     now: Now,
     cards: Vec<Card>,
+    chat: ChatView,
 }
 
 #[derive(Serialize)]
@@ -68,16 +94,70 @@ fn clock() -> Clock {
 
 #[tauri::command]
 fn open_doc(path: PathBuf, state: State<'_, AppState>) -> Result<Opened, String> {
-    let (session, text) = Session::open(&path)?;
-    let opened = Opened {
-        path: path.display().to_string(),
-        text,
-        purpose: session.purpose_view()?,
-        now: session.now(clock())?,
-        cards: session.cards()?,
-    };
-    *state.session.lock().map_err(|e| e.to_string())? = Some(session);
-    Ok(opened)
+    let c = clock();
+    let mut guard = state.session.lock().map_err(|e| e.to_string())?;
+    // 앞의 글의 세션을 먼저 닫는다(압축). 같은 글을 다시 열 때 새 세션이 그것을 "닫지 못한 세션"으로 보지 않게
+    if let Some(old) = guard.as_mut() {
+        old.end_session(c.now_ms)?;
+    }
+    let opened = Session::open(&path).and_then(|(session, text)| {
+        let opened = Opened {
+            path: path.display().to_string(),
+            text,
+            purpose: session.purpose_view()?,
+            now: session.now(c)?,
+            cards: session.cards()?,
+            chat: session.chat_view(None, c)?,
+        };
+        Ok((session, opened))
+    });
+    match opened {
+        Ok((session, opened)) => {
+            *guard = Some(session);
+            Ok(opened)
+        }
+        Err(e) => {
+            // 열지 못했으면 앞의 글을 그대로 이어 쓴다
+            if let Some(old) = guard.as_mut() {
+                old.begin_session(now_ms())?;
+            }
+            Err(e)
+        }
+    }
+}
+
+/// 대화창: 지난 대화, 지난 세션, 지금 들어갈 맥락 항목. `cursor`는 편집기 위치(UTF-16)
+#[tauri::command]
+fn chat_view(cursor: Option<usize>, state: State<'_, AppState>) -> Result<ChatView, String> {
+    with_session(&state, |s| s.chat_view(cursor, clock()))
+}
+
+/// 묻는다. 두뇌는 몇 초 걸리므로 화면을 막지 않게 따로 돈다. `exclude`는 칸에서 뺀 맥락 항목
+#[tauri::command]
+async fn ask(
+    question: String,
+    cursor: Option<usize>,
+    exclude: Vec<String>,
+    app: AppHandle,
+) -> Result<Turn, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let (asking, path) = with_session(&state, |s| {
+            Ok((
+                s.begin_ask(&question, cursor, &exclude, clock())?,
+                s.path().to_path_buf(),
+            ))
+        })?;
+        let result = state.chat.ask(&asking.req);
+        with_session(&state, |s| {
+            if s.path() != path {
+                return Err("그사이 다른 글을 열어 답을 버렸습니다".into());
+            }
+            s.finish_ask(&asking, &result, &today(), now_ms())
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// 편집을 기록한다. `idle`이면 입력이 멈춘 것이고, 그때만 "지금"을 돌려준다.
@@ -189,12 +269,17 @@ pub fn run() {
         eprintln!("설정을 읽지 못해 기본값을 씁니다: {e}");
     }
     let usage_db = config::data_dir().ok().map(|d| d.join("auto-usage.db"));
+    let chat = Chat {
+        models: config.models.clone(),
+        proxy: Mutex::new(None),
+    };
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(AppState {
             session: Mutex::new(None),
             initial: std::env::args_os().nth(1).map(PathBuf::from),
             collector: Arc::new(Collector::new(config, usage_db.as_deref())),
+            chat,
         })
         .invoke_handler(tauri::generate_handler![
             open_doc,
@@ -203,8 +288,20 @@ pub fn run() {
             save_doc,
             save_purpose,
             list_cards,
+            chat_view,
+            ask,
             initial_path
         ])
-        .run(tauri::generate_context!())
-        .expect("여백을 시작하지 못했습니다");
+        .build(tauri::generate_context!())
+        .expect("여백을 시작하지 못했습니다")
+        .run(|app, event| {
+            // 앱을 끌 때 세션을 닫는다(압축). 갑자기 꺼지면 다음에 글을 열 때 닫는다
+            if let RunEvent::Exit = event
+                && let Ok(mut guard) = app.state::<AppState>().session.lock()
+                && let Some(s) = guard.as_mut()
+                && let Err(e) = s.end_session(now_ms())
+            {
+                eprintln!("{e}");
+            }
+        });
 }

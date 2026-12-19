@@ -70,12 +70,57 @@ export interface PurposeView {
   layouts: Record<PurposeKind, string[]>;
 }
 
+export type ItemKind = "evidence" | "counter" | "structure" | "gap" | "info" | "check";
+
+export interface Item {
+  kind: ItemKind;
+  text: string;
+}
+
+/** 대화 한 번(talk.rs Turn) */
+export interface Turn {
+  id: number;
+  at: number;
+  question: string;
+  /** 차단 함수를 지난 항목 */
+  items: Item[];
+  /** 막은 항목 수 */
+  blocked: number;
+  error: string | null;
+  model: string | null;
+  /** 답이 아직 없다 */
+  pending: boolean;
+}
+
+/** 칸 아래 "맥락" 줄의 항목. fixed는 뺄 수 없다 */
+export interface ContextItem {
+  key: string;
+  label: string;
+  fixed: boolean;
+}
+
+/** 지난 세션의 압축 결과 */
+export interface Recap {
+  started_at: number;
+  ended_at: number;
+  summary: string;
+  open_questions: string[];
+  focus: string[];
+}
+
+export interface ChatView {
+  turns: Turn[];
+  previous: Recap | null;
+  context: ContextItem[];
+}
+
 export interface Opened {
   path: string;
   text: string;
   purpose: PurposeView;
   now: Now;
   cards: Card[];
+  chat: ChatView;
 }
 
 export async function pickDoc(): Promise<string | null> {
@@ -98,3 +143,7 @@ export const initialPath = () => invoke<string | null>("initial_path");
 export const listCards = () => invoke<Card[]>("list_cards");
 export const onCollected = (f: (note: CollectedNote) => void) =>
   listen<CollectedNote>("collected", (e) => f(e.payload));
+/** `cursor`는 편집기 위치(UTF-16). 커서 근처 문단이 맥락에 들어간다 */
+export const chatView = (cursor: number | null) => invoke<ChatView>("chat_view", { cursor });
+export const ask = (question: string, cursor: number | null, exclude: string[]) =>
+  invoke<Turn>("ask", { question, cursor, exclude });

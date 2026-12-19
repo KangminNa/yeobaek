@@ -122,6 +122,26 @@ pub struct CardRow {
     pub created_at: u64,
 }
 
+/// events 표의 한 줄
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EventRow {
+    pub id: i64,
+    pub at: u64,
+    pub kind: String,
+    pub data: String,
+}
+
+/// sessions 표의 한 줄(압축 결과). 목록 칸은 JSON 글
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SessionRow {
+    pub id: i64,
+    pub started_at: u64,
+    pub ended_at: Option<u64>,
+    pub summary: String,
+    pub open_questions: String,
+    pub focus: String,
+}
+
 pub struct Store {
     conn: Connection,
 }
@@ -213,11 +233,18 @@ impl Store {
 
     /// `since_ms` 뒤로 친 글자 수. 타이핑만 센다(붙여넣기·되돌리기는 kind나 via가 달라 빠진다)
     pub fn typed_chars_since(&self, since_ms: u64) -> Result<usize> {
+        self.typed_chars_between(since_ms, u64::MAX)
+    }
+
+    /// [from, to] 사이에 사람이 타이핑한 글자 수
+    pub fn typed_chars_between(&self, from_ms: u64, to_ms: u64) -> Result<usize> {
         let mut stmt = self.conn.prepare(
             "SELECT json_extract(data, '$.ins') FROM events
-             WHERE kind = 'edit' AND at >= ?1 AND json_extract(data, '$.via') = 'type'",
+             WHERE kind = 'edit' AND at >= ?1 AND at <= ?2 AND json_extract(data, '$.via') = 'type'",
         )?;
-        let rows = stmt.query_map(params![since_ms as i64], |r| r.get::<_, Option<String>>(0))?;
+        let rows = stmt.query_map(params![from_ms as i64, clamp(to_ms)], |r| {
+            r.get::<_, Option<String>>(0)
+        })?;
         let mut n = 0;
         for r in rows {
             n += r?.map(|s| s.chars().count()).unwrap_or(0);
@@ -315,6 +342,90 @@ impl Store {
         rows.collect()
     }
 
+    /// 이 종류들의 최근 이벤트 `limit`개, 오래된 것부터
+    pub fn recent_events(&self, kinds: &[&str], limit: usize) -> Result<Vec<EventRow>> {
+        let list = kinds.iter().map(|_| "?").collect::<Vec<_>>().join(",");
+        let sql = format!(
+            "SELECT id, at, kind, data FROM events WHERE kind IN ({list}) ORDER BY id DESC LIMIT {limit}"
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(kinds.iter()), event_row)?;
+        let mut out = rows.collect::<Result<Vec<_>>>()?;
+        out.reverse();
+        Ok(out)
+    }
+
+    /// [from, to] 사이의 이 종류 이벤트, 오래된 것부터
+    pub fn events_between(&self, kind: &str, from_ms: u64, to_ms: u64) -> Result<Vec<EventRow>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, at, kind, data FROM events WHERE kind = ?1 AND at >= ?2 AND at <= ?3 ORDER BY id",
+        )?;
+        let rows = stmt.query_map(params![kind, from_ms as i64, clamp(to_ms)], event_row)?;
+        rows.collect()
+    }
+
+    pub fn last_event_at(&self) -> Result<Option<u64>> {
+        self.conn
+            .query_row("SELECT MAX(at) FROM events", [], |r| {
+                r.get::<_, Option<i64>>(0)
+            })
+            .map(|v| v.map(|v| v.max(0) as u64))
+    }
+
+    /// 세션을 연다. 번호를 돌려준다
+    pub fn start_session(&self, at_ms: u64) -> Result<i64> {
+        self.conn.execute(
+            "INSERT INTO sessions (started_at) VALUES (?1)",
+            params![at_ms as i64],
+        )?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    /// 닫지 못한 세션(앱이 갑자기 꺼졌을 때). (번호, 시작 시각)
+    pub fn unfinished_sessions(&self) -> Result<Vec<(i64, u64)>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT id, started_at FROM sessions WHERE ended_at IS NULL ORDER BY id")?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get::<_, i64>(1)?.max(0) as u64)))?;
+        rows.collect()
+    }
+
+    /// 세션을 닫고 압축 결과를 남긴다
+    pub fn finish_session(&self, row: &SessionRow) -> Result<()> {
+        self.conn.execute(
+            "UPDATE sessions SET ended_at = ?2, summary = ?3, open_questions = ?4, focus = ?5 WHERE id = ?1",
+            params![
+                row.id,
+                row.ended_at.map(|t| t as i64),
+                row.summary,
+                row.open_questions,
+                row.focus
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// 무언가 있었던 마지막 세션(요약이 빈 세션은 건너뛴다)
+    pub fn last_session(&self) -> Result<Option<SessionRow>> {
+        self.conn
+            .query_row(
+                "SELECT id, started_at, ended_at, summary, open_questions, focus FROM sessions
+                 WHERE ended_at IS NOT NULL AND summary != '' ORDER BY id DESC LIMIT 1",
+                [],
+                |r| {
+                    Ok(SessionRow {
+                        id: r.get(0)?,
+                        started_at: r.get::<_, i64>(1)?.max(0) as u64,
+                        ended_at: r.get::<_, Option<i64>>(2)?.map(|t| t.max(0) as u64),
+                        summary: r.get::<_, Option<String>>(3)?.unwrap_or_default(),
+                        open_questions: r.get(4)?,
+                        focus: r.get(5)?,
+                    })
+                },
+            )
+            .optional()
+    }
+
     pub fn event_count(&self, kind: &str) -> Result<i64> {
         self.conn.query_row(
             "SELECT COUNT(*) FROM events WHERE kind = ?1",
@@ -322,6 +433,20 @@ impl Store {
             |r| r.get(0),
         )
     }
+}
+
+fn event_row(r: &rusqlite::Row<'_>) -> Result<EventRow> {
+    Ok(EventRow {
+        id: r.get(0)?,
+        at: r.get::<_, i64>(1)?.max(0) as u64,
+        kind: r.get(2)?,
+        data: r.get(3)?,
+    })
+}
+
+/// u64 시각을 SQLite 정수로. "끝 없음"(u64::MAX)은 i64 최댓값
+fn clamp(ms: u64) -> i64 {
+    i64::try_from(ms).unwrap_or(i64::MAX)
 }
 
 #[cfg(test)]
@@ -346,6 +471,52 @@ mod tests {
         let mut urls = s.card_locators().unwrap();
         urls.sort();
         assert_eq!(urls, ["https://a.example", "https://b.example"]);
+    }
+
+    #[test]
+    fn sessions_open_close_and_last_with_content() {
+        let s = Store::open_in_memory().unwrap();
+        let a = s.start_session(10).unwrap();
+        let b = s.start_session(20).unwrap();
+        assert_eq!(s.unfinished_sessions().unwrap(), [(a, 10), (b, 20)]);
+        s.finish_session(&SessionRow {
+            id: a,
+            ended_at: Some(15),
+            summary: "412자 씀".into(),
+            open_questions: "[]".into(),
+            focus: "[]".into(),
+            ..Default::default()
+        })
+        .unwrap();
+        // 빈 세션은 지난 세션으로 치지 않는다
+        s.finish_session(&SessionRow {
+            id: b,
+            ended_at: Some(25),
+            open_questions: "[]".into(),
+            focus: "[]".into(),
+            ..Default::default()
+        })
+        .unwrap();
+        assert!(s.unfinished_sessions().unwrap().is_empty());
+        let last = s.last_session().unwrap().unwrap();
+        assert_eq!((last.id, last.started_at, last.ended_at), (a, 10, Some(15)));
+    }
+
+    #[test]
+    fn recent_events_and_ranges() {
+        let s = Store::open_in_memory().unwrap();
+        for (at, k) in [
+            (1, kind::ASK),
+            (2, kind::EDIT),
+            (3, kind::ANSWER),
+            (4, kind::ASK),
+        ] {
+            s.append_event(at, k, "{}").unwrap();
+        }
+        let r = s.recent_events(&[kind::ASK, kind::ANSWER], 2).unwrap();
+        assert_eq!(r.iter().map(|e| e.at).collect::<Vec<_>>(), [3, 4]);
+        assert_eq!(s.events_between(kind::ASK, 2, 10).unwrap().len(), 1);
+        assert_eq!(s.last_event_at().unwrap(), Some(4));
     }
 
     #[test]

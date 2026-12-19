@@ -38,12 +38,29 @@ pub struct CollectPacket {
     pub explore: bool,
 }
 
+/// 그냥 물어보기(대화).
+///
+/// 원칙 "보이는 것이 맥락이다": 두뇌로 가는 것은 목적, 고정한 결정, 그리고 화면에 보인 맥락 항목(`context`)뿐이다.
+/// 초안 전체(`draft`)는 차단 함수의 비교용이고 두뇌로 가지 않는다.
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct AskRequest {
     pub question: String,
+    /// 목적 파일 원문. 요약하지 않는다
     pub purpose: String,
+    /// 고정한 결정 원문
     pub pins: Vec<String>,
+    /// 화면에 보인 맥락 항목, 보이는 순서대로
+    pub context: Vec<ContextPart>,
+    /// 차단 함수 비교용. 두뇌로 가지 않는다
+    #[serde(skip)]
     pub draft: String,
+}
+
+/// 맥락 항목 하나. `tag`는 두뇌에게 보내는 이름(`near`, `cards` 등), `body`는 그대로 보내는 글
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct ContextPart {
+    pub tag: String,
+    pub body: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -274,6 +291,10 @@ mod tests {
         let mut b = MockBrain::default();
         let req = AskRequest {
             question: "이 문단 어때?".into(),
+            context: vec![ContextPart {
+                tag: "near".into(),
+                body: DRAFT.into(),
+            }],
             draft: DRAFT.into(),
             ..Default::default()
         };

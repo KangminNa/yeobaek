@@ -9,7 +9,8 @@ use crate::text::char_len;
 pub enum Signal {
     /// 아직 안 다룬 새 키워드: 새 주제로 넘어감
     NewKeyword { word: String },
-    /// 썼다 지운 표현: 망설이는 지점. 이 텍스트는 사용자 컴퓨터 밖으로 나가지 않는다.
+    /// 썼다 지운 표현: 망설이는 지점. 자동 수집에는 보내지 않는다.
+    /// 대화에는 "망설인 곳" 항목으로 보이는 만큼 들어가고, 사용자가 칸에서 뺄 수 있다.
     Deleted { text: String },
     /// 오래 멈춤: 생각하는 중
     LongPause { ms: u64 },

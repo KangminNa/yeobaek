@@ -95,7 +95,14 @@ impl Brain for MockBrain {
 
     fn ask(&mut self, req: &AskRequest) -> Result<Reply, BrainError> {
         self.calls += 1;
-        Ok(reply(items_for(&req.draft)))
+        // 받은 맥락 중 글 본문(두뇌가 실제로 본 글)에서 되풀이할 문장을 고른다
+        let seen: Vec<&str> = req
+            .context
+            .iter()
+            .filter(|c| matches!(c.tag.as_str(), "near" | "draft"))
+            .map(|c| c.body.as_str())
+            .collect();
+        Ok(reply(items_for(&seen.join("\n\n"))))
     }
 }
 

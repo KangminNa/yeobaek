@@ -119,6 +119,16 @@ impl Proxy {
         ))
     }
 
+    /// 한 역할만 쓸 프록시. 다른 역할의 연결이 실패해도(키 없음 등) 이 역할은 쓸 수 있게 한다.
+    /// 두 자리 모두 그 역할의 모델을 둔다
+    pub fn connect_role(models: &Models, role: Role) -> Result<Self, BrainError> {
+        let m = ModelRef::parse(match role {
+            Role::Chat => &models.chat,
+            Role::Auto => &models.auto,
+        })?;
+        Ok(Self::with_brains(m.connect()?, m.connect()?))
+    }
+
     pub fn with_brains(chat: Box<dyn Brain>, auto: Box<dyn Brain>) -> Self {
         Self {
             chat,
@@ -222,10 +232,15 @@ mod tests {
     fn ask_goes_through_guard_and_records_usage() {
         let mut p = mock_proxy();
         let mut sink = Recorded::default();
+        let draft =
+            "대규모 언어 모델은 긴 문맥에서 앞부분의 정보를 잘 활용하지 못하는 경향이 있다.";
         let req = AskRequest {
             question: "어때?".into(),
-            draft: "대규모 언어 모델은 긴 문맥에서 앞부분의 정보를 잘 활용하지 못하는 경향이 있다."
-                .into(),
+            context: vec![crate::ContextPart {
+                tag: "near".into(),
+                body: draft.into(),
+            }],
+            draft: draft.into(),
             ..Default::default()
         };
         let r = p.ask(&req, &mut sink).unwrap();

@@ -10,7 +10,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde_json::json;
 use yeobaek_brain::config;
 use yeobaek_brain::proxy::{Proxy, UsageSink};
-use yeobaek_brain::{AskRequest, Usage};
+use yeobaek_brain::{AskRequest, ContextPart, Usage};
 use yeobaek_core::guard::ItemKind;
 use yeobaek_store::{Store, UsageRow, kind};
 
@@ -44,6 +44,11 @@ fn ask(args: Args) -> Result<ExitCode, String> {
         Some(file) => {
             req.draft = std::fs::read_to_string(file)
                 .map_err(|e| format!("글을 읽지 못했습니다 ({}): {e}", file.display()))?;
+            // 터미널에는 패널이 없다. 글 파일을 직접 줬으니 글 전체가 보인 맥락이다
+            req.context.push(ContextPart {
+                tag: "draft".into(),
+                body: req.draft.clone(),
+            });
             req.purpose = read_purpose(file);
             let store = open_store(&doc_db_path(file)?)?;
             req.pins = store.pins().map_err(|e| e.to_string())?;

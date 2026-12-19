@@ -39,7 +39,7 @@ const CARD = {
         if (cmd === 'plugin:event|listen') return 1;
         if (cmd === 'list_cards') return window.__cards;
         if (cmd === 'open_doc')
-          return { path: args.path, text: '서론.', now, cards: [], purpose: { kind: 'paper', fields: [], version: 0, layouts: { paper: [], essay: [] } } };
+          return { path: args.path, text: '서론.', now, cards: [], chat: { turns: [], previous: null, context: [] }, purpose: { kind: 'paper', fields: [], version: 0, layouts: { paper: [], essay: [] } } };
         if (cmd === 'record_edits')
           return { weight: 1, signals: 0, out_of_sync: false, now: args.idle ? now : null, cards: args.idle ? window.__cards : null };
         return { weight: 0, signals: 0, out_of_sync: false, now: null, cards: null };

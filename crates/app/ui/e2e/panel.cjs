@@ -36,6 +36,7 @@ const LAYOUTS = {
             purpose: purpose(0, layouts.paper.map((n) => [n, ''])),
             now: now(0, []),
             cards: [],
+            chat: { turns: [], previous: null, context: [] },
           };
         if (cmd === 'record_edits')
           return { weight: 1, signals: 0, out_of_sync: false, now: args.idle ? now(32, ['모델', '인코딩']) : null, cards: args.idle ? [] : null };

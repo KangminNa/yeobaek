@@ -3,6 +3,7 @@
 // 패널은 타이핑 중에 바꾸지 않는다. 그리는 때는 셋뿐이다: 글을 열 때, 입력이 멈췄을 때, 목적을 저장할 때.
 // 자동 수집은 뒤에서 끝난다. 끝났을 때 입력이 멈춰 있으면 "모은 것"만 다시 그리고, 쓰는 중이면 다음 멈춤에 그린다.
 // 새 카드를 알리는 소리, 깜빡임, 숫자 표시는 없다.
+// 대화: 칸 아래에 이번 물음에 함께 갈 맥락을 보여주고(보이는 것이 맥락이다), 눌러서 뺄 수 있다.
 
 import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
 import { EditorState } from "@codemirror/state";
@@ -10,7 +11,7 @@ import { EditorView, keymap, placeholder } from "@codemirror/view";
 
 import * as backend from "./backend";
 import type { Edit } from "./input";
-import { purposeForm, renderCards, renderNow, renderPurpose } from "./panel";
+import { purposeForm, renderCards, renderContext, renderNow, renderPrevious, renderPurpose, renderTurns } from "./panel";
 import { recorder } from "./recorder";
 
 const FLUSH_MS = 1_000;
@@ -24,6 +25,14 @@ let idleSent = true;
 let dirty = false;
 let opened = false;
 let purpose: backend.PurposeView | null = null;
+/** 대화 */
+let turns: backend.Turn[] = [];
+let contextItems: backend.ContextItem[] = [];
+/** 이번 물음에서 뺀 맥락 항목. 보내고 나면 비운다 */
+let excluded = new Set<string>();
+let asking = false;
+/** 글을 열 때마다 는다. 묻는 사이 다른 글을 열었으면 온 답을 그리지 않는다 */
+let openSeq = 0;
 /** 쓰는 중에 온 알림. 다음 멈춤에 보인다 */
 let pendingNotice = "";
 
@@ -111,6 +120,13 @@ async function openPath(path: string) {
     renderCards($("cards"), doc.cards);
     showPurpose(doc.purpose);
     $("purpose-edit").hidden = false;
+    openSeq += 1;
+    asking = false;
+    turns = doc.chat.turns;
+    excluded = new Set();
+    showChat(doc.chat.context);
+    renderPrevious($("previous-section"), $("previous"), doc.chat.previous);
+    $("ask").hidden = false;
     notice("");
     view.focus();
   } catch (e) {
@@ -159,6 +175,70 @@ async function save() {
   }
 }
 
+const questionBox = () => $("question") as HTMLTextAreaElement;
+const cursor = () => (opened ? view.state.selection.main.head : null);
+
+function showChat(context: backend.ContextItem[]) {
+  contextItems = context;
+  renderTurns($("turns"), turns);
+  drawContext();
+  questionBox().disabled = asking;
+}
+
+function drawContext() {
+  renderContext($("context"), contextItems, excluded, (key) => {
+    if (excluded.has(key)) excluded.delete(key);
+    else excluded.add(key);
+    drawContext();
+  });
+}
+
+/** 칸에 들어오면 지금 글 기준으로 맥락을 다시 받는다 */
+async function refreshContext() {
+  if (!opened || asking) return;
+  const seq = openSeq;
+  await flush(null);
+  try {
+    const v = await backend.chatView(cursor());
+    if (seq === openSeq && !asking) showChat(v.context);
+  } catch (e) {
+    notice(`맥락을 읽지 못했습니다: ${e}`);
+  }
+}
+
+async function sendQuestion() {
+  const box = questionBox();
+  const question = box.value.trim();
+  if (!opened || asking || !question) return;
+  const seq = openSeq;
+  asking = true;
+  box.disabled = true;
+  // 답을 기다리는 동안 물음과 "…"을 보여준다
+  const waiting: backend.Turn = {
+    id: -1, at: Date.now(), question, items: [], blocked: 0, error: null, model: null, pending: true,
+  };
+  renderTurns($("turns"), [...turns, waiting]);
+  await flush(null); // 물음에 앞서 쓴 것까지 맥락에 들어가게
+  let turn: backend.Turn;
+  let ok = false;
+  try {
+    turn = await backend.ask(question, cursor(), [...excluded]);
+    ok = true;
+  } catch (e) {
+    turn = { ...waiting, pending: false, error: String(e) };
+  }
+  if (seq !== openSeq) return; // 그사이 다른 글을 열었다
+  asking = false;
+  turns = [...turns, turn];
+  if (ok) {
+    box.value = "";
+    excluded = new Set();
+  }
+  showChat(contextItems);
+  void refreshContext();
+  box.focus();
+}
+
 function setDirty(d: boolean) {
   dirty = d;
   $("saved").textContent = opened ? (d ? "고침" : "저장됨") : "";
@@ -183,6 +263,17 @@ void backend
 
 $("open").addEventListener("click", () => void openPicked());
 $("purpose-edit").addEventListener("click", editPurpose);
+questionBox().addEventListener("focus", () => void refreshContext());
+questionBox().addEventListener("keydown", (e) => {
+  // 한글 조합 중의 Enter는 글자를 확정하는 것이다(보내지 않는다)
+  if (e.key !== "Enter" || e.shiftKey || e.isComposing || e.keyCode === 229) return;
+  e.preventDefault();
+  void sendQuestion();
+});
+$("ask").addEventListener("submit", (e) => {
+  e.preventDefault();
+  void sendQuestion();
+});
 window.addEventListener("beforeunload", (e) => {
   if (dirty) e.preventDefault();
 });

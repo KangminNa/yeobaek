@@ -81,13 +81,15 @@ pub struct Layouts {
 
 pub struct Session {
     path: PathBuf,
-    store: Store,
-    tracker: Tracker,
+    pub(crate) store: Store,
+    pub(crate) tracker: Tracker,
     trigger: TriggerState,
     trigger_cfg: TriggerConfig,
     weights: Weights,
-    purpose: Purpose,
+    pub(crate) purpose: Purpose,
     out_of_sync: bool,
+    /// 이번 세션(sessions 표의 줄)과 시작 시각. 글을 열 때 열고, 다른 글을 열거나 앱을 끌 때 닫는다
+    pub(crate) session: Option<(i64, u64)>,
     /// 이미 나온 키워드. 처음 나온 것만 "새 키워드" 신호가 된다
     known: HashSet<String>,
     /// 지난 호출 뒤 신호 종류별 개수. 호출 기준에 함께 남긴다
@@ -111,7 +113,29 @@ impl Session {
                 .add_purpose_version(now_ms(), &purpose_raw)
                 .map_err(|e| format!("기록하지 못했습니다: {e}"))?;
         }
-        Ok((Self::with_store(path, store, &text, &purpose_raw), text))
+        let mut s = Self::with_store(path, store, &text, &purpose_raw);
+        s.begin_session(now_ms())?;
+        Ok((s, text))
+    }
+
+    /// 세션을 연다. 지난번에 닫지 못한 세션(앱이 갑자기 꺼짐)이 있으면 마지막 기록 시각으로 먼저 닫는다
+    pub fn begin_session(&mut self, at_ms: u64) -> Result<(), String> {
+        let err = |e: yeobaek_store::Error| format!("기록하지 못했습니다: {e}");
+        let last = self.store.last_event_at().map_err(err)?;
+        for (id, started) in self.store.unfinished_sessions().map_err(err)? {
+            let ended = last.unwrap_or(started).max(started);
+            self.compact(id, started, ended)?;
+        }
+        self.session = Some((self.store.start_session(at_ms).map_err(err)?, at_ms));
+        Ok(())
+    }
+
+    /// 세션을 닫고 압축한다. 다른 글을 열 때와 앱을 끌 때 부른다. 두 번 불러도 한 번만 닫는다
+    pub fn end_session(&mut self, at_ms: u64) -> Result<(), String> {
+        if let Some((id, started)) = self.session.take() {
+            self.compact(id, started, at_ms.max(started))?;
+        }
+        Ok(())
     }
 
     pub fn with_store(path: &Path, store: Store, text: &str, purpose_raw: &str) -> Self {
@@ -127,6 +151,7 @@ impl Session {
             out_of_sync: false,
             known: keyword::keywords(text).into_iter().collect(),
             since: BTreeMap::new(),
+            session: None,
         }
     }
 
@@ -473,7 +498,7 @@ impl Session {
     }
 
     #[cfg(test)]
-    fn store(&self) -> &Store {
+    pub(crate) fn store(&self) -> &Store {
         &self.store
     }
 }

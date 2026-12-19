@@ -1,8 +1,19 @@
-// 패널: 맨 위 "지금", 그 아래 "목적", "모은 것".
+// 패널: 맨 위 "지금", 그 아래 "목적", "모은 것", "지난 세션", "대화".
 // 글 내용(낱말, 지운 표현, 목적)은 사용자가 쓴 것이라 늘 textContent로 넣는다(innerHTML 금지).
 // 이 모듈은 그리기만 한다. 언제 그릴지는 main.ts가 정한다(입력이 멈췄을 때만).
 
-import type { Card, CardKind, Gate, Now, PurposeKind, PurposeView } from "./backend";
+import type {
+  Card,
+  CardKind,
+  ContextItem,
+  Gate,
+  ItemKind,
+  Now,
+  PurposeKind,
+  PurposeView,
+  Recap,
+  Turn,
+} from "./backend";
 
 type Child = Node | string | null | false;
 
@@ -172,6 +183,96 @@ export function renderCards(target: HTMLElement, cards: Card[]) {
             ),
           ),
         ),
+      ),
+    ),
+  );
+}
+
+const ITEM_TEXT: Record<ItemKind, string> = {
+  evidence: "근거",
+  counter: "반론",
+  structure: "구조",
+  gap: "빈틈",
+  info: "정보",
+  check: "확인",
+};
+
+/** 대화. 답은 항목 목록이다(본문 문장은 오지 않는다) */
+export function renderTurns(target: HTMLElement, turns: Turn[]) {
+  if (turns.length === 0) {
+    target.replaceChildren(
+      el("p", { class: "muted" }, "물으면 아래 칸에 보이는 맥락만 함께 보냅니다. 답은 문장이 아니라 근거·빈틈·확인 항목으로 옵니다."),
+    );
+    return;
+  }
+  target.replaceChildren(el("ol", { class: "turns" }, ...turns.map(turnEl)));
+}
+
+function turnEl(t: Turn): HTMLElement {
+  let answer: Child;
+  if (t.pending) answer = el("p", { class: "muted" }, "…");
+  else if (t.error) answer = el("p", { class: "warn" }, `답을 받지 못했습니다: ${t.error}`);
+  else
+    answer = el(
+      "ul",
+      { class: "plain items" },
+      ...t.items.map((i) => el("li", {}, el("span", { class: "kind" }, ITEM_TEXT[i.kind] ?? i.kind), " ", i.text)),
+    );
+  return el(
+    "li",
+    { class: "turn" },
+    el("p", { class: "question" }, t.question),
+    answer,
+    t.blocked > 0 ? el("p", { class: "muted small" }, `본문을 대신 쓰는 항목 ${t.blocked}개를 막았습니다`) : null,
+  );
+}
+
+/** 칸 아래 맥락 칩. 누르면 이번 물음에서 빠지고, 다시 누르면 들어간다. fixed는 누를 수 없다 */
+export function renderContext(target: HTMLElement, items: ContextItem[], excluded: Set<string>, toggle: (key: string) => void) {
+  target.replaceChildren(
+    el("span", { class: "muted" }, "함께 보냄: "),
+    ...items.map((c) => {
+      const off = excluded.has(c.key);
+      const b = el(
+        "button",
+        {
+          type: "button",
+          class: `chip${off ? " off" : ""}${c.fixed ? " fixed" : ""}`,
+          "data-key": c.key,
+          "aria-pressed": String(!off),
+          title: c.fixed ? "늘 들어갑니다" : off ? "눌러서 다시 넣기" : "눌러서 이번 물음에서 빼기",
+        },
+        c.label,
+      ) as HTMLButtonElement;
+      b.disabled = c.fixed;
+      b.addEventListener("click", () => toggle(c.key));
+      return b;
+    }),
+  );
+}
+
+const when = (ms: number) =>
+  new Date(ms).toLocaleString("ko-KR", { month: "long", day: "numeric", hour: "2-digit", minute: "2-digit" });
+
+/** 지난 세션. 숫자와 원문만(모델이 쓴 요약이 아니다) */
+export function renderPrevious(section: HTMLElement, target: HTMLElement, r: Recap | null) {
+  section.hidden = r === null;
+  if (!r) {
+    target.replaceChildren();
+    return;
+  }
+  target.replaceChildren(
+    el(
+      "dl",
+      {},
+      ...row("언제", `${when(r.started_at)} ~ ${when(r.ended_at)}`),
+      ...row("한 일", r.summary),
+      ...row("초점", words(r.focus, "없음")),
+      ...row(
+        "물은 것",
+        r.open_questions.length
+          ? el("ul", { class: "plain" }, ...r.open_questions.map((q) => el("li", {}, q)))
+          : el("span", { class: "muted" }, "없음"),
       ),
     ),
   );

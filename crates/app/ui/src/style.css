@@ -75,3 +75,22 @@ ul.cards { list-style: none; padding: 0; margin: 0; }
 .card .kind { color: var(--muted); }
 .card blockquote { margin: 6px 0 2px; padding-left: 8px; border-left: 2px solid var(--rule); }
 .card .url { color: var(--muted); font-size: 11px; overflow-wrap: anywhere; user-select: text; }
+
+ol.turns { list-style: none; padding: 0; margin: 0 0 12px; }
+.turn { padding: 8px 0; border-top: 1px solid var(--rule); }
+.turn:first-child { border-top: 0; padding-top: 0; }
+.turn .question { font-weight: 600; white-space: pre-wrap; margin-bottom: 4px; }
+.turn .kind { color: var(--muted); }
+.ask textarea {
+  width: 100%;
+  font: inherit;
+  padding: 6px;
+  border: 1px solid var(--rule);
+  border-radius: 4px;
+  resize: vertical;
+}
+.ask textarea:disabled { color: var(--muted); }
+.context { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; margin-top: 6px; font-size: 12px; }
+.chip { padding: 1px 8px; border: 1px solid var(--ink); border-radius: 10px; background: #fff; cursor: pointer; font-size: 12px; }
+.chip.off { border-color: var(--rule); color: var(--muted); text-decoration: line-through; }
+.chip.fixed { cursor: default; border-color: var(--rule); }

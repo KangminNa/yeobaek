@@ -104,12 +104,15 @@ pub fn parse_cards(raw: &str) -> Result<Vec<CardDraft>, BrainError> {
         .map_err(|e| BrainError::Malformed(e.to_string()))
 }
 
-/// 그냥 물어보기의 사용자 메시지. 목적과 고정한 결정은 원문 그대로 넣는다
+/// 그냥 물어보기의 사용자 메시지. 목적과 고정한 결정은 원문 그대로 넣는다.
+/// 초안 전체(`req.draft`)는 넣지 않는다. 화면에 보인 맥락 항목만 넣는다
 pub fn ask_message(req: &AskRequest) -> String {
     let mut out = String::new();
     section(&mut out, "purpose", &req.purpose);
     section(&mut out, "pins", &req.pins.join("\n"));
-    section(&mut out, "draft", &req.draft);
+    for part in &req.context {
+        section(&mut out, &part.tag, &part.body);
+    }
     section(&mut out, "question", &req.question);
     out
 }
@@ -183,10 +186,22 @@ mod tests {
     fn empty_sections_are_left_out() {
         let req = AskRequest {
             question: "이 주장 근거가 있나?".into(),
+            context: vec![
+                crate::ContextPart {
+                    tag: "near".into(),
+                    body: "쓰는 곳".into(),
+                },
+                crate::ContextPart {
+                    tag: "cards".into(),
+                    body: " ".into(),
+                },
+            ],
+            draft: "초안 전체는 가지 않는다".into(),
             ..Default::default()
         };
         let m = ask_message(&req);
-        assert!(m.contains("<question>"));
-        assert!(!m.contains("<draft>"));
+        assert!(m.contains("<question>") && m.contains("<near>\n쓰는 곳"));
+        assert!(!m.contains("<cards>"), "빈 항목은 보내지 않는다");
+        assert!(!m.contains("초안 전체"), "초안 전체는 두뇌로 가지 않는다");
     }
 }
