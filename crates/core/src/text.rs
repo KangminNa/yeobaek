@@ -57,6 +57,33 @@ fn flush(cur: &mut String, out: &mut Vec<String>) {
     cur.clear();
 }
 
+/// `byte` 자리를 담은 문장. 줄바꿈과 문장 끝(마침표류 + 공백)을 경계로 본다
+pub fn sentence_around(text: &str, byte: usize) -> String {
+    let byte = byte.min(text.len());
+    let is_end = |c: char| matches!(c, '.' | '?' | '!' | '。' | '？' | '！');
+    let mut start = 0;
+    let mut prev: Option<char> = None;
+    for (i, c) in text[..byte].char_indices() {
+        if c == '\n' || (c.is_whitespace() && prev.is_some_and(is_end)) {
+            start = i + c.len_utf8();
+        }
+        prev = Some(c);
+    }
+    let mut end = text.len();
+    let mut it = text[byte..].char_indices().peekable();
+    while let Some((i, c)) = it.next() {
+        if c == '\n' {
+            end = byte + i;
+            break;
+        }
+        if is_end(c) && it.peek().is_none_or(|(_, n)| n.is_whitespace()) {
+            end = byte + i + c.len_utf8();
+            break;
+        }
+    }
+    text[start..end].trim().to_string()
+}
+
 /// 글자 바이그램 집합. 공백과 문장부호는 빼고 소문자로 맞춘다.
 /// 형태소 분석 없이 한국어 조사 변화("모델은", "모델이")에 덜 흔들린다.
 fn bigrams(s: &str) -> HashSet<(char, char)> {
@@ -88,6 +115,15 @@ pub fn sentence_hash(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sentence_around_finds_the_sentence() {
+        let t = "첫 문장이다. 둘째 문장은 여기. 셋째.\n다음 줄";
+        let at = t.find("여기").unwrap();
+        assert_eq!(sentence_around(t, at), "둘째 문장은 여기.");
+        assert_eq!(sentence_around(t, t.len()), "다음 줄");
+        assert_eq!(sentence_around(t, 0), "첫 문장이다.");
+    }
 
     #[test]
     fn char_len_counts_characters_not_bytes() {

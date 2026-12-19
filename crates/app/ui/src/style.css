@@ -1,17 +1,17 @@
+/* 꾸밈 없이: 흰 바탕, 검정 글자, 시스템 글꼴 하나. 애니메이션 없음 */
 :root {
-  --ink: #1f1f1f;
-  --muted: #8a8580;
-  --paper: #fbfaf7;
-  --rule: #e6e2da;
-  --accent: #6b5e4b;
-  font-family: "Pretendard", "Apple SD Gothic Neo", "Noto Sans KR", system-ui, sans-serif;
+  --ink: #000;
+  --muted: #6b6b6b;
+  --rule: #e2e2e2;
+  font-family: system-ui, -apple-system, "Apple SD Gothic Neo", "Noto Sans KR", sans-serif;
   color: var(--ink);
-  background: var(--paper);
+  background: #fff;
 }
 
 * { box-sizing: border-box; }
 html, body { margin: 0; height: 100%; }
 body { display: flex; flex-direction: column; }
+button { font: inherit; color: inherit; }
 
 .bar {
   display: flex;
@@ -21,18 +21,18 @@ body { display: flex; flex-direction: column; }
   border-bottom: 1px solid var(--rule);
   font-size: 13px;
 }
-.bar button {
-  font: inherit;
-  padding: 4px 12px;
+.bar button, .purpose-form button {
+  padding: 3px 10px;
   border: 1px solid var(--rule);
-  border-radius: 6px;
-  background: white;
+  border-radius: 4px;
+  background: #fff;
   cursor: pointer;
 }
 .title { flex: 1; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.saved { color: var(--accent); }
+.notice { color: var(--ink); }
+.saved { color: var(--muted); }
 
-.layout { flex: 1; display: grid; grid-template-columns: 1fr 280px; min-height: 0; }
+.layout { flex: 1; display: grid; grid-template-columns: 1fr 300px; min-height: 0; }
 
 .editor { min-height: 0; overflow: auto; }
 .editor .cm-editor { height: 100%; }
@@ -40,9 +40,30 @@ body { display: flex; flex-direction: column; }
 .editor .cm-scroller { font-family: inherit; line-height: 1.9; }
 .editor .cm-content { max-width: 720px; margin: 0 auto; padding: 48px 32px 30vh; font-size: 17px; }
 
-.panel { border-left: 1px solid var(--rule); padding: 20px; font-size: 13px; overflow: auto; }
-.panel h2 { font-size: 13px; margin: 0 0 12px; color: var(--muted); font-weight: 600; }
-.panel dl { display: grid; grid-template-columns: auto 1fr; gap: 6px 12px; margin: 0; }
+.panel { border-left: 1px solid var(--rule); padding: 16px 20px; font-size: 13px; line-height: 1.6; overflow: auto; }
+.panel section { margin-bottom: 28px; }
+.panel h2 { display: flex; justify-content: space-between; font-size: 12px; margin: 0 0 10px; color: var(--muted); font-weight: 600; }
+.panel dl { display: grid; grid-template-columns: max-content 1fr; gap: 6px 10px; margin: 0; }
 .panel dt { color: var(--muted); }
-.panel dd { margin: 0; }
-.panel .note { color: var(--muted); margin-top: 24px; }
+.panel dd { margin: 0; overflow-wrap: anywhere; }
+.panel p { margin: 0; }
+.muted { color: var(--muted); }
+.small { font-size: 12px; margin-top: 8px !important; }
+.warn { font-weight: 600; }
+ul.plain { list-style: none; padding: 0; margin: 0; }
+ul.plain li + li { margin-top: 4px; }
+button.link { border: 0; background: none; padding: 0; cursor: pointer; font-size: 12px; text-decoration: underline; color: var(--ink); }
+
+.purpose-form .kinds { display: flex; gap: 6px; margin-bottom: 12px; }
+.purpose-form .kinds .on { background: var(--ink); color: #fff; border-color: var(--ink); }
+.purpose-form label { display: block; margin-bottom: 10px; }
+.purpose-form label span { display: block; color: var(--muted); margin-bottom: 2px; }
+.purpose-form textarea {
+  width: 100%;
+  font: inherit;
+  padding: 6px;
+  border: 1px solid var(--rule);
+  border-radius: 4px;
+  resize: vertical;
+}
+.purpose-form .actions { display: flex; gap: 6px; }

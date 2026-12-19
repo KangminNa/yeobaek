@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 
 pub use rusqlite::Error;
 pub type Result<T> = rusqlite::Result<T>;
@@ -193,6 +193,50 @@ impl Store {
         rows.collect()
     }
 
+    /// `since_ms` 뒤로 친 글자 수. 타이핑만 센다(붙여넣기·되돌리기는 kind나 via가 달라 빠진다)
+    pub fn typed_chars_since(&self, since_ms: u64) -> Result<usize> {
+        let mut stmt = self.conn.prepare(
+            "SELECT json_extract(data, '$.ins') FROM events
+             WHERE kind = 'edit' AND at >= ?1 AND json_extract(data, '$.via') = 'type'",
+        )?;
+        let rows = stmt.query_map(params![since_ms as i64], |r| r.get::<_, Option<String>>(0))?;
+        let mut n = 0;
+        for r in rows {
+            n += r?.map(|s| s.chars().count()).unwrap_or(0);
+        }
+        Ok(n)
+    }
+
+    /// 목적 파일이 지난 버전과 다르면 새 버전으로 남긴다. 남겼으면 버전 번호
+    pub fn add_purpose_version(&self, at_ms: u64, raw: &str) -> Result<Option<i64>> {
+        let last: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT raw FROM purpose_versions ORDER BY version DESC LIMIT 1",
+                [],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if last.as_deref() == Some(raw) {
+            return Ok(None);
+        }
+        self.conn.execute(
+            "INSERT INTO purpose_versions (version, at, raw)
+             VALUES ((SELECT COALESCE(MAX(version), 0) + 1 FROM purpose_versions), ?1, ?2)",
+            params![at_ms as i64, raw],
+        )?;
+        Ok(Some(self.purpose_version()?))
+    }
+
+    /// 지금 목적 버전(없으면 0)
+    pub fn purpose_version(&self) -> Result<i64> {
+        self.conn.query_row(
+            "SELECT COALESCE(MAX(version), 0) FROM purpose_versions",
+            [],
+            |r| r.get(0),
+        )
+    }
+
     /// 고정한 결정, 고정한 순서대로. 원문 그대로 두뇌에 들어간다
     pub fn pins(&self) -> Result<Vec<String>> {
         let mut stmt = self.conn.prepare("SELECT text FROM pins ORDER BY id")?;
@@ -233,6 +277,31 @@ mod tests {
         ];
         assert_eq!(s.append_events(batch).unwrap(), 3);
         assert_eq!(s.event_count(kind::EDIT).unwrap(), 2);
+    }
+
+    #[test]
+    fn typed_chars_count_only_typing_since() {
+        let s = Store::open_in_memory().unwrap();
+        s.append_event(5, kind::EDIT, r#"{"ins":"오래전","via":"type"}"#)
+            .unwrap();
+        s.append_event(10, kind::EDIT, r#"{"ins":"한글","via":"type"}"#)
+            .unwrap();
+        s.append_event(11, kind::EDIT, r#"{"ins":"","via":"delete"}"#)
+            .unwrap();
+        s.append_event(12, kind::EDIT, r#"{"ins":"되돌림","via":"undo"}"#)
+            .unwrap();
+        s.append_event(13, kind::PASTE, r#"{"ins":"붙임","via":"paste"}"#)
+            .unwrap();
+        assert_eq!(s.typed_chars_since(10).unwrap(), 2);
+    }
+
+    #[test]
+    fn purpose_versions_only_on_change() {
+        let s = Store::open_in_memory().unwrap();
+        assert_eq!(s.purpose_version().unwrap(), 0);
+        assert_eq!(s.add_purpose_version(1, "가").unwrap(), Some(1));
+        assert_eq!(s.add_purpose_version(2, "가").unwrap(), None);
+        assert_eq!(s.add_purpose_version(3, "나").unwrap(), Some(2));
     }
 
     #[test]

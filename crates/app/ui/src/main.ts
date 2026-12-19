@@ -1,6 +1,6 @@
 // 여백 화면: 가운데 편집기, 옆 패널.
 // 편집은 모아서 1초마다 앱에 보낸다. 4초 동안 입력이 없으면 "멈춤"을 알린다(지우던 구간이 닫힌다).
-// 패널은 타이핑 중에 바꾸지 않고, 멈췄을 때만 바꾼다.
+// 패널은 타이핑 중에 바꾸지 않는다. 그리는 때는 셋뿐이다: 글을 열 때, 입력이 멈췄을 때, 목적을 저장할 때.
 
 import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
 import { EditorState } from "@codemirror/state";
@@ -8,6 +8,7 @@ import { EditorView, keymap, placeholder } from "@codemirror/view";
 
 import * as backend from "./backend";
 import type { Edit } from "./input";
+import { purposeForm, renderNow, renderPurpose } from "./panel";
 import { recorder } from "./recorder";
 
 const FLUSH_MS = 1_000;
@@ -20,7 +21,7 @@ let lastInput = 0;
 let idleSent = true;
 let dirty = false;
 let opened = false;
-let latest: backend.Status = { weight: 0, signals: 0, out_of_sync: false };
+let purpose: backend.PurposeView | null = null;
 
 const view = new EditorView({
   parent: $("editor"),
@@ -57,14 +58,14 @@ async function flush(idleAt: number | null) {
   const batch = queue;
   queue = [];
   try {
-    latest = await backend.recordEdits(batch, idleAt);
-    if (latest.out_of_sync) latest = await backend.resync(view.state.doc.toString());
+    const st = await backend.recordEdits(batch, idleAt !== null);
+    if (st.out_of_sync) await backend.resync(view.state.doc.toString());
+    if (st.now) renderNow($("now"), st.now);
+    notice("");
   } catch (e) {
     queue = batch.concat(queue); // 다음에 다시 보낸다
-    showState(`기록 실패: ${e}`);
-    return;
+    notice(`기록 실패: ${e}`);
   }
-  if (idleAt !== null) render();
 }
 
 setInterval(() => {
@@ -92,23 +93,54 @@ async function openPath(path: string) {
     view.setState(newState(doc.text));
     $("title").textContent = doc.path;
     setDirty(false);
-    latest = { weight: 0, signals: 0, out_of_sync: false };
-    render();
+    renderNow($("now"), doc.now);
+    showPurpose(doc.purpose);
+    $("purpose-edit").hidden = false;
+    notice("");
     view.focus();
   } catch (e) {
-    showState(`열지 못했습니다: ${e}`);
+    notice(`열지 못했습니다: ${e}`);
   }
+}
+
+function showPurpose(v: backend.PurposeView) {
+  purpose = v;
+  renderPurpose($("purpose"), v);
+}
+
+function editPurpose() {
+  if (!purpose) return;
+  const back = () => {
+    showPurpose(purpose!);
+    view.focus();
+  };
+  $("purpose").replaceChildren(
+    purposeForm(
+      purpose,
+      async (kind, fields) => {
+        try {
+          const saved = await backend.savePurpose(kind, fields);
+          purpose = saved.purpose;
+          if (saved.status.now) renderNow($("now"), saved.status.now);
+          back();
+        } catch (e) {
+          notice(`목적을 저장하지 못했습니다: ${e}`);
+        }
+      },
+      back,
+    ),
+  );
+  ($("purpose").querySelector("textarea") as HTMLTextAreaElement | null)?.focus();
 }
 
 async function save() {
   if (!opened) return;
   await flush(null);
   try {
-    latest = await backend.saveDoc(view.state.doc.toString());
+    await backend.saveDoc(view.state.doc.toString());
     setDirty(false);
-    render();
   } catch (e) {
-    showState(`저장하지 못했습니다: ${e}`);
+    notice(`저장하지 못했습니다: ${e}`);
   }
 }
 
@@ -117,19 +149,21 @@ function setDirty(d: boolean) {
   $("saved").textContent = opened ? (d ? "고침" : "저장됨") : "";
 }
 
-function render() {
-  $("weight").textContent = latest.weight.toFixed(1);
-  showState(latest.out_of_sync ? "본문을 다시 맞췄습니다" : "기록 중");
-}
-
-function showState(s: string) {
-  $("state").textContent = s;
+function notice(s: string) {
+  $("notice").textContent = s;
 }
 
 $("open").addEventListener("click", () => void openPicked());
+$("purpose-edit").addEventListener("click", editPurpose);
 window.addEventListener("beforeunload", (e) => {
   if (dirty) e.preventDefault();
 });
+
+// 실행할 때 글 경로를 줬으면 바로 연다
+void backend
+  .initialPath()
+  .then((p) => (p ? openPath(p) : undefined))
+  .catch(() => undefined);
 
 // 시험에서 화면을 다루려고 연다(배포판에서도 해가 없다: 같은 창 안의 함수일 뿐이다)
 Object.assign(window, { yeobaek: { view, openPath, save, flush } });

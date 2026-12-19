@@ -4971,6 +4971,7 @@ name = "yeobaek-app"
 version = "0.1.0"
 dependencies = [
  "blake3",
+ "jiff",
  "serde",
  "serde_json",
  "tauri",

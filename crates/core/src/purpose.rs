@@ -38,6 +38,60 @@ pub fn template(kind: PurposeKind) -> String {
     out
 }
 
+/// 글에 든 칸으로 종류를 짐작한다. 논문 칸이 하나라도 있으면 논문, 아니면 글
+pub fn kind_of(raw: &str) -> PurposeKind {
+    let has = |f: &str| {
+        raw.lines()
+            .any(|l| l.strip_prefix("## ").map(str::trim) == Some(f))
+    };
+    if PAPER_FIELDS.iter().any(|f| has(f)) {
+        PurposeKind::Paper
+    } else {
+        PurposeKind::Essay
+    }
+}
+
+/// 종류에 맞는 칸 이름, 차례대로
+pub fn field_names(kind: PurposeKind) -> Vec<&'static str> {
+    let extra = match kind {
+        PurposeKind::Paper => PAPER_FIELDS,
+        PurposeKind::Essay => ESSAY_FIELDS,
+    };
+    COMMON_FIELDS.iter().chain(extra).copied().collect()
+}
+
+/// 칸 값으로 목적 파일을 쓴다. 양식에 없는 칸이라도 채워져 있으면 끝에 남긴다
+/// (논문 ↔ 글로 바꿔도 쓴 내용을 잃지 않는다)
+pub fn render(kind: PurposeKind, values: &[(String, String)]) -> String {
+    let names = field_names(kind);
+    let value = |n: &str| {
+        values
+            .iter()
+            .find(|(k, _)| k == n)
+            .map(|(_, v)| v.trim())
+            .unwrap_or("")
+    };
+    let mut out = String::from("# 목적\n\n빈칸은 비워둬도 됩니다. 채운 칸만 씁니다.\n");
+    let mut push = |name: &str, v: &str| {
+        out.push_str("\n## ");
+        out.push_str(name);
+        out.push_str("\n\n");
+        if !v.is_empty() {
+            out.push_str(v);
+            out.push_str("\n\n");
+        }
+    };
+    for n in &names {
+        push(n, value(n));
+    }
+    for (n, v) in values {
+        if !names.contains(&n.as_str()) && !v.trim().is_empty() {
+            push(n, v.trim());
+        }
+    }
+    out
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Purpose {
     /// 사용자가 쓴 그대로
@@ -91,6 +145,37 @@ fn push_field(fields: &mut Vec<(String, String)>, name: String, body: &[&str]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn render_matches_template_when_blank() {
+        for k in [PurposeKind::Paper, PurposeKind::Essay] {
+            assert_eq!(render(k, &[]), template(k));
+        }
+    }
+
+    #[test]
+    fn render_round_trips_and_keeps_fields_of_other_kind() {
+        let values = vec![
+            (
+                "한 문장으로".to_string(),
+                "긴 문맥의 앞부분 손실은 위치 인코딩 탓이다.".to_string(),
+            ),
+            ("연구 질문".to_string(), "왜 앞부분을 놓치나?".to_string()),
+        ];
+        let raw = render(PurposeKind::Paper, &values);
+        assert_eq!(kind_of(&raw), PurposeKind::Paper);
+        assert_eq!(
+            Purpose::parse(&raw).get("연구 질문"),
+            Some("왜 앞부분을 놓치나?")
+        );
+        // 글로 바꿔도 연구 질문은 남는다
+        let essay = render(PurposeKind::Essay, &values);
+        assert_eq!(
+            Purpose::parse(&essay).get("연구 질문"),
+            Some("왜 앞부분을 놓치나?")
+        );
+        assert!(essay.contains("## 계기"));
+    }
 
     #[test]
     fn blank_template_parses_as_blank() {

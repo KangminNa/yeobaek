@@ -9,7 +9,10 @@
 use serde::{Deserialize, Serialize};
 
 use crate::signal::{Signal, Weights};
-use crate::text::char_len;
+use crate::text::{char_len, sentence_around};
+
+/// 망설인 곳을 몇 개까지 들고 있나
+pub const MAX_HESITATIONS: usize = 5;
 
 /// 편집이 어떻게 들어왔나
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -66,6 +69,16 @@ pub struct Tracker {
     weights: Weights,
     last_at: Option<u64>,
     run: Option<DeleteRun>,
+    hesitations: Vec<Hesitation>,
+}
+
+/// 망설인 곳: 썼다 지운 표현과, 지금 그 자리에 있는 문장. 이 컴퓨터 밖으로 나가지 않는다
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Hesitation {
+    pub at_ms: u64,
+    pub deleted: String,
+    /// 지운 자리를 담은 지금 문장. 비어 있을 수 있다(지운 뒤 아직 안 씀)
+    pub sentence: String,
 }
 
 impl Tracker {
@@ -75,7 +88,13 @@ impl Tracker {
             weights,
             last_at: None,
             run: None,
+            hesitations: Vec::new(),
         }
+    }
+
+    /// 최근 망설인 곳, 오래된 것부터
+    pub fn hesitations(&self) -> &[Hesitation] {
+        &self.hesitations
     }
 
     pub fn doc(&self) -> &str {
@@ -159,7 +178,21 @@ impl Tracker {
     fn close_run(&mut self) -> Option<Signal> {
         let run = self.run.take()?;
         let text = run.text.trim().to_string();
-        (char_len(&text) >= self.weights.deleted_min_chars).then_some(Signal::Deleted { text })
+        if char_len(&text) < self.weights.deleted_min_chars {
+            return None;
+        }
+        let sentence = byte_at(&self.doc, run.pos)
+            .map(|b| sentence_around(&self.doc, b))
+            .unwrap_or_default();
+        self.hesitations.push(Hesitation {
+            at_ms: self.last_at.unwrap_or(0),
+            deleted: text.clone(),
+            sentence,
+        });
+        if self.hesitations.len() > MAX_HESITATIONS {
+            self.hesitations.remove(0);
+        }
+        Some(Signal::Deleted { text })
     }
 }
 
@@ -267,6 +300,20 @@ mod tests {
             }]
         );
         assert_eq!(t.doc(), "");
+    }
+
+    #[test]
+    fn hesitation_remembers_the_sentence_where_it_happened() {
+        let doc = "앞 문장. 이것은 아마도 거의 확실히 틀린 주장이다.";
+        let mut t = tracker(doc);
+        let gone = "아마도 거의 확실히 틀린 ";
+        let start = doc.find(gone).unwrap();
+        let end16 = doc[..start + gone.len()].encode_utf16().count();
+        backspace_all(&mut t, 0, end16, gone);
+        t.idle();
+        let h = &t.hesitations()[0];
+        assert_eq!(h.deleted, "아마도 거의 확실히 틀린");
+        assert_eq!(h.sentence, "이것은 주장이다.");
     }
 
     #[test]
