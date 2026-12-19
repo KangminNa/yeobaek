@@ -94,3 +94,5 @@ ol.turns { list-style: none; padding: 0; margin: 0 0 12px; }
 .chip { padding: 1px 8px; border: 1px solid var(--ink); border-radius: 10px; background: #fff; cursor: pointer; font-size: 12px; }
 .chip.off { border-color: var(--rule); color: var(--muted); text-decoration: line-through; }
 .chip.fixed { cursor: default; border-color: var(--rule); }
+/* 이번 요청의 맥락으로 가는 문단. 글을 가리지 않을 만큼 옅게 */
+.editor .cm-context-line { background: #f3f3f3; }

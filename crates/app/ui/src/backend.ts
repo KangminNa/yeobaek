@@ -97,6 +97,8 @@ export interface ContextItem {
   key: string;
   label: string;
   fixed: boolean;
+  /** 본문에서 이 항목이 가져가는 곳(편집기 위치 [from, to)). 없으면 본문 밖 항목 */
+  ranges?: [number, number][];
 }
 
 /** 지난 세션의 압축 결과 */

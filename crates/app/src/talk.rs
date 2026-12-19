@@ -55,6 +55,9 @@ pub struct ContextItem {
     pub label: String,
     /// 뺄 수 없다(목적, 고정한 결정)
     pub fixed: bool,
+    /// 본문에서 이 항목이 가져가는 곳(편집기 위치, UTF-16 [from, to)). 화면이 본문 문단에 옅게 표시한다
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub ranges: Vec<[usize; 2]>,
 }
 
 /// 지난 세션의 압축 결과
@@ -329,7 +332,12 @@ impl Session {
         clock: Clock,
     ) -> Result<Vec<(ContextItem, Option<ContextPart>)>, String> {
         let mut out = Vec::new();
-        let item = |key, label: String, fixed| ContextItem { key, label, fixed };
+        let item = |key, label: String, fixed| ContextItem {
+            key,
+            label,
+            fixed,
+            ranges: vec![],
+        };
         let part = |tag: &str, body: String| {
             Some(ContextPart {
                 tag: tag.into(),
@@ -348,10 +356,12 @@ impl Session {
             ));
         }
 
-        let near = near_cursor(self.tracker.doc(), cursor);
+        let (near, ranges) = near_cursor(self.tracker.doc(), cursor);
         if !near.is_empty() {
             let label = format!("쓰는 곳 문단 {}", near.len());
-            out.push((item("near", label, false), part("near", near.join("\n\n"))));
+            let mut it = item("near", label, false);
+            it.ranges = ranges;
+            out.push((it, part("near", near.join("\n\n"))));
         }
 
         let now = self.now(clock)?;
@@ -463,26 +473,47 @@ impl Session {
 }
 
 /// 커서가 있는 문단과 앞뒤 문단. 커서를 모르면 마지막 세 문단
-fn near_cursor(doc: &str, cursor: Option<usize>) -> Vec<String> {
-    let paras = paragraphs(doc);
-    if paras.is_empty() {
-        return vec![];
+/// 커서 문단과 앞뒤(커서가 없으면 마지막 세 문단). 문단 글과 그 편집기 위치(UTF-16)
+fn near_cursor(doc: &str, cursor: Option<usize>) -> (Vec<String>, Vec<[usize; 2]>) {
+    let spans = paragraph_spans(doc);
+    if spans.is_empty() {
+        return (vec![], vec![]);
     }
-    let at = match cursor {
+    let (from, to) = match cursor {
         Some(pos) => {
             let byte = byte_of_utf16(doc, pos);
-            paragraphs(&doc[..byte])
-                .len()
-                .saturating_sub(1)
-                .min(paras.len() - 1)
+            let at = spans.iter().rposition(|&(a, _)| a <= byte).unwrap_or(0);
+            (at.saturating_sub(1), (at + 2).min(spans.len()))
         }
-        None => paras.len() - 1,
+        None => (spans.len().saturating_sub(3), spans.len()),
     };
-    let (from, to) = match cursor {
-        Some(_) => (at.saturating_sub(1), (at + 2).min(paras.len())),
-        None => (paras.len().saturating_sub(3), paras.len()),
-    };
-    paras[from..to].to_vec()
+    let utf16 = |b: usize| doc[..b].encode_utf16().count();
+    spans[from..to]
+        .iter()
+        .map(|&(a, b)| {
+            let text = paragraphs(&doc[a..b]).concat();
+            (text, [utf16(a), utf16(b)])
+        })
+        .unzip()
+}
+
+/// `text::paragraphs`와 같은 나누기(빈 줄 사이)인데 바이트 위치를 준다. 끝의 공백은 뺀다
+fn paragraph_spans(doc: &str) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    let mut cur: Option<(usize, usize)> = None;
+    let mut at = 0;
+    for line in doc.split_inclusive('\n') {
+        let body = line.trim_end_matches(['\n', '\r']);
+        if body.trim().is_empty() {
+            out.extend(cur.take());
+        } else {
+            let end = at + body.trim_end().len();
+            cur = Some((cur.map_or(at, |(a, _)| a), end));
+        }
+        at += line.len();
+    }
+    out.extend(cur);
+    out
 }
 
 fn recent_text(doc: &str, n: usize) -> String {
@@ -733,13 +764,33 @@ mod tests {
 
     #[test]
     fn near_cursor_takes_neighbours() {
-        let near = near_cursor(DOC, Some(0));
+        let (near, ranges) = near_cursor(DOC, Some(0));
         assert_eq!(near.len(), 2);
         assert!(near[0].starts_with("긴 문맥"));
-        let near = near_cursor(DOC, None);
+        // 범위는 편집기 위치(UTF-16)이고, 그 자리 글이 맥락에 가는 글과 같다
+        let units: Vec<u16> = DOC.encode_utf16().collect();
+        for (text, [a, b]) in near.iter().zip(&ranges) {
+            assert_eq!(&String::from_utf16(&units[*a..*b]).unwrap(), text);
+        }
+        let (near, _) = near_cursor(DOC, None);
+        assert_eq!(near.len(), 3);
+        // 커서가 둘째 문단 가운데면 첫째~셋째
+        let mid = DOC.find("원인").unwrap();
+        let (near, _) = near_cursor(DOC, Some(DOC[..mid].encode_utf16().count()));
         assert_eq!(near.len(), 3);
         assert_eq!(byte_of_utf16("가a", 1), "가".len());
         assert_eq!(keep_tail("abcdef", 3), "def");
+    }
+
+    #[test]
+    fn paragraph_spans_match_text_paragraphs() {
+        for doc in [DOC, "\n\n  첫 줄  \n둘째 줄\r\n\n\n끝 ", "", "한 문단"] {
+            let from_spans: Vec<String> = paragraph_spans(doc)
+                .into_iter()
+                .map(|(a, b)| paragraphs(&doc[a..b]).concat())
+                .collect();
+            assert_eq!(from_spans, paragraphs(doc), "{doc:?}");
+        }
     }
 
     #[test]

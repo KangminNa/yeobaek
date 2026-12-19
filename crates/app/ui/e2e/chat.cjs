@@ -18,7 +18,7 @@ const assert = require('assert');
     const now = { focus: [], hesitations: [], purpose: { has_topic: false, covered: [], missing: [], avoided: [] }, today: { typed: 0, doc_chars: 3 }, next: { weight: 0, threshold: 5, waiting_on: ['weight'] } };
     const context = [
       { key: 'purpose', label: '목적', fixed: true },
-      { key: 'near', label: '쓰는 곳 문단 2', fixed: false },
+      { key: 'near', label: '쓰는 곳 문단 2', fixed: false, ranges: [[7, 13], [15, 23]] },
       { key: 'hesitations', label: '망설인 곳 1', fixed: false },
       { key: 'history', label: '지난 대화 1', fixed: false },
       { key: 'previous', label: '지난 세션', fixed: false },
@@ -35,7 +35,7 @@ const assert = require('assert');
         if (cmd === 'initial_path') return null;
         if (cmd === 'plugin:event|listen') return 1;
         if (cmd === 'open_doc')
-          return { path: args.path, text: '서론.', now, cards: [], chat: { turns: [old], previous, context }, purpose: { kind: 'paper', fields: [], version: 0, layouts: { paper: [], essay: [] } } };
+          return { path: args.path, text: '첫 문단.\n\n둘째 문단.\n\n셋째 문단.', now, cards: [], chat: { turns: [old], previous, context }, purpose: { kind: 'paper', fields: [], version: 0, layouts: { paper: [], essay: [] } } };
         if (cmd === 'chat_view') return { turns: [old], previous, context };
         if (cmd === 'ask') {
           await new Promise((r) => (window.__release = r));
@@ -71,12 +71,27 @@ const assert = require('assert');
   await page.waitForTimeout(200);
   const order = await page.evaluate(() => window.__calls.map((c) => c.cmd).filter((c) => c === 'record_edits' || c === 'chat_view'));
   assert.deepStrictEqual(order.slice(-2), ['record_edits', 'chat_view'], '쓴 것을 먼저 보낸다');
-  assert.strictEqual((await calls('chat_view')).at(-1).args.cursor, 5);
+  assert.strictEqual((await calls('chat_view')).at(-1).args.cursor, 23);
+  // 칸에 있는 동안 맥락으로 가는 본문 문단이 표시된다(둘째, 셋째 줄)
+  const marked = () => page.$$eval('.cm-context-line', (ls) => ls.map((l) => l.textContent));
+  assert.deepStrictEqual(await marked(), ['둘째 문단.', '셋째 문단. 더']);
 
   // 3) 칩: 목적은 못 빼고, 망설인 곳은 뺄 수 있다
   assert.strictEqual(await page.isDisabled('.chip[data-key="purpose"]'), true);
   await page.click('.chip[data-key="hesitations"]');
   assert.strictEqual(await page.getAttribute('.chip[data-key="hesitations"]', 'aria-pressed'), 'false');
+  assert.strictEqual((await marked()).length, 2, '다른 칩을 눌러도 표시는 그대로');
+  await page.click('.chip[data-key="near"]');
+  assert.deepStrictEqual(await marked(), [], '문단 칩을 빼면 표시도 빠진다');
+  await page.click('.chip[data-key="near"]');
+  assert.strictEqual((await marked()).length, 2);
+  // 본문으로 돌아가면 표시를 끈다
+  await page.click('.cm-content');
+  await page.waitForTimeout(50);
+  assert.deepStrictEqual(await marked(), []);
+  assert.strictEqual(await page.evaluate(() => window.yeobaek.view.state.doc.toString()), '첫 문단.\n\n둘째 문단.\n\n셋째 문단. 더', '표시는 글을 바꾸지 않는다');
+  await page.click('#question');
+  await page.waitForTimeout(200);
 
   // 4) 조합 중 Enter와 Shift+Enter는 보내지 않는다
   await page.fill('#question', '근거가 <b>충분</b>해?');
@@ -97,6 +112,7 @@ const assert = require('assert');
   assert.deepStrictEqual(sent.exclude, ['hesitations']);
   assert.strictEqual(await page.isDisabled('#question'), true);
   assert.match(await page.textContent('#turns'), /충분<\/b>해\?…/);
+  assert.strictEqual((await marked()).length, 2, '답을 기다리는 동안 표시가 남는다');
   assert.strictEqual(await page.$('#turns b'), null, '물음은 HTML이 아니다');
   await page.evaluate(() => window.__release());
   await page.waitForTimeout(200);
