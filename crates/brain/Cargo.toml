@@ -12,3 +12,7 @@ serde.workspace = true
 serde_json.workspace = true
 anthropic.workspace = true
 tokio.workspace = true
+reqwest.workspace = true
+url.workspace = true
+toml.workspace = true
+dirs.workspace = true

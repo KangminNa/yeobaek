@@ -16,9 +16,6 @@ yeobaek-brain.workspace = true
 yeobaek-store.workspace = true
 yeobaek-library.workspace = true
 clap.workspace = true
-serde.workspace = true
 serde_json.workspace = true
-toml.workspace = true
-dirs.workspace = true
 jiff.workspace = true
 # 쓰기 시작할 때 더한다: notify(6단계 watch), keyring(9단계 login)

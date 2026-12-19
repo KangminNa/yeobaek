@@ -1,14 +1,40 @@
-//! 시험용 두뇌. 네트워크 없이 흐름을 시험한다.
+//! 시험용 두뇌. 모델 없이 흐름을 시험한다.
 //! 일부러 초안에서 가장 긴 문장을 되풀이하는 항목을 하나 섞는다. 차단 함수가 그것을 막는지 매번 확인한다.
+//!
+//! 차면 보내기에서는 카드 세 장을 낸다:
+//! 1. `sources_at`의 `/mock` 쪽을 출처로 댄 카드. 그 쪽에 [`MOCK_QUOTE`]가 있으면 남는다
+//! 2. 초안을 되풀이한 카드. 차단 함수가 막는다
+//! 3. 검색 결과에 없던 주소를 댄 카드. 출처 확인이 막는다
+//!
+//! 설정에서 `auto = "mock/http://127.0.0.1:8000"`처럼 주소를 주면 `sources_at`이 된다. 주소가 없으면 카드를 내지 않는다.
 
+use yeobaek_core::card::CardKind;
 use yeobaek_core::guard::{Item, ItemKind};
 use yeobaek_core::text::{char_len, sentences};
 
-use crate::{AskRequest, Brain, BrainError, CollectPacket, Reply, Usage};
+use crate::{
+    AskRequest, Brain, BrainError, CardDraft, CollectPacket, Collected, Reply, SourceDraft, Usage,
+};
+
+/// 시험 쪽에 있어야 하는 구절
+pub const MOCK_QUOTE: &str = "긴 문맥의 가운데 정보는 잘 쓰이지 않는다";
 
 #[derive(Debug, Default)]
 pub struct MockBrain {
     pub calls: u32,
+    /// 카드 출처로 댈 주소의 앞부분(`http://127.0.0.1:8000`)
+    pub sources_at: Option<String>,
+}
+
+impl MockBrain {
+    /// `mock/<모델>`의 모델 칸. 주소면 출처 자리로 쓴다
+    pub fn from_model(model: &str) -> Self {
+        Self {
+            calls: 0,
+            sources_at: (model.starts_with("http://") || model.starts_with("https://"))
+                .then(|| model.trim_end_matches('/').to_string()),
+        }
+    }
 }
 
 impl Brain for MockBrain {
@@ -20,9 +46,51 @@ impl Brain for MockBrain {
         "echo"
     }
 
-    fn collect(&mut self, packet: &CollectPacket) -> Result<Reply, BrainError> {
+    fn collect(&mut self, packet: &CollectPacket) -> Result<Collected, BrainError> {
         self.calls += 1;
-        Ok(reply(items_for(&packet.recent.join("\n\n"))))
+        let Some(base) = &self.sources_at else {
+            return Ok(Collected {
+                usage: reply(vec![]).usage,
+                ..Default::default()
+            });
+        };
+        let page = format!("{base}/mock");
+        let source = |url: &str| SourceDraft {
+            title: "시험 자료".into(),
+            url: url.into(),
+            quote: MOCK_QUOTE.into(),
+        };
+        let mut cards = vec![CardDraft {
+            kind: CardKind::Evidence,
+            about: "가운데 정보".into(),
+            summary:
+                "긴 문맥에서 가운데 정보가 덜 쓰인다는 자료입니다. 이 글의 첫 주장을 받칩니다."
+                    .into(),
+            sources: vec![source(&page)],
+        }];
+        let draft = packet.recent.join("\n\n");
+        if let Some(longest) = sentences(&draft).into_iter().max_by_key(|s| char_len(s)) {
+            cards.push(CardDraft {
+                kind: CardKind::Related,
+                about: "되풀이".into(),
+                summary: format!("{longest} 이렇게 정리할 수 있습니다."),
+                sources: vec![source(&page)],
+            });
+        }
+        cards.push(CardDraft {
+            kind: CardKind::Counter,
+            about: "지어낸 출처".into(),
+            summary: "검색 결과에 없던 주소를 댄 카드입니다.".into(),
+            sources: vec![source(&format!("{base}/made-up"))],
+        });
+        Ok(Collected {
+            cards,
+            seen: vec![page],
+            usage: Usage {
+                searches: 1,
+                ..reply(vec![]).usage
+            },
+        })
     }
 
     fn ask(&mut self, req: &AskRequest) -> Result<Reply, BrainError> {

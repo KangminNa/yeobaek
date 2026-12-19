@@ -1,17 +1,29 @@
 //! 열린 글 하나. 편집을 받아 기록하고, 신호를 모으고, 저장한다. 목적 파일도 여기서 읽고 쓴다.
+//! 차면 보내기의 묶음을 만들고([`Session::take_collect`]), 돌아온 카드를 쌓는다([`Session::add_gathered`]).
+//! 두뇌를 부르는 일은 하지 않는다(앱이 잠금 밖의 스레드에서 한다).
 //! Tauri를 모르는 코드라서 창 없이 시험한다. 시계는 인자([`Clock`])로 받는다.
 
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
-use serde_json::json;
+use serde_json::{Value, json};
+use yeobaek_brain::proxy::Routed;
+use yeobaek_brain::{BrainError, CollectPacket, Gathered};
+use yeobaek_core::card::{Card, CardStatus, Source};
 use yeobaek_core::edit::{Edit, Tracker, Via};
+use yeobaek_core::keyword;
 use yeobaek_core::now::{self, Now};
 use yeobaek_core::purpose::{self, Purpose, PurposeKind};
 use yeobaek_core::signal::{Signal, Weights};
-use yeobaek_core::text::char_len;
-use yeobaek_core::trigger::{self, TriggerConfig, TriggerState};
-use yeobaek_store::{Store, kind};
+use yeobaek_core::text::{char_len, paragraphs};
+use yeobaek_core::trigger::{self, Decision, TriggerConfig, TriggerState};
+use yeobaek_store::{CardRow, Store, kind};
+
+/// 멈출 때마다 "새 키워드" 신호는 이만큼까지만 낸다. 붙여 넣은 글 하나로 무게가 넘치지 않게
+pub const MAX_NEW_KEYWORDS: usize = 3;
+/// 묶음에 넣는 최근 문단 수
+pub const RECENT_PARAGRAPHS: usize = 3;
 
 /// 화면에 돌려주는 상태. 패널(5단계)이 이것을 그린다
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
@@ -24,6 +36,22 @@ pub struct Status {
     pub out_of_sync: bool,
     /// 패널 "지금". 입력이 멈췄을 때만 채운다(타이핑 중에는 패널을 바꾸지 않는다)
     pub now: Option<Now>,
+    /// 모은 카드. "지금"과 같이 멈췄을 때만 채운다
+    pub cards: Option<Vec<Card>>,
+}
+
+/// 차면 보내기 한 번에 두뇌로 갈 것과, 돌아왔을 때 쓸 것
+#[derive(Debug, Clone)]
+pub struct Pending {
+    /// 어느 글의 묶음인가. 돌아왔을 때 다른 글이 열려 있으면 버린다
+    pub path: PathBuf,
+    pub packet: CollectPacket,
+    /// 차단 함수 비교용 초안 전체. 두뇌로 가지 않는다
+    pub draft: String,
+    /// 호출 기준(결정과 그 근거). 카드의 `trigger_reason`에도 남는다
+    pub reason: Value,
+    /// 카드를 만든 계기 문단
+    pub anchor: String,
 }
 
 /// 지금 시각과 오늘이 시작된 시각(사용자 시간대). 화면 쪽(lib.rs)이 정해서 넘긴다
@@ -60,6 +88,10 @@ pub struct Session {
     weights: Weights,
     purpose: Purpose,
     out_of_sync: bool,
+    /// 이미 나온 키워드. 처음 나온 것만 "새 키워드" 신호가 된다
+    known: HashSet<String>,
+    /// 지난 호출 뒤 신호 종류별 개수. 호출 기준에 함께 남긴다
+    since: BTreeMap<&'static str, u32>,
 }
 
 impl Session {
@@ -93,6 +125,8 @@ impl Session {
             weights,
             purpose: Purpose::parse(purpose_raw),
             out_of_sync: false,
+            known: keyword::keywords(text).into_iter().collect(),
+            since: BTreeMap::new(),
         }
     }
 
@@ -207,12 +241,16 @@ impl Session {
         }
         if let Some(c) = idle {
             signals.extend(self.tracker.idle().into_iter().map(|s| (c.now_ms, s)));
+            if !self.out_of_sync {
+                signals.extend(self.new_keywords().into_iter().map(|s| (c.now_ms, s)));
+            }
         }
 
         let count = signals.len();
         for (at, s) in signals {
             let w = self.weights.weight(&s);
             self.trigger.add(w);
+            *self.since.entry(signal_name(&s)).or_default() += 1;
             let k = if s == Signal::ParagraphDone {
                 kind::PARAGRAPH_DONE
             } else {
@@ -226,8 +264,178 @@ impl Session {
         let mut status = self.status(count);
         if let Some(c) = idle {
             status.now = Some(self.now(c)?);
+            status.cards = Some(self.cards()?);
         }
         Ok(status)
+    }
+
+    /// 처음 나온 키워드. 모두 아는 것으로 넣되, 신호는 [`MAX_NEW_KEYWORDS`]개까지만 낸다
+    fn new_keywords(&mut self) -> Vec<Signal> {
+        let mut out = Vec::new();
+        for w in keyword::keywords(self.tracker.doc()) {
+            if self.known.insert(w.clone()) && out.len() < MAX_NEW_KEYWORDS {
+                out.push(Signal::NewKeyword { word: w });
+            }
+        }
+        out
+    }
+
+    /// 멈췄을 때 부른다. 보낼 때가 되었으면 묶음을 만들고, 호출 기준을 기록하고, 무게를 비운다.
+    /// `hold`가 있으면(수집 중, 하루 한도, 연결 끊김) 보내지 않고 그 이유를 기록한다.
+    /// 이때 무게는 그대로 두고 대기 시간만 다시 센다(같은 이유를 멈출 때마다 기록하지 않게)
+    pub fn take_collect(
+        &mut self,
+        clock: Clock,
+        hold: Option<String>,
+    ) -> Result<Option<Pending>, String> {
+        let d = trigger::decide(&self.trigger_cfg, &self.trigger, clock.now_ms);
+        if !d.send || self.out_of_sync {
+            return Ok(None);
+        }
+        let reason = self.reason(&d, hold.as_deref());
+        self.store
+            .append_event(clock.now_ms, kind::TRIGGER, &reason.to_string())
+            .map_err(|e| format!("기록하지 못했습니다: {e}"))?;
+        if hold.is_some() {
+            self.trigger.last_call_ms = Some(clock.now_ms);
+            return Ok(None);
+        }
+        self.trigger.fired(clock.now_ms);
+        self.since.clear();
+
+        let doc = self.tracker.doc().to_string();
+        let paras = paragraphs(&doc);
+        let recent: Vec<String> = paras
+            .iter()
+            .skip(paras.len().saturating_sub(RECENT_PARAGRAPHS))
+            .cloned()
+            .collect();
+        let now = self.now(clock)?;
+        // 망설인 곳은 문장(본문에 있는 글)으로만 보낸다. 지운 표현은 컴퓨터 밖으로 나가지 않는다
+        let mut focus: Vec<String> = Vec::new();
+        for h in &now.hesitations {
+            if !h.sentence.trim().is_empty() && !focus.contains(&h.sentence) {
+                focus.push(h.sentence.clone());
+            }
+        }
+        let packet = CollectPacket {
+            purpose: self.purpose.raw.clone(),
+            pins: self
+                .store
+                .pins()
+                .map_err(|e| format!("기록을 읽지 못했습니다: {e}"))?,
+            recent: recent.clone(),
+            focus: focus.clone(),
+            search_terms: now.focus.clone(),
+            explore: d.explore,
+        };
+        Ok(Some(Pending {
+            path: self.path.clone(),
+            packet,
+            draft: doc,
+            reason,
+            anchor: focus
+                .first()
+                .cloned()
+                .or_else(|| recent.last().cloned())
+                .unwrap_or_default(),
+        }))
+    }
+
+    /// 호출 기준: 결정, 지난 호출 뒤 신호 종류별 개수, 보내지 않은 이유
+    fn reason(&self, d: &Decision, hold: Option<&str>) -> Value {
+        json!({
+            "send": hold.is_none(),
+            "held": hold,
+            "explore": d.explore,
+            "weight": d.weight,
+            "threshold": self.trigger_cfg.threshold,
+            "signals": self.since,
+            "call": self.trigger.calls + 1,
+        })
+    }
+
+    /// 수집 결과를 쌓는다. 같은 주소의 카드는 다시 쌓지 않는다. 버린 카드와 실패도 기록한다.
+    /// 새로 쌓은 카드 수를 돌려준다
+    pub fn add_gathered(
+        &mut self,
+        p: &Pending,
+        result: &Result<Routed<Gathered>, BrainError>,
+        at_ms: u64,
+    ) -> Result<usize, String> {
+        let err = |e: yeobaek_store::Error| format!("기록하지 못했습니다: {e}");
+        let routed = match result {
+            Ok(r) => r,
+            Err(e) => {
+                self.store
+                    .append_event(
+                        at_ms,
+                        kind::COLLECT_FAILED,
+                        &json!({ "why": e.to_string(), "reason": p.reason }).to_string(),
+                    )
+                    .map_err(err)?;
+                return Ok(0);
+            }
+        };
+        let who = format!("{}/{}", routed.brain, routed.model);
+        let mut known = self.store.card_locators().map_err(err)?;
+        let mut rows: Vec<(u64, &str, String)> = Vec::new();
+        let mut added = 0;
+        for (i, c) in routed.answer.kept.iter().enumerate() {
+            if c.sources.iter().any(|s| known.contains(&s.url)) {
+                let data = json!({ "model": who, "card": c, "why": "already_collected" });
+                rows.push((at_ms, kind::BLOCKED, data.to_string()));
+                continue;
+            }
+            known.extend(c.sources.iter().map(|s| s.url.clone()));
+            let sources: Vec<Source> = c
+                .sources
+                .iter()
+                .map(|s| Source {
+                    title: s.title.clone(),
+                    locator: s.url.clone(),
+                    quote: Some(s.quote.clone()),
+                })
+                .collect();
+            let id = blake3::hash(format!("{at_ms}:{i}:{}", c.sources[0].url).as_bytes()).to_hex()
+                [..16]
+                .to_string();
+            let row = CardRow {
+                id: id.clone(),
+                kind: enum_name(&c.kind),
+                about: c.about.clone(),
+                summary: c.summary.clone(),
+                sources: serde_json::to_string(&sources).unwrap_or_else(|_| "[]".into()),
+                keywords: serde_json::to_string(&p.packet.search_terms)
+                    .unwrap_or_else(|_| "[]".into()),
+                anchor_text: p.anchor.clone(),
+                status: enum_name(&CardStatus::New),
+                trigger_reason: p.reason.to_string(),
+                created_at: at_ms,
+            };
+            self.store.add_card(&row).map_err(err)?;
+            rows.push((
+                at_ms,
+                kind::CARD_ADDED,
+                json!({ "id": id, "model": who }).to_string(),
+            ));
+            added += 1;
+        }
+        for (c, why) in &routed.answer.dropped {
+            let data = json!({ "model": who, "card": c, "why": why });
+            rows.push((at_ms, kind::BLOCKED, data.to_string()));
+        }
+        self.store.append_events(rows).map_err(err)?;
+        Ok(added)
+    }
+
+    /// 쌓인 카드, 최근 것부터
+    pub fn cards(&self) -> Result<Vec<Card>, String> {
+        let rows = self
+            .store
+            .cards()
+            .map_err(|e| format!("기록을 읽지 못했습니다: {e}"))?;
+        Ok(rows.into_iter().filter_map(card_of).collect())
     }
 
     /// 편집기 본문으로 사본을 맞춘다
@@ -260,6 +468,7 @@ impl Session {
             signals,
             out_of_sync: self.out_of_sync,
             now: None,
+            cards: None,
         }
     }
 
@@ -267,6 +476,41 @@ impl Session {
     fn store(&self) -> &Store {
         &self.store
     }
+}
+
+/// 신호 종류 이름(기록용). `Signal`의 serde 이름과 같다
+fn signal_name(s: &Signal) -> &'static str {
+    match s {
+        Signal::NewKeyword { .. } => "new_keyword",
+        Signal::Deleted { .. } => "deleted",
+        Signal::LongPause { .. } => "long_pause",
+        Signal::ParagraphDone => "paragraph_done",
+        Signal::PurposeEdited => "purpose_edited",
+    }
+}
+
+/// 값 하나짜리 enum의 serde 이름("evidence", "new")
+fn enum_name<T: Serialize>(v: &T) -> String {
+    serde_json::to_value(v)
+        .ok()
+        .and_then(|v| v.as_str().map(str::to_string))
+        .unwrap_or_default()
+}
+
+/// 표의 한 줄을 카드로. 읽을 수 없는 줄은 건너뛴다(기록은 남아 있다)
+fn card_of(r: CardRow) -> Option<Card> {
+    Some(Card {
+        id: r.id,
+        kind: serde_json::from_value(Value::String(r.kind)).ok()?,
+        about: r.about,
+        summary: r.summary,
+        sources: serde_json::from_str(&r.sources).ok()?,
+        keywords: serde_json::from_str(&r.keywords).unwrap_or_default(),
+        anchor_text: r.anchor_text,
+        status: serde_json::from_value(Value::String(r.status)).ok()?,
+        trigger_reason: r.trigger_reason,
+        created_at_ms: r.created_at,
+    })
 }
 
 /// 임시 파일에 쓰고 바꿔 끼운다. 중간에 꺼져도 원래 파일이 남는다
@@ -493,6 +737,203 @@ mod tests {
         assert!(!dir.join("본문.txt.yeobaek-tmp").exists());
         assert_eq!(s.store().event_count(kind::SAVE).unwrap(), 1);
         assert!(dir.join(".yeobaek/본문.txt.db").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// 쪽 하나를 계속 내주는 작은 서버. 주소를 돌려준다
+    fn serve_page(body: String) -> String {
+        use std::io::{BufRead, BufReader, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let mut reader = BufReader::new(stream);
+                let mut first = String::new();
+                let _ = reader.read_line(&mut first);
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).is_err() || line == "\r\n" || line.is_empty() {
+                        break;
+                    }
+                }
+                let ok = first.contains(" /mock ");
+                let (status, body) = if ok { (200, body.as_str()) } else { (404, "") };
+                let resp = format!(
+                    "HTTP/1.1 {status} X\r\ncontent-type: text/html\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = reader.get_mut().write_all(resp.as_bytes());
+            }
+        });
+        base
+    }
+
+    fn type_at_end(s: &mut Session, at: u64, text: &str) {
+        let end = s.tracker.doc().encode_utf16().count();
+        s.record(&[edit(at, end, "", text, Via::Type)], None)
+            .unwrap();
+    }
+
+    /// 문단 완성(+3)과 새 키워드 셋(+3)으로 기준(5)을 넘긴 세션. 중간에 한 표현을 썼다 지운다
+    fn ready_session() -> Session {
+        let mut s = session("긴 문맥에서 모델은 가운데 정보를 놓친다.");
+        let n = s.tracker.doc().encode_utf16().count();
+        s.record(
+            &[
+                edit(1, n, "", "\n", Via::Type),
+                edit(2, n + 1, "", "\n", Via::Type),
+            ],
+            None,
+        )
+        .unwrap();
+        type_at_end(&mut s, 3, "아마 그럴지도 모르는 이야기");
+        let phrase = "아마 그럴지도 모르는 이야기";
+        let start = s.tracker.doc().encode_utf16().count() - phrase.encode_utf16().count();
+        let dels: Vec<Edit> = phrase
+            .char_indices()
+            .rev()
+            .map(|(i, c)| {
+                edit(
+                    4,
+                    start + phrase[..i].encode_utf16().count(),
+                    &c.to_string(),
+                    "",
+                    Via::Delete,
+                )
+            })
+            .collect();
+        s.record(&dels, None).unwrap();
+        type_at_end(&mut s, 5, "위치 인코딩이 원인이다. 주의 집중 분포를 본다.");
+        s
+    }
+
+    fn mock_config(auto: &str) -> yeobaek_brain::config::Config {
+        let mut c = yeobaek_brain::config::Config::default();
+        c.models.chat = "mock/echo".into();
+        c.models.auto = auto.into();
+        c
+    }
+
+    #[test]
+    fn new_keywords_are_capped_per_idle() {
+        let mut s = session("모델");
+        type_at_end(&mut s, 1, " 위치 인코딩 주의 집중 분포 문제");
+        let st = s.record(&[], Some(clock(10_000))).unwrap();
+        assert_eq!(st.signals, MAX_NEW_KEYWORDS);
+        // 다음 멈춤에서 남은 낱말이 다시 나오지 않는다
+        assert_eq!(s.record(&[], Some(clock(20_000))).unwrap().signals, 0);
+    }
+
+    /// 6단계 기준: 저장 없이 카드가 쌓이고, 매 호출에 기준이 기록되고, 열리지 않는 링크는 0건
+    #[test]
+    fn full_collect_stores_checked_cards_without_saving() {
+        let base = serve_page(format!("<p>{}.</p>", yeobaek_brain::mock::MOCK_QUOTE));
+        let mut s = ready_session();
+        let st = s.record(&[], Some(clock(10_000))).unwrap();
+        assert!(st.weight >= 5.0, "{st:?}");
+        assert_eq!(st.cards, Some(vec![]));
+
+        let p = s
+            .take_collect(clock(10_000), None)
+            .unwrap()
+            .expect("보낼 때");
+        let sent = serde_json::to_string(&p.packet).unwrap();
+        assert!(
+            !sent.contains("그럴지도"),
+            "지운 표현은 밖으로 나가지 않는다: {sent}"
+        );
+        assert!(p.packet.recent.iter().any(|r| r.contains("위치 인코딩")));
+        assert!(!p.packet.search_terms.is_empty());
+        assert_eq!(s.trigger.weight, 0.0);
+        assert_eq!(s.store().event_count(kind::TRIGGER).unwrap(), 1);
+        assert!(p.reason["signals"]["paragraph_done"] == 1, "{}", p.reason);
+        assert!(p.reason["signals"]["new_keyword"].as_u64().unwrap() >= 1);
+
+        let dir = temp_dir("collect");
+        let collector = crate::collect::Collector::new(
+            mock_config(&format!("mock/{base}")),
+            Some(&dir.join("auto-usage.db")),
+        );
+        let result = collector.run(&p, "2026-12-19");
+        assert_eq!(s.add_gathered(&p, &result, 11_000).unwrap(), 1);
+
+        let cards = s.cards().unwrap();
+        assert_eq!(cards.len(), 1);
+        assert_eq!(cards[0].sources[0].locator, format!("{base}/mock"));
+        assert!(cards[0].trigger_reason.contains("\"signals\""));
+        assert_eq!(s.store().event_count(kind::CARD_ADDED).unwrap(), 1);
+        // 되풀이 카드(차단 함수)와 지어낸 주소(출처 확인)
+        assert_eq!(s.store().event_count(kind::BLOCKED).unwrap(), 2);
+        assert_eq!(s.store().event_count(kind::SAVE).unwrap(), 0);
+        assert_eq!(collector.used_on("2026-12-19").searches, 1);
+
+        // 같은 자료는 다시 쌓지 않는다
+        assert_eq!(s.add_gathered(&p, &result, 12_000).unwrap(), 0);
+        assert_eq!(s.cards().unwrap().len(), 1);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn held_trigger_is_recorded_once_and_keeps_weight() {
+        let mut s = ready_session();
+        s.record(&[], Some(clock(10_000))).unwrap();
+        let w = s.trigger.weight;
+        assert!(
+            s.take_collect(clock(10_000), Some("busy".into()))
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(s.trigger.weight, w);
+        assert!(
+            s.take_collect(clock(11_000), Some("busy".into()))
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(s.store().event_count(kind::TRIGGER).unwrap(), 1);
+        // 대기 시간이 지나고 막는 이유가 없으면 보낸다
+        assert!(s.take_collect(clock(60_000), None).unwrap().is_some());
+    }
+
+    #[test]
+    fn failed_collect_is_recorded_and_stops_auto_collection() {
+        let mut s = ready_session();
+        s.record(&[], Some(clock(10_000))).unwrap();
+        let p = s.take_collect(clock(10_000), None).unwrap().unwrap();
+        let dir = temp_dir("stopped");
+        let collector =
+            crate::collect::Collector::new(mock_config("nowhere/x"), Some(&dir.join("u.db")));
+        let result = collector.run(&p, "2026-12-19");
+        assert!(result.is_err());
+        assert_eq!(s.add_gathered(&p, &result, 11_000).unwrap(), 0);
+        assert_eq!(s.store().event_count(kind::COLLECT_FAILED).unwrap(), 1);
+        assert!(collector.hold("2026-12-19").unwrap().starts_with("stopped"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn collector_holds_when_busy_or_over_budget() {
+        let base = serve_page(format!("<p>{}.</p>", yeobaek_brain::mock::MOCK_QUOTE));
+        let dir = temp_dir("budget");
+        let mut config = mock_config(&format!("mock/{base}"));
+        config.budget.auto_searches_per_day = 1;
+        let collector = crate::collect::Collector::new(config, Some(&dir.join("u.db")));
+        let day = "2026-12-19";
+        assert_eq!(collector.hold(day), None);
+        assert!(collector.start());
+        assert_eq!(collector.hold(day).as_deref(), Some("busy"));
+        assert!(!collector.start());
+        collector.finish();
+
+        let mut s = ready_session();
+        s.record(&[], Some(clock(10_000))).unwrap();
+        let p = s.take_collect(clock(10_000), None).unwrap().unwrap();
+        collector.run(&p, day).unwrap();
+        assert_eq!(collector.hold(day).as_deref(), Some("over_budget"));
+        assert_eq!(
+            collector.hold("2026-12-20"),
+            None,
+            "다음 날에는 다시 보낸다"
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

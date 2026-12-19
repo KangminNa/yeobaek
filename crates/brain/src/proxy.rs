@@ -6,7 +6,7 @@
 //! - 회사·모델별 사용량을 [`UsageSink`]에 남긴다.
 //!
 //! 하지 않는 일: 실패했을 때 다른 모델로 넘기기. 비용을 내는 곳과 데이터 경로가 바뀌므로 묻는다.
-//! 하루 한도는 자동 수집에만 걸리고, 6단계(차면 보내기)에서 붙인다.
+//! 하루 한도([`crate::config::Budget`])는 자동 수집에만 걸린다. 오늘 쓴 양을 아는 쪽(앱)이 부르기 전에 확인한다.
 
 use std::fmt;
 
@@ -15,7 +15,7 @@ use yeobaek_core::guard::GuardConfig;
 
 use crate::anthropic::AnthropicBrain;
 use crate::mock::MockBrain;
-use crate::{Answer, AskRequest, Brain, BrainError, CollectPacket, Usage};
+use crate::{Answer, AskRequest, Brain, BrainError, CollectPacket, Gathered, SourceCheck, Usage};
 
 pub const DEFAULT_MODEL: &str = "anthropic/claude-opus-5-5";
 
@@ -52,7 +52,7 @@ impl ModelRef {
     pub fn connect(&self) -> Result<Box<dyn Brain>, BrainError> {
         match self.provider.as_str() {
             "anthropic" => Ok(Box::new(AnthropicBrain::from_env(&self.model)?)),
-            "mock" => Ok(Box::new(MockBrain::default())),
+            "mock" => Ok(Box::new(MockBrain::from_model(&self.model))),
             other => Err(BrainError::Unavailable(format!(
                 "아직 연결하지 않은 회사입니다: {other}"
             ))),
@@ -99,8 +99,8 @@ impl UsageSink for NoUsage {
 
 /// 프록시를 지난 답. 어느 두뇌가 답했는지 함께 돌려준다
 #[derive(Debug, Clone)]
-pub struct Routed {
-    pub answer: Answer,
+pub struct Routed<T = Answer> {
+    pub answer: T,
     pub brain: String,
     pub model: String,
 }
@@ -141,28 +141,33 @@ impl Proxy {
         sink: &mut dyn UsageSink,
     ) -> Result<Routed, BrainError> {
         let answer = crate::ask(self.chat.as_mut(), req, &self.guard)?;
-        finish(self.chat.as_ref(), answer, sink)
+        let usage = answer.usage;
+        finish(self.chat.as_ref(), answer, &usage, sink)
     }
 
-    /// 차면 보내기. `draft`는 차단 함수의 비교용이고 두뇌로 가지 않는다
+    /// 차면 보내기. `draft`는 차단 함수의 비교용이고 두뇌로 가지 않는다.
+    /// 카드 요약은 차단 함수를, 출처는 `check`를 지난다
     pub fn collect(
         &mut self,
         packet: &CollectPacket,
         draft: &str,
+        check: &dyn SourceCheck,
         sink: &mut dyn UsageSink,
-    ) -> Result<Routed, BrainError> {
-        let answer = crate::collect(self.auto.as_mut(), packet, draft, &self.guard)?;
-        finish(self.auto.as_ref(), answer, sink)
+    ) -> Result<Routed<Gathered>, BrainError> {
+        let gathered = crate::collect(self.auto.as_mut(), packet, draft, &self.guard, check)?;
+        let usage = gathered.usage;
+        finish(self.auto.as_ref(), gathered, &usage, sink)
     }
 }
 
 /// 사용량 기록이 실패해도 답은 돌려준다. 이미 돈을 낸 답을 버리지 않는다. 실패는 표준 오류로 알린다
-fn finish(
+fn finish<T>(
     brain: &dyn Brain,
-    answer: Answer,
+    answer: T,
+    usage: &Usage,
     sink: &mut dyn UsageSink,
-) -> Result<Routed, BrainError> {
-    if let Err(e) = sink.record(brain.name(), brain.model(), &answer.usage) {
+) -> Result<Routed<T>, BrainError> {
+    if let Err(e) = sink.record(brain.name(), brain.model(), usage) {
         eprintln!("사용량을 기록하지 못했습니다: {e}");
     }
     Ok(Routed {

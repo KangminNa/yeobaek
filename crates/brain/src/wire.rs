@@ -8,7 +8,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use yeobaek_core::guard::Item;
 
-use crate::{AskRequest, BrainError, CollectPacket};
+use crate::{AskRequest, BrainError, CardDraft, CollectPacket};
 
 /// 모든 회사에 같은 지시를 보낸다. 바뀌지 않는 앞부분이라 프롬프트 캐시에 걸린다
 pub const SYSTEM: &str = "\
@@ -22,6 +22,27 @@ gap(빠진 것, 받쳐야 할 주장), info(질문에 대한 정보), check(사�
 - 모르는 것은 지어내지 않는다. 출처를 댈 수 없으면 check 항목으로 확인하라고 쓴다.
 - 사용자가 쓴 언어로 답한다.
 - 목적과 고정한 결정은 사용자가 정한 기준이다. 거기에 맞춰 판단한다.";
+
+/// 차면 보내기 지시. 웹 검색 결과는 인용을 붙여 오므로 구조화 출력을 쓸 수 없다(함께 쓰면 400).
+/// 그래서 JSON만 내라고 지시하고, 받은 글은 [`parse_cards`]가 엄격하게 읽는다
+pub const COLLECT_SYSTEM: &str = "\
+당신은 글쓰기 앱 '여백'의 자료 수집기다. 사용자가 쓰는 글의 본문은 사용자가 100% 쓴다.
+
+할 일: 웹 검색으로 사용자의 글에 쓸 자료를 찾아 카드로 낸다.
+
+규칙:
+- 본문에 넣을 문장, 문단, 고쳐 쓴 문장을 절대 쓰지 않는다. 초안 문장을 다시 말하지도 않는다.
+- 카드 하나는 자료 하나다. 출처 없는 카드는 내지 않는다. 카드는 많아야 4장이다.
+- 출처의 url은 이번 검색 결과에 나온 주소만 쓴다. 주소를 짐작해 만들지 않는다.
+- quote는 그 쪽 원문에 실제로 있는 구절을 한 글자도 바꾸지 않고 옮긴다. 20~200자. 번역하거나 줄이지 않는다.
+- summary는 그 자료가 이 글에 왜 쓸모 있는지 세 문장 이하, 300자 이하로 쓴다. 사용자가 쓴 언어로 쓴다.
+- kind: evidence(주장을 받치는 근거), counter(반론), definition(용어 정의), related(관련 자료).
+- 찾은 것이 없으면 빈 목록을 낸다. 지어내지 않는다.
+- 목적과 고정한 결정은 사용자가 정한 기준이다. 거기에 맞춰 고른다.
+
+답의 형식: 검색을 마친 뒤 마지막에 아래 JSON 하나만 낸다. 앞뒤에 다른 글을 붙이지 않는다.
+{\"cards\":[{\"kind\":\"evidence\",\"about\":\"짧은 이름\",\"summary\":\"...\",\
+\"sources\":[{\"title\":\"...\",\"url\":\"https://...\",\"quote\":\"...\"}]}]}";
 
 /// 구조화 출력 스키마. 회사가 지원하면 이 스키마로 답을 강제한다
 pub fn schema() -> Value {
@@ -62,6 +83,27 @@ pub fn parse_items(raw: &str) -> Result<Vec<Item>, BrainError> {
         .map_err(|e| BrainError::Malformed(e.to_string()))
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Cards {
+    cards: Vec<CardDraft>,
+}
+
+/// 차면 보내기의 답을 카드 초안으로 읽는다. 형식 밖이면 전부 버린다.
+/// 봐주는 것은 앞뒤 공백과 ```json 울타리뿐이다
+pub fn parse_cards(raw: &str) -> Result<Vec<CardDraft>, BrainError> {
+    let t = raw.trim();
+    let t = t
+        .strip_prefix("```json")
+        .or_else(|| t.strip_prefix("```"))
+        .and_then(|r| r.trim_end().strip_suffix("```"))
+        .unwrap_or(t)
+        .trim();
+    serde_json::from_str::<Cards>(t)
+        .map(|c| c.cards)
+        .map_err(|e| BrainError::Malformed(e.to_string()))
+}
+
 /// 그냥 물어보기의 사용자 메시지. 목적과 고정한 결정은 원문 그대로 넣는다
 pub fn ask_message(req: &AskRequest) -> String {
     let mut out = String::new();
@@ -81,9 +123,9 @@ pub fn collect_message(p: &CollectPacket) -> String {
     section(&mut out, "focus", &p.focus.join("\n"));
     section(&mut out, "search_terms", &p.search_terms.join(", "));
     let task = if p.explore {
-        "초점 밖을 본다: 이 글이 아직 다루지 않은 반론과 다른 관점을 찾아라."
+        "초점 밖을 본다: 이 글이 아직 다루지 않은 반론과 다른 관점의 자료를 찾아라."
     } else {
-        "focus의 문장과 search_terms를 먼저 보고, 근거·반론·빈틈을 찾아라."
+        "focus의 문장과 search_terms를 먼저 보고, 그 주장에 쓸 근거·반론·정의 자료를 찾아라."
     };
     section(&mut out, "task", task);
     out
@@ -119,6 +161,22 @@ mod tests {
     fn unknown_kind_or_field_is_dropped() {
         assert!(parse_items(r#"{"items":[{"kind":"paragraph","text":"본문"}]}"#).is_err());
         assert!(parse_items(r#"{"items":[],"draft":"새 문단"}"#).is_err());
+    }
+
+    #[test]
+    fn parses_cards_and_drops_anything_else() {
+        let raw = r#"```json
+{"cards":[{"kind":"counter","about":"반론","summary":"요약",
+  "sources":[{"title":"t","url":"https://a.example/x","quote":"원문 구절"}]}]}
+```"#;
+        let cards = parse_cards(raw).unwrap();
+        assert_eq!(cards[0].sources[0].url, "https://a.example/x");
+        assert!(parse_cards("자료를 찾았습니다: {\"cards\":[]}").is_err());
+        assert!(parse_cards(r#"{"cards":[],"paragraph":"본문"}"#).is_err());
+        assert!(
+            parse_cards(r#"{"cards":[{"kind":"essay","about":"","summary":"","sources":[]}]}"#)
+                .is_err()
+        );
     }
 
     #[test]

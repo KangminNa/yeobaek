@@ -1,8 +1,8 @@
-// 패널: 맨 위 "지금", 그 아래 "목적".
+// 패널: 맨 위 "지금", 그 아래 "목적", "모은 것".
 // 글 내용(낱말, 지운 표현, 목적)은 사용자가 쓴 것이라 늘 textContent로 넣는다(innerHTML 금지).
 // 이 모듈은 그리기만 한다. 언제 그릴지는 main.ts가 정한다(입력이 멈췄을 때만).
 
-import type { Gate, Now, PurposeKind, PurposeView } from "./backend";
+import type { Card, CardKind, Gate, Now, PurposeKind, PurposeView } from "./backend";
 
 type Child = Node | string | null | false;
 
@@ -135,4 +135,44 @@ export function purposeForm(
   });
   drawFields();
   return form;
+}
+
+const KIND_TEXT: Record<CardKind, string> = {
+  evidence: "근거",
+  counter: "반론",
+  definition: "정의",
+  related: "관련",
+};
+
+/** 모은 카드. 주소는 글자로만 보인다(누르면 앱 창이 그 쪽으로 넘어가므로 링크를 만들지 않는다) */
+export function renderCards(target: HTMLElement, cards: Card[]) {
+  if (cards.length === 0) {
+    target.replaceChildren(
+      el("p", { class: "muted" }, "신호가 쌓이고 입력이 멈추면 자료를 찾아 여기에 쌓습니다. 출처를 확인한 것만 남깁니다."),
+    );
+    return;
+  }
+  target.replaceChildren(
+    el(
+      "ul",
+      { class: "cards" },
+      ...cards.map((c) =>
+        el(
+          "li",
+          { class: "card", "data-kind": c.kind },
+          el("p", {}, el("span", { class: "kind" }, KIND_TEXT[c.kind] ?? c.kind), " ", el("strong", {}, c.about)),
+          el("p", {}, c.summary),
+          ...c.sources.map((s) =>
+            el(
+              "div",
+              { class: "source" },
+              s.quote ? el("blockquote", {}, s.quote) : null,
+              el("p", { class: "muted" }, s.title),
+              el("p", { class: "url" }, s.locator),
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
 }

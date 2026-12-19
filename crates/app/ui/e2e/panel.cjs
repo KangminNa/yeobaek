@@ -35,9 +35,10 @@ const LAYOUTS = {
             text: '서론.',
             purpose: purpose(0, layouts.paper.map((n) => [n, ''])),
             now: now(0, []),
+            cards: [],
           };
         if (cmd === 'record_edits')
-          return { weight: 1, signals: 0, out_of_sync: false, now: args.idle ? now(32, ['모델', '인코딩']) : null };
+          return { weight: 1, signals: 0, out_of_sync: false, now: args.idle ? now(32, ['모델', '인코딩']) : null, cards: args.idle ? [] : null };
         if (cmd === 'save_purpose')
           return {
             purpose: { ...purpose(1, args.fields), kind: args.kind },

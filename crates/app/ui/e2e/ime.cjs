@@ -47,7 +47,11 @@ const INITIAL = '주장 하나.';
   const inserted = got.map((e) => e.inserted).join('');
   assert.ok(!/[ㄱ-ㅎㅏ-ㅣ]/.test(inserted), '조합 중 자모가 기록되면 안 된다');
   assert.ok(!got.some((e) => e.inserted === '하' || e.inserted === '한'), '조합 중간 글자가 기록되면 안 된다');
-  assert.deepStrictEqual(got.filter((e) => e.via === 'type').map((e) => e.inserted), [' ', '할', '말']);
+  // 조합 두 개가 바로 이어지면 CodeMirror가 첫 조합을 반영하기 전에 둘째가 시작되어 '할말' 하나로 올 수 있다.
+  // 어느 쪽이든 확정된 음절만, 순서대로 기록되면 된다
+  const typed = got.filter((e) => e.via === 'type').map((e) => e.inserted);
+  assert.strictEqual(typed.join(''), ' 할말');
+  assert.ok(typed.every((t) => [' ', '할', '말', '할말'].includes(t)), JSON.stringify(typed));
 
   // 3) 영어 타이핑, 지우기, 문단 끝(Enter 두 번)
   await page.keyboard.type('ok');

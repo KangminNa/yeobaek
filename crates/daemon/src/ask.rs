@@ -7,19 +7,12 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use serde::Deserialize;
 use serde_json::json;
-use yeobaek_brain::proxy::{Models, Proxy, UsageSink};
+use yeobaek_brain::config;
+use yeobaek_brain::proxy::{Proxy, UsageSink};
 use yeobaek_brain::{AskRequest, Usage};
 use yeobaek_core::guard::ItemKind;
 use yeobaek_store::{Store, UsageRow, kind};
-
-/// 설정 파일. 비밀 정보는 없다
-#[derive(Debug, Default, Deserialize)]
-#[serde(default)]
-struct Config {
-    models: Models,
-}
 
 pub struct Args {
     pub question: String,
@@ -38,7 +31,7 @@ pub fn run(args: Args) -> ExitCode {
 }
 
 fn ask(args: Args) -> Result<ExitCode, String> {
-    let mut models = load_config()?.models;
+    let mut models = config::load()?.models;
     if let Some(m) = args.model {
         models.chat = m;
     }
@@ -173,9 +166,7 @@ fn doc_db_path(file: &Path) -> Result<PathBuf, String> {
 
 /// 글 없이 물을 때의 기록
 fn loose_db_path() -> Result<PathBuf, String> {
-    dirs::data_dir()
-        .map(|d| d.join("yeobaek").join("ask.db"))
-        .ok_or_else(|| "앱 데이터 폴더를 찾지 못했습니다".to_string())
+    Ok(config::data_dir()?.join("ask.db"))
 }
 
 fn open_store(path: &Path) -> Result<Store, String> {
@@ -183,25 +174,6 @@ fn open_store(path: &Path) -> Result<Store, String> {
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     }
     Store::open(path).map_err(|e| format!("기록을 열지 못했습니다 ({}): {e}", path.display()))
-}
-
-/// `~/.config/yeobaek/config.toml`. 없으면 기본값
-fn load_config() -> Result<Config, String> {
-    let Some(path) = config_path() else {
-        return Ok(Config::default());
-    };
-    match std::fs::read_to_string(&path) {
-        Ok(raw) => toml::from_str(&raw).map_err(|e| format!("{}: {e}", path.display())),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Config::default()),
-        Err(e) => Err(format!("{}: {e}", path.display())),
-    }
-}
-
-fn config_path() -> Option<PathBuf> {
-    let base = std::env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .or_else(|| dirs::home_dir().map(|h| h.join(".config")))?;
-    Some(base.join("yeobaek").join("config.toml"))
 }
 
 #[cfg(test)]
@@ -212,14 +184,5 @@ mod tests {
     fn doc_db_sits_next_to_the_draft() {
         let p = doc_db_path(Path::new("/서재/글/첫 글/본문.txt")).unwrap();
         assert_eq!(p, PathBuf::from("/서재/글/첫 글/.yeobaek/본문.txt.db"));
-    }
-
-    #[test]
-    fn config_models_default_and_override() {
-        let c: Config = toml::from_str("").unwrap();
-        assert_eq!(c.models.chat, yeobaek_brain::proxy::DEFAULT_MODEL);
-        let c: Config = toml::from_str("[models]\nchat = \"mock/echo\"\n").unwrap();
-        assert_eq!(c.models.chat, "mock/echo");
-        assert_eq!(c.models.auto, yeobaek_brain::proxy::DEFAULT_MODEL);
     }
 }

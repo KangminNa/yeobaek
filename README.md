@@ -26,6 +26,18 @@ npx tauri build        # 배포판(.app, .dmg 등)
 
 `열기`(⌘O)로 글 파일(`글/<제목>/본문.txt`)을 열고 ⌘S로 저장한다. 목적은 같은 폴더의 `목적.txt`(패널에서 고친다). 기록은 글 옆 `.yeobaek/본문.txt.db`에 남는다.
 
+쓰다가 신호가 쌓이고 입력이 멈추면 웹에서 자료를 찾아 패널 "모은 것"에 카드로 쌓는다(저장하지 않아도 쌓인다).
+링크가 열리고 인용 구절이 원문에 있는 카드만 남는다. 설정은 `~/.config/yeobaek/config.toml`:
+
+```toml
+[models]
+auto = "anthropic/claude-opus-5-5"   # 자동 수집. 시험: "mock/http://127.0.0.1:8765" (그 주소의 /mock 쪽을 출처로 댄다)
+
+[budget]                              # 자동 수집에만 걸린다
+auto_tokens_per_day = 200000
+auto_searches_per_day = 50
+```
+
 ## 터미널
 
 ```bash
@@ -40,7 +52,7 @@ cargo run -p yeobaek-daemon -- ask -m mock/echo 네트워크 없이 시험
 | 크레이트 | 하는 일 |
 | --- | --- |
 | `yeobaek-core` | 문단, 유사도, 키워드, 신호, 편집→신호, 트리거, "지금", 차단 함수, 목적. 순수 함수 |
-| `yeobaek-brain` | 모델 프록시, Anthropic 연결, 시험용 두뇌. 출력은 늘 차단 함수를 지난다 |
+| `yeobaek-brain` | 모델 프록시, Anthropic 연결(웹 검색), 출처 확인, 설정, 시험용 두뇌. 출력은 늘 차단 함수를 지난다 |
 | `yeobaek-store` | 글별 기록(SQLite). 이벤트는 append-only |
 | `yeobaek-library` | 서재 뿌리와 색인(FTS5) |
 | `yeobaek-app` | 데스크톱 앱(Tauri 2). 화면은 `crates/app/ui`(TypeScript, CodeMirror 6) |
@@ -48,6 +60,6 @@ cargo run -p yeobaek-daemon -- ask -m mock/echo 네트워크 없이 시험
 
 ## 지금 상태
 
-개발 순서 5단계까지. 데스크톱 앱에서 글을 열고 저장하며, 키 입력과 신호(썼다 지운 표현, 오래 멈춤, 문단 완성)가 기록된다.
+개발 순서 6단계까지. 데스크톱 앱에서 글을 열고 저장하며, 키 입력과 신호(새 키워드, 썼다 지운 표현, 오래 멈춤, 문단 완성)가 기록된다.
 패널 "지금"(초점 낱말, 망설인 곳, 목적과의 거리, 오늘 쓴 양, 다음 수집까지)이 입력이 멈출 때만 갱신되고, 목적을 패널에서 고친다.
-자동 수집(6단계)과 대화(7단계)는 아직 없다.
+신호가 기준을 넘고 멈추면 자료를 모아 출처를 확인한 카드만 쌓는다(호출마다 기준이 기록된다). 대화(7단계)는 아직 없다.

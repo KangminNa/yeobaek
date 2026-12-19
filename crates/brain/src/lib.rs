@@ -7,12 +7,15 @@
 
 use std::fmt;
 
-use serde::Serialize;
-use yeobaek_core::guard::{self, GuardConfig, Item, Verdict};
+use serde::{Deserialize, Serialize};
+use yeobaek_core::card::CardKind;
+use yeobaek_core::guard::{self, BlockReason, GuardConfig, Item, ItemKind, Verdict};
 
 pub mod anthropic;
+pub mod config;
 pub mod mock;
 pub mod proxy;
+pub mod verify;
 pub mod wire;
 
 /// 차면 보내기 묶음.
@@ -98,13 +101,44 @@ pub struct Reply {
     pub usage: Usage,
 }
 
-pub trait Brain {
+/// 두뇌가 댄 출처. 아직 확인하지 않았다
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SourceDraft {
+    pub title: String,
+    pub url: String,
+    /// 원문에서 그대로 옮긴 구절. 확인 장치가 원문에서 이 구절을 찾는다
+    pub quote: String,
+}
+
+/// 두뇌가 낸 카드 초안. 차단 함수와 출처 확인을 지나야 카드가 된다
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CardDraft {
+    pub kind: CardKind,
+    /// 무엇에 대한 카드인가(짧은 이름)
+    pub about: String,
+    pub summary: String,
+    pub sources: Vec<SourceDraft>,
+}
+
+/// 차면 보내기의 날것 답
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Collected {
+    pub cards: Vec<CardDraft>,
+    /// 이번 호출에서 실제로 본 주소(웹 검색 결과 등). 여기 없는 주소를 댄 출처는 지어낸 것으로 본다
+    pub seen: Vec<String>,
+    pub usage: Usage,
+}
+
+/// 두뇌는 수집 스레드로 옮겨 다닌다(앱이 잠금 밖에서 부른다)
+pub trait Brain: Send {
     /// 회사 이름. 사용량 기록의 `brain` 칸
     fn name(&self) -> &str;
     /// 모델 이름. 사용량 기록의 `model` 칸
     fn model(&self) -> &str;
     /// 차면 보내기. 날것의 답을 돌려준다. 밖에서는 [`collect`]로 부른다
-    fn collect(&mut self, packet: &CollectPacket) -> Result<Reply, BrainError>;
+    fn collect(&mut self, packet: &CollectPacket) -> Result<Collected, BrainError>;
     /// 그냥 물어보기. 날것의 답을 돌려준다. 밖에서는 [`ask`]로 부른다
     fn ask(&mut self, req: &AskRequest) -> Result<Reply, BrainError>;
 }
@@ -116,18 +150,101 @@ pub struct Answer {
     pub usage: Usage,
 }
 
-/// 차면 보내기 + 차단 함수. `draft`는 초안 전체(비교용, 두뇌로 가지 않음)
+/// 출처 하나를 확인한다. 진짜는 [`verify::Verifier`](링크가 열리는가, 인용 구절이 원문에 있는가)
+pub trait SourceCheck {
+    fn check(&self, url: &str, quote: &str) -> Result<(), String>;
+}
+
+/// 버린 카드와 그 이유
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(tag = "reason", rename_all = "snake_case")]
+pub enum Dropped {
+    /// 요약이 차단 함수에 걸렸다
+    Guard { block: BlockReason },
+    /// 확인을 통과한 출처가 하나도 없다
+    NoSource { failures: Vec<SourceFailure> },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SourceFailure {
+    pub url: String,
+    pub why: String,
+}
+
+/// 차단 함수와 출처 확인을 지난 수집 결과
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Gathered {
+    /// 남은 카드. 출처는 확인을 통과한 것만 남는다
+    pub kept: Vec<CardDraft>,
+    pub dropped: Vec<(CardDraft, Dropped)>,
+    pub usage: Usage,
+}
+
+/// 차면 보내기 + 차단 함수 + 출처 확인. `draft`는 초안 전체(비교용, 두뇌로 가지 않음)
+///
+/// 출처는 두 겹으로 거른다:
+/// 1. 이번 호출에서 실제로 본 주소인가(두뇌가 지어낸 주소를 막는다)
+/// 2. 링크가 열리고 인용 구절이 원문에 있는가(`check`)
 pub fn collect(
     brain: &mut dyn Brain,
     packet: &CollectPacket,
     draft: &str,
     cfg: &GuardConfig,
-) -> Result<Answer, BrainError> {
+    check: &dyn SourceCheck,
+) -> Result<Gathered, BrainError> {
     let reply = brain.collect(packet)?;
-    Ok(Answer {
-        verdict: guard::filter(draft, reply.items, cfg),
+    let seen: Vec<String> = reply.seen.iter().map(|u| same_page(u)).collect();
+    let mut out = Gathered {
         usage: reply.usage,
-    })
+        ..Default::default()
+    };
+    for mut card in reply.cards {
+        let item = Item {
+            kind: item_kind(card.kind),
+            text: card.summary.clone(),
+        };
+        if let Some((_, block)) = guard::filter(draft, vec![item], cfg).blocked.pop() {
+            out.dropped.push((card, Dropped::Guard { block }));
+            continue;
+        }
+        let mut failures = Vec::new();
+        let mut good = Vec::new();
+        for s in card.sources.clone() {
+            let why = if !seen.contains(&same_page(&s.url)) {
+                Some("이번 검색 결과에 없던 주소".to_string())
+            } else {
+                check.check(&s.url, &s.quote).err()
+            };
+            match why {
+                None if !good.iter().any(|g: &SourceDraft| g.url == s.url) => good.push(s),
+                None => {}
+                Some(why) => failures.push(SourceFailure { url: s.url, why }),
+            }
+        }
+        if good.is_empty() {
+            out.dropped.push((card, Dropped::NoSource { failures }));
+        } else {
+            card.sources = good;
+            out.kept.push(card);
+        }
+    }
+    Ok(out)
+}
+
+/// 차단 함수는 항목 종류를 쓰지 않지만, 기록에 남길 때 뜻이 맞게 옮긴다
+fn item_kind(k: CardKind) -> ItemKind {
+    match k {
+        CardKind::Evidence => ItemKind::Evidence,
+        CardKind::Counter => ItemKind::Counter,
+        CardKind::Definition | CardKind::Related => ItemKind::Info,
+    }
+}
+
+/// 같은 쪽인지 비교할 꼴: 앞뒤 공백, `#` 뒤, 끝 `/`를 뗀다
+pub fn same_page(url: &str) -> String {
+    let u = url.trim();
+    let u = u.split('#').next().unwrap_or(u);
+    u.trim_end_matches('/').to_string()
 }
 
 /// 그냥 물어보기 + 차단 함수
@@ -165,17 +282,68 @@ mod tests {
         assert_eq!(v.kept.len(), 2);
     }
 
-    #[test]
-    fn mock_echo_is_always_blocked_on_collect() {
-        let mut b = MockBrain::default();
+    fn mock_collect(page: &str) -> Gathered {
+        let base = crate::verify::tests::serve(vec![("/mock", 200, "text/html", page.into())]);
+        let mut b = MockBrain::from_model(&base);
         let packet = CollectPacket {
             recent: vec![DRAFT.into()],
             ..Default::default()
         };
-        let v = collect(&mut b, &packet, DRAFT, &GuardConfig::default())
-            .unwrap()
-            .verdict;
-        assert_eq!(v.blocked.len(), 1);
-        assert_eq!(v.kept.len(), 2);
+        let check = verify::Verifier::allowing_local().unwrap();
+        collect(&mut b, &packet, DRAFT, &GuardConfig::default(), &check).unwrap()
+    }
+
+    /// 6단계 기준: 되풀이 카드는 차단 함수가, 지어낸 주소는 출처 확인이 막는다
+    #[test]
+    fn collect_keeps_only_cards_with_checked_sources() {
+        let g = mock_collect(&format!("<p>{}.</p>", mock::MOCK_QUOTE));
+        assert_eq!(g.kept.len(), 1);
+        assert_eq!(g.kept[0].kind, CardKind::Evidence);
+        assert_eq!(g.dropped.len(), 2);
+        assert!(matches!(g.dropped[0].1, Dropped::Guard { .. }));
+        match &g.dropped[1].1 {
+            Dropped::NoSource { failures } => {
+                assert!(failures[0].why.contains("검색 결과에 없던"));
+                assert_eq!(
+                    g.dropped[1].0.sources.len(),
+                    1,
+                    "버린 카드의 출처도 기록에 남는다"
+                );
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(g.usage.searches, 1);
+    }
+
+    #[test]
+    fn collect_drops_cards_whose_quote_is_not_in_the_page() {
+        let g = mock_collect("<p>전혀 다른 내용의 쪽입니다.</p>");
+        assert!(g.kept.is_empty());
+        let Dropped::NoSource { failures } = &g.dropped[0].1 else {
+            panic!("{:?}", g.dropped[0].1)
+        };
+        assert!(failures[0].why.contains("원문에 없습니다"), "{failures:?}");
+    }
+
+    #[test]
+    fn mock_without_address_collects_nothing() {
+        let mut b = MockBrain::default();
+        let g = collect(
+            &mut b,
+            &CollectPacket::default(),
+            DRAFT,
+            &GuardConfig::default(),
+            &verify::Verifier::new().unwrap(),
+        )
+        .unwrap();
+        assert!(g.kept.is_empty() && g.dropped.is_empty());
+    }
+
+    #[test]
+    fn same_page_ignores_fragment_and_trailing_slash() {
+        assert_eq!(
+            same_page(" https://a.example/x/#top "),
+            "https://a.example/x"
+        );
     }
 }

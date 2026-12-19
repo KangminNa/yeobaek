@@ -1,6 +1,8 @@
 // 여백 화면: 가운데 편집기, 옆 패널.
 // 편집은 모아서 1초마다 앱에 보낸다. 4초 동안 입력이 없으면 "멈춤"을 알린다(지우던 구간이 닫힌다).
 // 패널은 타이핑 중에 바꾸지 않는다. 그리는 때는 셋뿐이다: 글을 열 때, 입력이 멈췄을 때, 목적을 저장할 때.
+// 자동 수집은 뒤에서 끝난다. 끝났을 때 입력이 멈춰 있으면 "모은 것"만 다시 그리고, 쓰는 중이면 다음 멈춤에 그린다.
+// 새 카드를 알리는 소리, 깜빡임, 숫자 표시는 없다.
 
 import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
 import { EditorState } from "@codemirror/state";
@@ -8,7 +10,7 @@ import { EditorView, keymap, placeholder } from "@codemirror/view";
 
 import * as backend from "./backend";
 import type { Edit } from "./input";
-import { purposeForm, renderNow, renderPurpose } from "./panel";
+import { purposeForm, renderCards, renderNow, renderPurpose } from "./panel";
 import { recorder } from "./recorder";
 
 const FLUSH_MS = 1_000;
@@ -22,6 +24,17 @@ let idleSent = true;
 let dirty = false;
 let opened = false;
 let purpose: backend.PurposeView | null = null;
+/** 쓰는 중에 온 알림. 다음 멈춤에 보인다 */
+let pendingNotice = "";
+
+/** 알림은 한 번만 보인다 */
+function takeNotice(): string {
+  const s = pendingNotice;
+  pendingNotice = "";
+  return s;
+}
+
+const isIdle = () => queue.length === 0 && Date.now() - lastInput >= IDLE_MS;
 
 const view = new EditorView({
   parent: $("editor"),
@@ -61,7 +74,8 @@ async function flush(idleAt: number | null) {
     const st = await backend.recordEdits(batch, idleAt !== null);
     if (st.out_of_sync) await backend.resync(view.state.doc.toString());
     if (st.now) renderNow($("now"), st.now);
-    notice("");
+    if (st.cards) renderCards($("cards"), st.cards);
+    notice(idleAt !== null ? takeNotice() : "");
   } catch (e) {
     queue = batch.concat(queue); // 다음에 다시 보낸다
     notice(`기록 실패: ${e}`);
@@ -94,6 +108,7 @@ async function openPath(path: string) {
     $("title").textContent = doc.path;
     setDirty(false);
     renderNow($("now"), doc.now);
+    renderCards($("cards"), doc.cards);
     showPurpose(doc.purpose);
     $("purpose-edit").hidden = false;
     notice("");
@@ -152,6 +167,19 @@ function setDirty(d: boolean) {
 function notice(s: string) {
   $("notice").textContent = s;
 }
+
+void backend
+  .onCollected(async (note) => {
+    pendingNotice = note.error ?? "";
+    if (!opened || !isIdle()) return; // 다음 멈춤에 record_edits가 카드를 함께 돌려준다
+    try {
+      renderCards($("cards"), await backend.listCards());
+    } catch {
+      // 다음 멈춤에 다시 그린다
+    }
+    notice(takeNotice());
+  })
+  .catch(() => undefined);
 
 $("open").addEventListener("click", () => void openPicked());
 $("purpose-edit").addEventListener("click", editPurpose);

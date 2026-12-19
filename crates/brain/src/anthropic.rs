@@ -2,22 +2,31 @@
 //!
 //! - 키: SDK가 찾는 순서 그대로(`ANTHROPIC_API_KEY`, `ant auth login` 프로필 등). 여백은 키를 읽거나 저장하지 않는다.
 //!   OS 키체인은 9단계(첫 실행)에서 붙인다.
-//! - 형식: 구조화 출력(`output_config.format`)으로 [`wire::schema`]를 강제하고, 받은 글은 [`wire::parse_items`]로 다시 확인한다.
+//! - 형식(묻기): 구조화 출력(`output_config.format`)으로 [`wire::schema`]를 강제하고, 받은 글은 [`wire::parse_items`]로 다시 확인한다.
+//! - 형식(차면 보내기): 웹 검색 서버 도구(`web_search_20260318`)를 쓴다. 검색 결과에는 인용이 붙는데
+//!   인용과 구조화 출력은 함께 쓸 수 없어서(400), JSON만 내라고 지시하고 [`wire::parse_cards`]가 엄격하게 읽는다.
+//!   서버 쪽 검색 반복이 한도에 닿으면 `pause_turn`으로 멈추므로 답을 그대로 붙여 다시 보낸다(최대 [`MAX_RESUMES`]번).
+//!   검색 결과에 나온 주소를 모아 [`Collected::seen`]으로 넘긴다. 출처 확인이 이것과 대조한다.
 //! - 거절 시 다른 모델로 넘기는 서버 기능(`fallbacks`)은 켜지 않는다. 원칙 "몰래 두뇌를 바꾸지 않는다" 때문이다.
 //!
 //! SDK는 비동기다. 지금 `Brain` 트레이트는 동기라서 안에 작은 tokio 런타임을 두고 `block_on`으로 부른다.
 //! 그래서 이미 tokio 런타임 안(Tauri 명령 등)에서는 `spawn_blocking`으로 감싸서 불러야 한다.
 
 use anthropic::types::messages::{
-    EffortLevel, JsonOutputFormat, Message, MessageCreateParams, MessageParam, OutputConfig,
-    StopReason,
+    ContentBlock, EffortLevel, JsonOutputFormat, Message, MessageCreateParams,
+    MessageCreateParamsContainer, MessageParam, OutputConfig, StopReason, WebSearchTool20260318,
+    WebSearchToolResultBlockContent,
 };
 use anthropic::{ApiErrorKind, CallError, Client};
 
-use crate::{AskRequest, Brain, BrainError, CollectPacket, Reply, Usage, wire};
+use crate::{AskRequest, Brain, BrainError, CollectPacket, Collected, Reply, Usage, wire};
 
 /// 패널 답은 짧다. 생각(adaptive thinking)도 이 안에 들어가므로 넉넉히 둔다
 const MAX_TOKENS: i64 = 16_000;
+/// 한 번의 차면 보내기에서 검색할 수 있는 횟수
+const MAX_SEARCHES: i64 = 5;
+/// `pause_turn`을 이어 보내는 최대 횟수
+pub const MAX_RESUMES: usize = 5;
 
 pub struct AnthropicBrain {
     client: Client,
@@ -62,6 +71,80 @@ impl AnthropicBrain {
             .map_err(map_error)?;
         read(&message)
     }
+
+    /// 차면 보내기: 웹 검색을 켜고, `pause_turn`이면 이어 보낸다
+    fn gather(&mut self, user: String) -> Result<Collected, BrainError> {
+        let mut params =
+            MessageCreateParams::new(self.model.clone(), [MessageParam::user(user)], MAX_TOKENS)
+                .system(wire::COLLECT_SYSTEM)
+                .output_config(OutputConfig::new().effort(self.effort.clone()))
+                .add_tool(WebSearchTool20260318::new().max_uses(MAX_SEARCHES));
+        let mut out = Collected::default();
+        let mut resumes = 0;
+        loop {
+            let message = self
+                .rt
+                .block_on(async { self.client.messages().create(&params).await })
+                .map_err(map_error)?;
+            out.usage.add(&usage(&message));
+            seen_urls(&message, &mut out.seen);
+            match message.stop_reason {
+                Some(StopReason::Refusal) => return Err(BrainError::Refused),
+                Some(StopReason::MaxTokens) => {
+                    return Err(BrainError::Malformed(
+                        "답이 길이 한도에서 잘렸습니다".into(),
+                    ));
+                }
+                Some(StopReason::PauseTurn) => {
+                    if resumes >= MAX_RESUMES {
+                        return Err(BrainError::Malformed(
+                            "검색이 끝나지 않아 멈췄습니다".into(),
+                        ));
+                    }
+                    resumes += 1;
+                    // 검색 도구가 쓰는 실행 칸을 이어 쓴다. 없으면 이어진 차례가 새 칸에서 돈다
+                    if let Some(c) = &message.container {
+                        params =
+                            params.container(MessageCreateParamsContainer::String(c.id.clone()));
+                    }
+                    // 받은 답을 그대로 붙인다. "계속"같은 글을 더하지 않는다
+                    params = params.add_message(message);
+                    continue;
+                }
+                _ => {}
+            }
+            out.cards = wire::parse_cards(&final_text(&message))?;
+            return Ok(out);
+        }
+    }
+}
+
+/// 마지막 도구 블록 뒤의 글. 검색 중간에 한 말은 버리고 끝에 낸 JSON만 읽는다
+fn final_text(message: &Message) -> String {
+    let mut tail = String::new();
+    for block in &message.content {
+        match block {
+            ContentBlock::Text(t) => tail.push_str(&t.text),
+            b if matches!(b.kind(), "thinking" | "redacted_thinking") => {}
+            _ => tail.clear(),
+        }
+    }
+    tail
+}
+
+/// 검색 결과에 실제로 나온 주소를 모은다
+fn seen_urls(message: &Message, seen: &mut Vec<String>) {
+    for block in &message.content {
+        if let ContentBlock::WebSearchToolResult(r) = block
+            && let WebSearchToolResultBlockContent::Results(results) = &r.content
+        {
+            for hit in results {
+                if !seen.contains(&hit.url) {
+                    seen.push(hit.url.clone());
+                }
+            }
+        }
+    }
 }
 
 impl Brain for AnthropicBrain {
@@ -73,9 +156,8 @@ impl Brain for AnthropicBrain {
         &self.model
     }
 
-    fn collect(&mut self, packet: &CollectPacket) -> Result<Reply, BrainError> {
-        // 웹 검색 서버 도구는 6단계(차면 보내기)에서 붙인다
-        self.call(wire::collect_message(packet))
+    fn collect(&mut self, packet: &CollectPacket) -> Result<Collected, BrainError> {
+        self.gather(wire::collect_message(packet))
     }
 
     fn ask(&mut self, req: &AskRequest) -> Result<Reply, BrainError> {
@@ -146,9 +228,25 @@ mod tests {
 
     /// 요청 하나를 받아 `status`와 `body`로 답하고, 받은 요청 본문을 돌려준다
     fn serve_once(status: u16, body: Value) -> (String, thread::JoinHandle<Value>) {
+        let (url, h) = serve_seq(vec![(status, body)]);
+        (url, thread::spawn(move || h.join().unwrap().remove(0)))
+    }
+
+    /// 요청을 차례로 받아 차례대로 답하고, 받은 요청 본문들을 돌려준다
+    fn serve_seq(replies: Vec<(u16, Value)>) -> (String, thread::JoinHandle<Vec<Value>>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         let handle = thread::spawn(move || {
+            replies
+                .into_iter()
+                .map(|(status, body)| answer(&listener, status, body))
+                .collect()
+        });
+        (url, handle)
+    }
+
+    fn answer(listener: &TcpListener, status: u16, body: Value) -> Value {
+        {
             let (stream, _) = listener.accept().unwrap();
             let mut reader = BufReader::new(stream);
             let mut len = 0usize;
@@ -172,8 +270,7 @@ mod tests {
             );
             reader.get_mut().write_all(resp.as_bytes()).unwrap();
             serde_json::from_slice(&req).unwrap()
-        });
-        (url, handle)
+        }
     }
 
     fn brain(url: &str) -> AnthropicBrain {
@@ -255,5 +352,74 @@ mod tests {
         let e = brain(&url).ask(&AskRequest::default()).unwrap_err();
         server.join().unwrap();
         assert_eq!(e, BrainError::Unauthorized);
+    }
+
+    fn search_hit(id: &str, url: &str) -> [Value; 2] {
+        [
+            json!({ "type": "server_tool_use", "id": id, "name": "web_search",
+                    "input": { "query": "lost in the middle" } }),
+            json!({ "type": "web_search_tool_result", "tool_use_id": id,
+                    "content": [{ "type": "web_search_result", "url": url, "title": "논문",
+                                  "encrypted_content": "enc", "page_age": null }] }),
+        ]
+    }
+
+    fn turn(content: Vec<Value>, stop: &str, container: Option<&str>) -> Value {
+        let mut m = message("", stop);
+        m["content"] = Value::Array(content);
+        m["usage"]["server_tool_use"]["web_search_requests"] = json!(1);
+        if let Some(id) = container {
+            m["container"] =
+                json!({ "id": id, "expires_at": "2026-12-19T00:00:00Z", "skills": null });
+        }
+        m
+    }
+
+    /// 차면 보내기: 웹 검색을 켜고, pause_turn이면 답을 그대로 붙여 이어 보내고, 검색 결과의 주소를 모은다
+    #[test]
+    fn collect_searches_resumes_pause_and_reads_final_json() {
+        let cards = r#"{"cards":[{"kind":"evidence","about":"가운데 정보","summary":"요약",
+            "sources":[{"title":"논문","url":"https://b.example/2","quote":"원문 구절"}]}]}"#;
+        let first = turn(
+            search_hit("srvtoolu_1", "https://a.example/1").to_vec(),
+            "pause_turn",
+            Some("container_1"),
+        );
+        let mut content = vec![json!({ "type": "text", "text": "더 찾아보겠습니다. {" })];
+        content.extend(search_hit("srvtoolu_2", "https://b.example/2"));
+        content.push(json!({ "type": "text", "text": cards }));
+        let second = turn(content, "end_turn", None);
+        let (url, server) = serve_seq(vec![(200, first), (200, second)]);
+
+        let got = brain(&url).collect(&CollectPacket::default()).unwrap();
+        let sent = server.join().unwrap();
+
+        assert_eq!(got.cards.len(), 1);
+        assert_eq!(got.cards[0].sources[0].url, "https://b.example/2");
+        assert_eq!(got.seen, ["https://a.example/1", "https://b.example/2"]);
+        assert_eq!(got.usage.input, 2400);
+        assert_eq!(got.usage.searches, 2);
+
+        assert_eq!(sent[0]["tools"][0]["type"], "web_search_20260318");
+        assert!(
+            sent[0]["output_config"].get("format").is_none(),
+            "인용과 구조화 출력은 함께 쓸 수 없다"
+        );
+        // 이어 보낼 때: 받은 답을 그대로 붙이고, 같은 실행 칸을 쓰고, 글을 더하지 않는다
+        let msgs = sent[1]["messages"].as_array().unwrap();
+        assert_eq!(msgs.len(), 2);
+        assert_eq!(msgs[1]["role"], "assistant");
+        assert_eq!(msgs[1]["content"][1]["type"], "web_search_tool_result");
+        assert_eq!(sent[1]["container"], "container_1");
+    }
+
+    #[test]
+    fn collect_gives_up_after_too_many_pauses() {
+        let pause = turn(vec![], "pause_turn", None);
+        let replies = (0..=MAX_RESUMES).map(|_| (200, pause.clone())).collect();
+        let (url, server) = serve_seq(replies);
+        let e = brain(&url).collect(&CollectPacket::default()).unwrap_err();
+        server.join().unwrap();
+        assert!(matches!(e, BrainError::Malformed(_)));
     }
 }

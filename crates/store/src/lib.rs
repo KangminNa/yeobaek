@@ -24,6 +24,8 @@ pub mod kind {
     /// 문단 완성 외의 신호(썼다 지운 표현, 오래 멈춤)
     pub const SIGNAL: &str = "signal";
     pub const SAVE: &str = "save";
+    /// 차면 보내기가 실패함(연결, 한도, 형식 등). 이유와 호출 기준을 남긴다
+    pub const COLLECT_FAILED: &str = "collect_failed";
 }
 
 const SCHEMA: &str = r#"
@@ -102,6 +104,22 @@ pub struct UsageRow {
     pub output: u64,
     pub cache_read: u64,
     pub searches: u64,
+}
+
+/// cards 표의 한 줄. `core::card::Card`를 모르도록 출처와 키워드는 JSON 글로 받는다
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CardRow {
+    pub id: String,
+    pub kind: String,
+    pub about: String,
+    pub summary: String,
+    /// `[{"title","locator","quote"}]`
+    pub sources: String,
+    pub keywords: String,
+    pub anchor_text: String,
+    pub status: String,
+    pub trigger_reason: String,
+    pub created_at: u64,
 }
 
 pub struct Store {
@@ -244,6 +262,59 @@ impl Store {
         rows.collect()
     }
 
+    pub fn add_card(&self, c: &CardRow) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO cards (id, kind, about, summary, sources, keywords, anchor_text, status, \
+             trigger_reason, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            params![
+                c.id,
+                c.kind,
+                c.about,
+                c.summary,
+                c.sources,
+                c.keywords,
+                c.anchor_text,
+                c.status,
+                c.trigger_reason,
+                c.created_at as i64
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// 쌓인 카드, 최근 것부터
+    pub fn cards(&self) -> Result<Vec<CardRow>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, kind, about, summary, sources, keywords, anchor_text, status, \
+             trigger_reason, created_at FROM cards ORDER BY created_at DESC, rowid DESC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(CardRow {
+                id: r.get(0)?,
+                kind: r.get(1)?,
+                about: r.get(2)?,
+                summary: r.get(3)?,
+                sources: r.get(4)?,
+                keywords: r.get(5)?,
+                anchor_text: r.get(6)?,
+                status: r.get(7)?,
+                trigger_reason: r.get(8)?,
+                created_at: r.get::<_, i64>(9)?.max(0) as u64,
+            })
+        })?;
+        rows.collect()
+    }
+
+    /// 이미 카드에 있는 출처 주소들. 같은 자료를 두 번 쌓지 않으려고
+    pub fn card_locators(&self) -> Result<Vec<String>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT DISTINCT json_extract(s.value, '$.locator') FROM cards, json_each(cards.sources) AS s \
+             WHERE json_extract(s.value, '$.locator') IS NOT NULL",
+        )?;
+        let rows = stmt.query_map([], |r| r.get(0))?;
+        rows.collect()
+    }
+
     pub fn event_count(&self, kind: &str) -> Result<i64> {
         self.conn.query_row(
             "SELECT COUNT(*) FROM events WHERE kind = ?1",
@@ -256,6 +327,26 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cards_are_listed_newest_first_with_their_locators() {
+        let s = Store::open_in_memory().unwrap();
+        let card = |id: &str, at: u64, url: &str| CardRow {
+            id: id.into(),
+            kind: "evidence".into(),
+            sources: format!(r#"[{{"title":"t","locator":"{url}","quote":"q"}}]"#),
+            status: "new".into(),
+            created_at: at,
+            ..Default::default()
+        };
+        s.add_card(&card("a", 1, "https://a.example")).unwrap();
+        s.add_card(&card("b", 2, "https://b.example")).unwrap();
+        let ids: Vec<_> = s.cards().unwrap().into_iter().map(|c| c.id).collect();
+        assert_eq!(ids, ["b", "a"]);
+        let mut urls = s.card_locators().unwrap();
+        urls.sort();
+        assert_eq!(urls, ["https://a.example", "https://b.example"]);
+    }
 
     #[test]
     fn events_are_recorded() {
