@@ -1,5 +1,5 @@
 // 여백 화면: 가운데 편집기, 옆 패널.
-// 편집은 모아서 1초마다 앱에 보낸다. 4초 동안 입력이 없으면 "멈춤"을 알린다(지우던 구간이 닫힌다).
+// 편집은 모아서 1초마다 앱에 보낸다. 4초 동안 입력이 없으면 "멈춤"을 알리고(지우던 구간이 닫힌다), 고친 글이면 저장한다.
 // 패널은 타이핑 중에 바꾸지 않는다. 그리는 때는 셋뿐이다: 글을 열 때, 입력이 멈췄을 때, 목적을 저장할 때.
 // 자동 수집은 뒤에서 끝난다. 끝났을 때 입력이 멈춰 있으면 "모은 것"만 다시 그리고, 쓰는 중이면 다음 멈춤에 그린다.
 // 새 카드를 알리는 소리, 깜빡임, 숫자 표시는 없다.
@@ -158,7 +158,7 @@ setInterval(() => {
   const now = Date.now();
   if (!idleSent && now - lastInput >= IDLE_MS) {
     idleSent = true;
-    void flush(now);
+    void flush(now).then(autosave);
   } else if (queue.length > 0) {
     void flush(null);
   }
@@ -231,18 +231,29 @@ function editPurpose() {
   ($("purpose").querySelector("textarea") as HTMLTextAreaElement | null)?.focus();
 }
 
-/** 저장했으면(또는 열린 글이 없으면) true */
+/** 저장했으면(또는 열린 글이 없으면) true.
+ * 저장하는 사이에 더 쓴 글이 있으면 "고침"을 그대로 둔다(다음 저장에 들어간다) */
 async function save(): Promise<boolean> {
   if (!opened) return true;
+  const seq = openSeq;
   await flush(null);
+  if (seq !== openSeq) return false; // 그사이 다른 글을 열었다
+  const doc = view.state.doc;
   try {
-    await backend.saveDoc(view.state.doc.toString());
-    setDirty(false);
+    await backend.saveDoc(doc.toString());
+    if (seq === openSeq && view.state.doc === doc) setDirty(false);
     return true;
   } catch (e) {
     notice(`저장하지 못했습니다: ${e}`);
     return false;
   }
+}
+
+/** 입력이 멈추면 자동으로 저장한다. 앱이 갑자기 꺼져도 멈춘 때까지 쓴 글은 파일에 남는다.
+ * 한글을 조합하는 중이면(글자가 아직 확정되지 않음) 이번에는 건너뛴다 */
+async function autosave() {
+  if (!opened || !dirty || view.composing) return;
+  await save();
 }
 
 /** 창을 닫거나 앱을 끄기 전: 쓴 것을 기록하고, 고친 글이면 묻지 않고 저장한다.
