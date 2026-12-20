@@ -271,3 +271,9 @@ export const addMaterials = (paths: string[]) => invoke<MaterialsAdded>("add_mat
 export const searchLibrary = (query: string) => invoke<Hit[]>("search_library", { query });
 export const onLibraryIndexed = (f: (r: Reindexed) => void) =>
   listen<Reindexed>("library-indexed", (e) => f(e.payload));
+
+// 닫기(lib.rs begin_close): 앱이 닫기 전에 저장을 부탁한다. 받았다고 먼저 답해야 앱이 대신 저장하지 않는다
+export const onCloseRequested = (f: () => void) => listen("close-requested", () => f());
+export const closeAck = () => invoke<void>("close_ack");
+export const closeNow = () => invoke<void>("close_now");
+export const closeCancel = () => invoke<void>("close_cancel");

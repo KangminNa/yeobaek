@@ -231,15 +231,28 @@ function editPurpose() {
   ($("purpose").querySelector("textarea") as HTMLTextAreaElement | null)?.focus();
 }
 
-async function save() {
-  if (!opened) return;
+/** 저장했으면(또는 열린 글이 없으면) true */
+async function save(): Promise<boolean> {
+  if (!opened) return true;
   await flush(null);
   try {
     await backend.saveDoc(view.state.doc.toString());
     setDirty(false);
+    return true;
   } catch (e) {
     notice(`저장하지 못했습니다: ${e}`);
+    return false;
   }
+}
+
+/** 창을 닫거나 앱을 끄기 전: 쓴 것을 기록하고, 고친 글이면 묻지 않고 저장한다.
+ * 저장하지 못했을 때만 묻는다(저장하지 않고 닫을지). 써줘 미리보기는 본문이 아니므로 버린다 */
+async function beforeClose() {
+  await backend.closeAck().catch(() => undefined);
+  await flush(null);
+  const saved = !dirty || (await save());
+  if (saved || confirm("글을 저장하지 못했습니다. 저장하지 않고 닫을까요?")) await backend.closeNow();
+  else await backend.closeCancel().catch(() => undefined);
 }
 
 const questionBox = () => $("question") as HTMLTextAreaElement;
@@ -388,6 +401,7 @@ $("ask").addEventListener("submit", (e) => {
   e.preventDefault();
   void sendQuestion();
 });
+void backend.onCloseRequested(() => void beforeClose()).catch(() => undefined);
 window.addEventListener("beforeunload", (e) => {
   if (dirty) e.preventDefault();
 });

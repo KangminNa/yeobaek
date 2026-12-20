@@ -591,6 +591,20 @@ impl Session {
     }
 
     /// 저장한다. 임시 파일에 쓰고 바꿔 끼워서, 중간에 꺼져도 원래 글이 남는다
+    /// 화면이 답하지 않을 때(창을 닫는데 화면이 멈춤) 앱이 든 본문 사본으로 저장한다.
+    /// 사본이 어긋났으면 믿을 수 없으므로 저장하지 않는다. 파일과 같으면 쓰지 않는다. 저장했으면 `true`
+    pub fn save_own_copy(&mut self, at_ms: u64) -> Result<bool, String> {
+        if self.out_of_sync {
+            return Err("본문 사본이 화면과 어긋나 저장하지 않았습니다".into());
+        }
+        let text = self.tracker.doc().to_string();
+        if std::fs::read_to_string(&self.path).is_ok_and(|on_disk| on_disk == text) {
+            return Ok(false);
+        }
+        self.save(&text, at_ms)?;
+        Ok(true)
+    }
+
     pub fn save(&mut self, text: &str, at_ms: u64) -> Result<Status, String> {
         write_atomically(&self.path, text)?;
 
@@ -886,6 +900,27 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("yeobaek-{name}-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn own_copy_is_saved_only_when_it_can_be_trusted_and_differs() {
+        let path = temp_dir("own-copy").join("본문.txt");
+        std::fs::write(&path, "서론.").unwrap();
+        let (mut s, _) = Session::open(&path).unwrap();
+        assert!(!s.save_own_copy(1).unwrap(), "파일과 같으면 쓰지 않는다");
+
+        let n = "서론.".encode_utf16().count();
+        s.record(&[edit(2, n, "", " 닫기 직전.", Via::Type)], None)
+            .unwrap();
+        assert!(s.save_own_copy(3).unwrap());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "서론. 닫기 직전.");
+        assert_eq!(s.store().event_count(kind::SAVE).unwrap(), 1);
+
+        // 사본이 어긋났으면 저장하지 않는다(파일은 그대로)
+        s.record(&[edit(4, 0, "엉뚱", "", Via::Delete)], None)
+            .unwrap();
+        assert!(s.save_own_copy(5).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "서론. 닫기 직전.");
     }
 
     #[test]

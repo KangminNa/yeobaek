@@ -9,11 +9,12 @@ pub mod talk;
 pub mod write;
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, Manager, RunEvent, State};
+use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WindowEvent};
 use yeobaek_brain::config::{self, Config};
 use yeobaek_brain::keys::{KeyStore, OsKeychain};
 use yeobaek_brain::proxy::{Models, NoUsage, Proxy, Role, Routed};
@@ -49,6 +50,12 @@ struct AppState {
     index: Mutex<Option<Index>>,
     /// 뒤에서 서재를 훑는 중(겹쳐 돌지 않게)
     reindexing: AtomicBool,
+    /// 닫기: 화면이 저장을 마쳤으니 정말 닫아도 된다
+    may_exit: AtomicBool,
+    /// 닫기를 화면에 물은 중이다(몇 번째 물음인가, 0이면 묻지 않는 중)
+    closing: AtomicU64,
+    /// 화면이 닫기 물음을 받았다(살아 있다). 받지 않으면 앱이 대신 저장한다
+    close_acked: AtomicBool,
 }
 
 impl AppState {
@@ -653,6 +660,72 @@ fn with_session<T>(
     f(session)
 }
 
+/// 화면이 닫기 물음에 답하지 않으면 이만큼 기다린 뒤 앱이 대신 저장하고 닫는다
+const CLOSE_WAIT: Duration = Duration::from_secs(5);
+
+/// 창을 닫거나 앱을 끄려 한다. 바로 닫지 않고 화면에 저장을 부탁한다(`close-requested`).
+/// 화면이 받았다고 하면(`close_ack`) 화면이 저장하고 `close_now`나 `close_cancel`로 답한다.
+/// 받지도 않으면(화면이 멈춤) 앱이 든 본문 사본으로 저장하고 닫는다
+fn begin_close(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    if state.closing.load(Ordering::SeqCst) != 0 {
+        return; // 이미 묻는 중
+    }
+    let ask = now_ms().max(1);
+    state.closing.store(ask, Ordering::SeqCst);
+    state.close_acked.store(false, Ordering::SeqCst);
+    if app.emit("close-requested", ()).is_err() {
+        save_and_exit(app);
+        return;
+    }
+    let handle = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(CLOSE_WAIT);
+        let state = handle.state::<AppState>();
+        if state.closing.load(Ordering::SeqCst) == ask && !state.close_acked.load(Ordering::SeqCst)
+        {
+            eprintln!("화면이 답하지 않아 앱이 든 본문으로 저장하고 닫습니다");
+            save_and_exit(&handle);
+        }
+    });
+}
+
+fn save_and_exit(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    if let Ok(mut g) = state.session.lock()
+        && let Some(s) = g.as_mut()
+        && let Err(e) = s.save_own_copy(now_ms())
+    {
+        eprintln!("닫기 전에 저장하지 못했습니다: {e}");
+    }
+    exit_now(app);
+}
+
+fn exit_now(app: &AppHandle) {
+    app.state::<AppState>()
+        .may_exit
+        .store(true, Ordering::SeqCst);
+    app.exit(0);
+}
+
+/// 화면이 닫기 물음을 받았다
+#[tauri::command]
+fn close_ack(state: State<'_, AppState>) {
+    state.close_acked.store(true, Ordering::SeqCst);
+}
+
+/// 화면이 저장을 마쳤다(또는 사용자가 저장하지 않고 닫기로 했다)
+#[tauri::command]
+fn close_now(app: AppHandle) {
+    exit_now(&app);
+}
+
+/// 사용자가 닫기를 그만뒀다(저장하지 못해 물었더니 "취소")
+#[tauri::command]
+fn close_cancel(state: State<'_, AppState>) {
+    state.closing.store(0, Ordering::SeqCst);
+}
+
 pub fn run() {
     let (config, config_error) = match config::load() {
         Ok(c) => (c, None),
@@ -685,6 +758,19 @@ pub fn run() {
             library: Mutex::new(library),
             index: Mutex::new(None),
             reindexing: AtomicBool::new(false),
+            may_exit: AtomicBool::new(false),
+            closing: AtomicU64::new(0),
+            close_acked: AtomicBool::new(false),
+        })
+        .on_window_event(|window, event| {
+            // 저장하지 않은 글을 묻지 않고 버리지 않는다: 닫기 전에 화면에 저장을 부탁한다
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                let app = window.app_handle();
+                if !app.state::<AppState>().may_exit.load(Ordering::SeqCst) {
+                    api.prevent_close();
+                    begin_close(app);
+                }
+            }
         })
         .setup(move |app| {
             // 서재를 뒤에서 훑는다(처음이면 전부, 다음부터는 바뀐 파일만)
@@ -737,11 +823,22 @@ pub fn run() {
             import_sessions,
             new_doc,
             add_materials,
-            search_library
+            search_library,
+            close_ack,
+            close_now,
+            close_cancel
         ])
         .build(tauri::generate_context!())
         .expect("여백을 시작하지 못했습니다")
         .run(|app, event| {
+            // ⌘Q 등으로 앱을 끄려 할 때도 창 닫기와 같이 먼저 저장한다
+            if let RunEvent::ExitRequested { api, .. } = &event
+                && !app.state::<AppState>().may_exit.load(Ordering::SeqCst)
+            {
+                api.prevent_exit();
+                begin_close(app);
+                return;
+            }
             // 앱을 끌 때 세션을 닫는다(압축). 갑자기 꺼지면 다음에 글을 열 때 닫는다
             if let RunEvent::Exit = event
                 && let Ok(mut guard) = app.state::<AppState>().session.lock()
