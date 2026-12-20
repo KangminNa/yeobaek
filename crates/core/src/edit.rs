@@ -32,6 +32,8 @@ pub enum Via {
     AiWrite,
     /// 선택한 글을 써줘 미리보기로 바꿈
     AiEdit,
+    /// 블록 표시 줄(`[[블록 3]]`)을 넣음. 글이 아니라 블록의 자리다
+    Block,
 }
 
 impl Via {

@@ -9,16 +9,20 @@
 // 칸이 열려 있는 동안은 그 칸의 맥락 문단을 표시한다.
 // 검토 보기(켰을 때만): 앱이 멈출 때 주장을 검토하고, 반박 있는 주장(●)과 견딘 주장(○)을 여백에 점으로, 패널 "반박"에 글로 보인다.
 // 켜고 끈 것은 이 컴퓨터(localStorage)에 남아 다음에 열 때도 그대로다.
+// 블록(block-mark.ts): 쓰는 칸의 /도표 /표 /인용으로 그 자리에 자리 줄을 넣고, 만드는 동안 계속 쓴다.
+// 블록을 누르면 패널 "블록"에서 말로 고치고(새 버전), 이전 버전으로 돌아가고, 캡션을 쓴다.
 
 import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
 import { EditorState } from "@codemirror/state";
 import { EditorView, keymap, placeholder } from "@codemirror/view";
 
 import * as backend from "./backend";
+import { type BlockUI, blockMarks, findMarkers, marker, setBlocks } from "./block-mark";
 import { contextMarks, setContextMarks } from "./context-mark";
 import type { Edit } from "./input";
 import {
   purposeForm,
+  renderBlock,
   renderCards,
   renderPredictions,
   renderContext,
@@ -71,6 +75,14 @@ const isIdle = () => queue.length === 0 && Date.now() - lastInput >= IDLE_MS;
 const REVIEW_KEY = "yeobaek.review";
 let reviewing = localStorage.getItem(REVIEW_KEY) === "1";
 const claims = claimMarks((hash) => pickClaim(hash));
+
+/** 이 글의 블록(앱이 준 것, 만드는 중인지). 편집기 상태에도 같은 것을 넣는다 */
+let blockUI = new Map<number, BlockUI>();
+/** 패널에 연 블록 */
+let picked: number | null = null;
+/** 쓰는 중에 바뀐 블록. 패널은 다음 멈춤에 그린다(본문의 블록은 바로 채운다) */
+let blockStale = false;
+const blocks = blockMarks((id) => pickBlock(id));
 
 /** AI 쓰기 칸. 편집기를 만든 뒤에 만든다 */
 let writer: ReturnType<typeof createWriter> | null = null;
@@ -126,6 +138,7 @@ function newState(doc: string): EditorState {
       ]),
       EditorView.lineWrapping,
       contextMarks,
+      blocks,
       claims.extension(reviewing),
       EditorView.contentAttributes.of({ spellcheck: "false", lang: "ko" }),
       placeholder("여기에 씁니다. 문장은 당신이 씁니다."),
@@ -167,6 +180,10 @@ async function flush(idleAt: number | null) {
     if (st.now) renderNow($("now"), st.now);
     if (st.cards) renderCards($("cards"), st.cards);
     if (st.predictions) renderPredictions($("predictions"), $("predict-status"), st.predictions);
+    if (idleAt !== null && blockStale && picked !== null) {
+      blockStale = false;
+      showBlock(picked);
+    }
     if (st.review) showReview(st.review);
     notice(idleAt !== null ? takeNotice() : "");
   } catch (e) {
@@ -202,6 +219,10 @@ async function openPath(path: string) {
     opened = true;
     queue = [];
     view.setState(newState(doc.text));
+    picked = null;
+    $("block-section").hidden = true;
+    blockUI = new Map(doc.blocks.map((b) => [b.id, { view: b, making: false, note: null }]));
+    view.dispatch({ effects: setBlocks.of({ reset: true, blocks: [...blockUI] }) });
     $("title").textContent = doc.path;
     setDirty(false);
     renderNow($("now"), doc.now);
@@ -386,6 +407,106 @@ async function toggleReview() {
   }
 }
 
+function setBlock(id: number, ui: BlockUI) {
+  blockUI.set(id, ui);
+  view.dispatch({ effects: setBlocks.of({ blocks: [[id, ui]] }) });
+  if (picked !== id) return;
+  // 패널을 보고 있거나 멈춰 있으면 바로, 쓰는 중이면 다음 멈춤에
+  if (isIdle() || $("block-section").contains(document.activeElement)) showBlock(id);
+  else blockStale = true;
+}
+
+/** 블록 자리 줄의 위치(맥락의 "쓰는 곳"). 지웠으면 null */
+function blockPos(id: number): number | null {
+  return findMarkers(view.state.doc).find(([, , b]) => b === id)?.[0] ?? null;
+}
+
+/** 쓰는 칸의 /도표 등: 그 자리에 자리 줄을 넣고, 뒤에서 만든다(계속 쓸 수 있다) */
+async function makeBlock(kind: backend.BlockKind, instruction: string, at: number, exclude: string[]) {
+  if (!opened) return;
+  const seq = openSeq;
+  let id: number;
+  try {
+    id = await backend.newBlock(kind);
+  } catch (e) {
+    notice(`블록을 만들지 못했습니다: ${e}`);
+    return;
+  }
+  if (seq !== openSeq) return;
+  // 자리 줄은 한 줄을 다 쓴다: 빈 줄이면 그 줄에, 글이 있는 줄이면 그 줄 뒤에
+  const doc = view.state.doc;
+  const line = doc.lineAt(Math.min(at, doc.length));
+  const from = line.length === 0 ? line.from : line.to;
+  let insert = (line.length === 0 ? "" : "\n") + marker(id);
+  const next = view.state.sliceDoc(from, from + 1);
+  insert += next === "\n" ? "" : "\n";
+  blockUI.set(id, { view: null, making: true, note: null });
+  view.dispatch({
+    changes: { from, insert },
+    selection: { anchor: from + insert.length },
+    userEvent: "input.block",
+    effects: setBlocks.of({ blocks: [[id, blockUI.get(id)!]] }),
+  });
+  view.focus();
+  await runBlock(id, instruction, exclude);
+}
+
+/** 만들거나 고친다. 쓰는 동안 돈다. 답이 오면 그 블록만 다시 그린다 */
+async function runBlock(id: number, instruction: string, exclude: string[]) {
+  const seq = openSeq;
+  const before = blockUI.get(id);
+  setBlock(id, { view: before?.view ?? null, making: true, note: null });
+  await flush(null); // 자리 줄과 쓴 것까지 앱이 보게
+  try {
+    const v = await backend.makeBlock(id, instruction, blockPos(id), exclude);
+    if (seq !== openSeq) return;
+    setBlock(id, { view: v, making: false, note: v.declined });
+  } catch (e) {
+    if (seq !== openSeq) return;
+    setBlock(id, { view: before?.view ?? null, making: false, note: String(e) });
+  }
+}
+
+/** 블록을 누르면 패널에 그 블록을 연다 */
+function pickBlock(id: number) {
+  picked = id;
+  $("block-section").hidden = false;
+  showBlock(id);
+  $("block-section").scrollIntoView({ block: "nearest" });
+  if (!blockUI.get(id)?.view)
+    backend
+      .blockView(id)
+      .then((v) => setBlock(id, { view: v, making: blockUI.get(id)?.making ?? false, note: blockUI.get(id)?.note ?? null }))
+      .catch((e) => notice(`블록을 읽지 못했습니다: ${e}`));
+}
+
+function showBlock(id: number) {
+  blockStale = false;
+  const ui = blockUI.get(id);
+  if (!ui?.view) {
+    $("block").replaceChildren();
+    return;
+  }
+  renderBlock($("block"), ui.view, ui.making, ui.note, {
+    version: (n) =>
+      void backend
+        .setBlockVersion(id, n)
+        .then((v) => setBlock(id, { view: v, making: false, note: null }))
+        .catch((e) => notice(`버전을 바꾸지 못했습니다: ${e}`)),
+    caption: (text) =>
+      void backend
+        .setBlockCaption(id, text)
+        .then((v) => setBlock(id, { ...blockUI.get(id)!, view: { ...v, declined: null, dropped: 0 } }))
+        .catch((e) => notice(`캡션을 저장하지 못했습니다: ${e}`)),
+    revise: (text) => void runBlock(id, text, []),
+    close: () => {
+      picked = null;
+      $("block-section").hidden = true;
+      view.focus();
+    },
+  });
+}
+
 /** 여백의 점을 누르면 패널의 그 주장으로 간다 */
 function pickClaim(hash: string) {
   const li = [...$("claims").querySelectorAll<HTMLElement>(".claim")].find((l) => l.dataset.hash === hash);
@@ -439,6 +560,7 @@ writer = createWriter($("write"), {
     markContext();
     placeAskButton();
   },
+  makeBlock: (kind, instruction, at, exclude) => void makeBlock(kind, instruction, at, exclude),
   cardsChanged: () => {
     backend
       .listCards()

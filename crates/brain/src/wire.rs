@@ -66,7 +66,7 @@ pub fn parse_made(raw: &str) -> Result<(String, Vec<SourceDraft>), BrainError> {
         .map_err(|e| BrainError::Malformed(e.to_string()))
 }
 
-fn unfence(raw: &str) -> &str {
+pub(crate) fn unfence(raw: &str) -> &str {
     let t = raw.trim();
     t.strip_prefix("```json")
         .or_else(|| t.strip_prefix("```"))
@@ -301,7 +301,7 @@ pub fn collect_message(p: &CollectPacket) -> String {
 }
 
 /// 빈 칸은 보내지 않는다
-fn section(out: &mut String, tag: &str, body: &str) {
+pub(crate) fn section(out: &mut String, tag: &str, body: &str) {
     let body = body.trim();
     if body.is_empty() {
         return;

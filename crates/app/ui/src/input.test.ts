@@ -81,6 +81,13 @@ describe("viaOf, editsOf: 써줘 넣기", () => {
     expect(editsOf(tr2, "ai_edit", 1)[0].make).toBe(8);
   });
 
+  it("블록 자리 줄 넣기는 block이다", () => {
+    const st = EditorState.create({ doc: "가" });
+    const tr = st.update({ changes: { from: 1, insert: "\n[[블록 3]]" }, userEvent: "input.block" });
+    expect(viaOf(tr)).toBe("block");
+    expect(editsOf(tr, "block", 1)).toEqual([{ at_ms: 1, pos: 1, deleted: "", inserted: "\n[[블록 3]]", via: "block" }]);
+  });
+
   it("타이핑에는 요청 번호가 붙지 않는다", () => {
     const st = EditorState.create({ doc: "" });
     const tr = st.update({ changes: { from: 0, insert: "가" }, userEvent: "input.type", annotations: aiMake.of(1) });

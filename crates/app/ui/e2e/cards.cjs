@@ -40,7 +40,7 @@ const CARD = {
         if (cmd === 'list_cards') return window.__cards;
         if (cmd === 'predictions_view') return { open: [], hits: 0, missed: 0, recent: [] };
         if (cmd === 'open_doc')
-          return { review: { on: false, claims: [], waiting: 0 }, predictions: { open: [], hits: 0, missed: 0, recent: [] }, path: args.path, text: '서론.', now, cards: [], chat: { turns: [], previous: null, context: [] }, purpose: { kind: 'paper', fields: [], version: 0, layouts: { paper: [], essay: [] } } };
+          return { review: { on: false, claims: [], waiting: 0 }, predictions: { open: [], hits: 0, missed: 0, recent: [] }, blocks: [], path: args.path, text: '서론.', now, cards: [], chat: { turns: [], previous: null, context: [] }, purpose: { kind: 'paper', fields: [], version: 0, layouts: { paper: [], essay: [] } } };
         if (cmd === 'record_edits')
           return { weight: 1, signals: 0, out_of_sync: false, now: args.idle ? now : null, cards: args.idle ? window.__cards : null };
         return { weight: 0, signals: 0, out_of_sync: false, now: null, cards: null };

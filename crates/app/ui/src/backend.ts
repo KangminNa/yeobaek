@@ -175,7 +175,55 @@ export interface Opened {
   chat: ChatView;
   review: ReviewView;
   predictions: PredictView;
+  blocks: BlockView[];
 }
+
+// 아티팩트 블록(block.rs)
+
+export type BlockKind = "chart" | "table" | "quote";
+export const KIND_TEXT: Record<BlockKind, string> = { chart: "도표", table: "표", quote: "인용" };
+
+/** 그리기 명세. x, y는 칸 번호(0부터) */
+export interface ChartSpec {
+  type: "bar" | "line";
+  x: number;
+  y: number[];
+  log: boolean;
+}
+
+/** 근거 확인을 지난 블록 한 버전 */
+export interface BlockData {
+  kind: BlockKind;
+  title: string;
+  columns: string[];
+  rows: string[][];
+  /** 행마다 sources 번호(1부터) */
+  row_sources: number[];
+  sources: { title: string; locator: string }[];
+  chart: ChartSpec | null;
+  quote: { text: string; source: number } | null;
+}
+
+export interface BlockView {
+  id: number;
+  kind: BlockKind;
+  caption: string;
+  /** 지금 버전(0이면 아직 없음) */
+  version: number;
+  data: BlockData | null;
+  versions: { version: number; at: number; model: string; request: string }[];
+  /** 방금 요청을 만들지 않았거나 실패한 까닭 */
+  declined: string | null;
+  /** 방금 요청에서 근거와 맞지 않아 버린 행 수 */
+  dropped: number;
+}
+
+export const newBlock = (kind: BlockKind) => invoke<number>("new_block", { kind });
+export const makeBlock = (id: number, instruction: string, cursor: number | null, exclude: string[]) =>
+  invoke<BlockView>("make_block", { id, instruction, cursor, exclude });
+export const blockView = (id: number) => invoke<BlockView>("block_view", { id });
+export const setBlockVersion = (id: number, version: number) => invoke<BlockView>("set_block_version", { id, version });
+export const setBlockCaption = (id: number, caption: string) => invoke<BlockView>("set_block_caption", { id, caption });
 
 /** `from`이 있으면 그 폴더(서재의 글/)에서 연다 */
 export async function pickDoc(from?: string | null): Promise<string | null> {

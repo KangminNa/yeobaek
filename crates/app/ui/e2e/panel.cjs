@@ -31,7 +31,7 @@ const LAYOUTS = {
         if (cmd === 'initial_path') return null;
         if (cmd === 'open_doc')
           return {
-            review: { on: false, claims: [], waiting: 0 }, predictions: { open: [], hits: 0, missed: 0, recent: [] }, path: args.path,
+            review: { on: false, claims: [], waiting: 0 }, predictions: { open: [], hits: 0, missed: 0, recent: [] }, blocks: [], path: args.path,
             text: '서론.',
             purpose: purpose(0, layouts.paper.map((n) => [n, ''])),
             now: now(0, []),

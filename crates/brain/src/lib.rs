@@ -12,6 +12,7 @@ use yeobaek_core::card::CardKind;
 use yeobaek_core::guard::{self, BlockReason, GuardConfig, Item, ItemKind, Verdict};
 
 pub mod anthropic;
+pub mod block;
 pub mod config;
 pub mod keys;
 pub mod mock;
@@ -295,6 +296,26 @@ pub trait Brain: Send {
             "이 두뇌는 검토를 하지 않습니다".into(),
         ))
     }
+    /// 블록(도표, 표, 인용). 밖에서는 [`make_block`]으로 부른다
+    fn block(&mut self, _req: &block::BlockRequest) -> Result<block::BlockMade, BrainError> {
+        Err(BrainError::Unavailable(
+            "이 두뇌는 블록을 만들지 않습니다".into(),
+        ))
+    }
+}
+
+/// 블록 만들기·고치기 + 근거 확인([`block::check`]). 빈 요청은 보내지 않는다
+pub fn make_block(
+    brain: &mut dyn Brain,
+    req: &block::BlockRequest,
+) -> Result<block::Checked, BrainError> {
+    if req.instruction.trim().is_empty() {
+        return Err(BrainError::Malformed("무엇을 만들지 적어 주세요".into()));
+    }
+    let made = brain.block(req)?;
+    let mut checked = block::check(req.kind, &made.draft, &req.evidence);
+    checked.usage = made.usage;
+    Ok(checked)
 }
 
 /// 차단 함수를 지난 답

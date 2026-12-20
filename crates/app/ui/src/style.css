@@ -203,3 +203,40 @@ ul.predictions { list-style: none; padding: 0; margin: 0; }
 .prediction summary { cursor: pointer; color: var(--muted); }
 .prediction .card:first-child { border-top: 0; }
 #predict-status:empty { display: none; }
+
+/* 블록: 본문의 자리 줄을 그린 것. 누르면 패널 "블록" */
+.cm-block { margin: 8px 0; padding: 10px 12px; border: 1px solid var(--rule); border-radius: 4px; cursor: pointer; line-height: 1.5; }
+.cm-block:hover { border-color: var(--muted); }
+.blk-head { margin: 0 0 6px; color: var(--muted); font-size: 11px; }
+.blk-title { margin: 0 0 6px; font-weight: 600; font-size: 13px; }
+.blk-status { margin: 4px 0 0; color: var(--muted); font-size: 12px; }
+.blk-caption { margin: 6px 0 0; font-size: 13px; }
+.blk-chart { display: block; width: 100%; max-width: 560px; height: auto; }
+.blk-chart .grid { stroke: var(--rule); }
+.blk-chart .axis { stroke: var(--ink); }
+.blk-chart .tick { fill: var(--muted); font-size: 11px; }
+.blk-chart .bar.s0, .blk-chart .dot.s0 { fill: #222; }
+.blk-chart .bar.s1, .blk-chart .dot.s1 { fill: #777; }
+.blk-chart .bar.s2, .blk-chart .dot.s2 { fill: #aaa; }
+.blk-chart .bar.s3, .blk-chart .dot.s3 { fill: #ccc; }
+.blk-chart .line { fill: none; stroke-width: 2; }
+.blk-chart .line.s0 { stroke: #222; }
+.blk-chart .line.s1 { stroke: #777; }
+.blk-chart .line.s2 { stroke: #aaa; }
+.blk-chart .line.s3 { stroke: #ccc; }
+.blk-table { border-collapse: collapse; font-size: 13px; }
+.blk-table th, .blk-table td { padding: 3px 10px; border-bottom: 1px solid var(--rule); text-align: left; }
+.blk-table td.num { text-align: right; font-variant-numeric: tabular-nums; }
+.blk-quote { margin: 0; padding-left: 10px; border-left: 2px solid var(--ink); }
+.blk-sources { margin: 6px 0 0; padding-left: 18px; color: var(--muted); font-size: 11px; }
+.blk-sources .url { overflow-wrap: anywhere; }
+#block .versions { margin: 6px 0; padding-left: 0; list-style: none; font-size: 12px; }
+#block .versions li { margin: 3px 0; }
+#block .version { padding: 0 6px; border: 1px solid var(--rule); border-radius: 3px; background: #fff; cursor: pointer; }
+#block .version[aria-current="true"] { border-color: var(--ink); font-weight: 600; cursor: default; }
+#block .blk-panel-head { display: flex; gap: 6px; align-items: baseline; margin: 0; }
+#block .blk-panel-head .link { margin-left: auto; }
+#block .blk-panel-status:empty { display: none; }
+#block .blk-caption-form { display: flex; gap: 6px; margin: 8px 0; }
+#block .blk-caption-form input { flex: 1; min-width: 0; }
+#block textarea { width: 100%; }

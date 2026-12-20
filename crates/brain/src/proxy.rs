@@ -181,6 +181,17 @@ impl Proxy {
         finish(self.make.as_ref(), made, &usage, sink)
     }
 
+    /// 블록. 써줘 두뇌로 부른다(사용자가 부른 것). 숫자와 인용은 근거와 맞춰 보고, 사용량을 남긴다
+    pub fn block(
+        &mut self,
+        req: &crate::block::BlockRequest,
+        sink: &mut dyn UsageSink,
+    ) -> Result<Routed<crate::block::Checked>, BrainError> {
+        let checked = crate::make_block(self.make.as_mut(), req)?;
+        let usage = checked.usage;
+        finish(self.make.as_ref(), checked, &usage, sink)
+    }
+
     /// 검토(반박). 자동 수집 두뇌로 부른다(검토 보기를 켜면 멈출 때 돈다). 차단 함수를 지나고, 사용량을 남긴다
     pub fn review(
         &mut self,

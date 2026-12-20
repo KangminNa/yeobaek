@@ -1,6 +1,7 @@
 //! 여백 데스크톱 앱. 화면(ui/)은 편집기와 패널을 그리고, 파일과 기록은 여기(Rust)가 맡는다.
 //! 화면에 파일 권한을 주지 않는다: 화면은 열기 대화상자로 경로만 고르고, 읽기·쓰기는 명령으로 부탁한다.
 
+pub mod block;
 pub mod collect;
 pub mod library;
 pub mod predict;
@@ -30,6 +31,7 @@ use yeobaek_library::root::RealProbe;
 use yeobaek_library::search::{Added, Hit, Reindexed};
 use yeobaek_library::{Imported, Index, Library, claude_code};
 
+use crate::block::BlockView;
 use crate::collect::Collector;
 use crate::predict::PredictView;
 use crate::review::{PendingReview, ReviewView};
@@ -135,6 +137,14 @@ impl Lane {
     fn make(&self, req: &MakeRequest) -> Result<Routed<Made>, BrainError> {
         let check = Checker::standard(self.models()?.make.starts_with("mock/"))?;
         self.with(|p| p.make(req, &check, &mut NoUsage))
+    }
+
+    /// 블록은 찾지 않는다. 근거 확인은 프록시 안([`yeobaek_brain::block::check`])에서 한다
+    fn block(
+        &self,
+        req: &yeobaek_brain::block::BlockRequest,
+    ) -> Result<Routed<yeobaek_brain::block::Checked>, BrainError> {
+        self.with(|p| p.block(req, &mut NoUsage))
     }
 }
 
@@ -394,6 +404,7 @@ struct Opened {
     chat: ChatView,
     review: ReviewView,
     predictions: PredictView,
+    blocks: Vec<BlockView>,
 }
 
 #[derive(Serialize)]
@@ -430,6 +441,7 @@ fn open_doc(path: PathBuf, app: AppHandle, state: State<'_, AppState>) -> Result
         let opened = Opened {
             review: session.review_view()?,
             predictions: session.predictions_view()?,
+            blocks: session.blocks_view()?,
             path: path.display().to_string(),
             text,
             purpose: session.purpose_view()?,
@@ -541,6 +553,68 @@ async fn make(
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+/// 빈 블록을 만든다(`chart`, `table`, `quote`). 화면은 받은 번호로 그 자리에 자리 줄을 넣고 [`make_block`]을 부른다
+#[tauri::command]
+fn new_block(kind: String, state: State<'_, AppState>) -> Result<i64, String> {
+    let kind = yeobaek_brain::block::BlockKind::parse(&kind)
+        .ok_or_else(|| format!("모르는 블록입니다: {kind}"))?;
+    with_session(&state, |s| s.new_block(kind, now_ms()))
+}
+
+/// 블록을 만들거나 고친다(새 버전). 쓰는 동안 뒤에서 돈다. 근거 확인을 지난 것만 버전이 된다
+#[tauri::command]
+async fn make_block(
+    id: i64,
+    instruction: String,
+    cursor: Option<usize>,
+    exclude: Vec<String>,
+    app: AppHandle,
+) -> Result<BlockView, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        refresh_library(&state, cursor);
+        let (blocking, path) = with_session(&state, |s| {
+            Ok((
+                s.begin_block(id, &instruction, cursor, &exclude, clock())?,
+                s.path().to_path_buf(),
+            ))
+        })?;
+        let result = state.writer.block(&blocking.req);
+        with_session(&state, |s| {
+            if s.path() != path {
+                return Err("그사이 다른 글을 열어 블록을 버렸습니다".into());
+            }
+            s.finish_block(&blocking, &result, &today(), now_ms())
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn block_view(id: i64, state: State<'_, AppState>) -> Result<BlockView, String> {
+    with_session(&state, |s| s.block_view(id))
+}
+
+/// 이전 버전으로 돌아가기
+#[tauri::command]
+fn set_block_version(
+    id: i64,
+    version: i64,
+    state: State<'_, AppState>,
+) -> Result<BlockView, String> {
+    with_session(&state, |s| s.set_block_version(id, version, now_ms()))
+}
+
+#[tauri::command]
+fn set_block_caption(
+    id: i64,
+    caption: String,
+    state: State<'_, AppState>,
+) -> Result<BlockView, String> {
+    with_session(&state, |s| s.set_block_caption(id, &caption))
 }
 
 /// 편집을 기록한다. `idle`이면 입력이 멈춘 것이고, 그때만 "지금"을 돌려준다.
@@ -934,7 +1008,12 @@ pub fn run() {
             close_cancel,
             set_review,
             review_view,
-            predictions_view
+            predictions_view,
+            new_block,
+            make_block,
+            block_view,
+            set_block_version,
+            set_block_caption
         ])
         .build(tauri::generate_context!())
         .expect("여백을 시작하지 못했습니다")

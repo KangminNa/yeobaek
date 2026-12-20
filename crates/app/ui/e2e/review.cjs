@@ -50,7 +50,7 @@ const SECOND = '그래서 중요한 정보는 늘 앞으로 옮겨야 한다.';
         }
         if (cmd === 'review_view') return window.__view();
         if (cmd === 'open_doc')
-          return { path: args.path, text: TEXT, now, cards: [], chat: { turns: [], previous: null, context: [] }, purpose: { kind: 'paper', fields: [], version: 0, layouts: { paper: [], essay: [] } }, review: window.__view(), predictions: { open: [], hits: 0, missed: 0, recent: [] } };
+          return { path: args.path, text: TEXT, now, cards: [], chat: { turns: [], previous: null, context: [] }, purpose: { kind: 'paper', fields: [], version: 0, layouts: { paper: [], essay: [] } }, review: window.__view(), predictions: { open: [], hits: 0, missed: 0, recent: [] }, blocks: [] };
         if (cmd === 'record_edits')
           return { weight: 1, signals: 0, out_of_sync: false, now: args.idle ? now : null, cards: args.idle ? [] : null, review: args.idle && window.__appReview ? window.__view() : null };
         return { weight: 0, signals: 0, out_of_sync: false, now: null, cards: null, review: null };

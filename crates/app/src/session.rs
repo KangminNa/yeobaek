@@ -239,8 +239,10 @@ impl Session {
             .map_err(|e| format!("기록을 읽지 못했습니다: {e}"))?;
         let decision = trigger::decide(&self.trigger_cfg, &self.trigger, clock.now_ms);
         let human = self.human_doc();
+        // 블록 자리 줄은 글이 아니다(본문 글자 수에서 뺀다)
+        let body = crate::block::without_markers(self.tracker.doc());
         Ok(now::compute(&now::Input {
-            doc: self.tracker.doc(),
+            doc: &body,
             human: &human,
             purpose: &self.purpose,
             hesitations: self.tracker.hesitations(),
@@ -440,6 +442,11 @@ impl Session {
             Via::Undo | Via::Redo | Via::Other => (kind::EDIT, Insert::Restore),
             Via::AiWrite => ai(Origin::AiWrite, kind::AI_INSERT),
             Via::AiEdit => ai(Origin::AiEdit, kind::AI_REPLACE),
+            // 블록 자리 줄은 글이 아니다: 사람 구간이 아니게 두어 신호에서 뺀다
+            Via::Block if self.is_block_insert(&e.deleted, &e.inserted) => {
+                (kind::BLOCK_INSERT, Insert::As(Origin::AiWrite, None))
+            }
+            Via::Block => (kind::AI_UNVERIFIED, Insert::As(Origin::Unknown, None)),
         }
     }
 
@@ -992,7 +999,7 @@ pub(crate) mod tests {
         assert_eq!(fields[0].1, "오래된 질문");
     }
 
-    fn temp_dir(name: &str) -> PathBuf {
+    pub(crate) fn temp_dir(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("yeobaek-{name}-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         dir

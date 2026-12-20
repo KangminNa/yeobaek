@@ -6,6 +6,8 @@
 // 요청을 보내면 미리보기가 칸 안(점선)에만 뜬다. 본문은 넣기를 눌러야 바뀐다.
 // 넣기는 `input.ai` 트랜잭션에 요청 번호를 달아 보낸다. 앱이 미리보기와 같은 글인지 확인하고 작성 출처에 AI로 남긴다.
 // 미리보기가 있는 채로 또 요청하면 그 미리보기를 이어서 고친다("더 짧게").
+// 블록: 쓰는 칸에서 `/도표 …`, `/표 …`, `/인용 …`을 보내면 미리보기 대신 그 자리에 블록이 생기고(main.ts),
+// 계속 쓰는 동안 채워진다. 블록에는 글이 아니라 데이터가 들어간다.
 // 글은 늘 textContent로 넣는다.
 
 import type { ChangeDesc } from "@codemirror/state";
@@ -30,10 +32,21 @@ export interface WriterDeps {
   marksChanged: () => void;
   /** 찾아 쓴 출처가 모은 것에 쌓였다 */
   cardsChanged: () => void;
+  /** 블록을 `at` 자리에 만든다. 칸은 바로 닫힌다 */
+  makeBlock: (kind: backend.BlockKind, instruction: string, at: number, exclude: string[]) => void;
+}
+
+/** 블록 명령. 쓰는 칸에서만 */
+const BLOCKS: Record<string, backend.BlockKind> = { 도표: "chart", 표: "table", 인용: "quote" };
+
+/** `/도표 위치별 정확도` → ["chart", "위치별 정확도"]. 명령이 아니면 null */
+export function blockCommand(s: string): [backend.BlockKind, string] | null {
+  const m = /^\/(도표|표|인용)(?:\s+([\s\S]*))?$/.exec(s.trim());
+  return m ? [BLOCKS[m[1]], (m[2] ?? "").trim()] : null;
 }
 
 const QUICK: Record<Mode, string[]> = {
-  write: ["이어쓰기", "앞 문단을 받는 한 문단", "요약 한 문단"],
+  write: ["이어쓰기", "앞 문단을 받는 한 문단", "요약 한 문단", "/도표", "/표", "/인용"],
   edit: ["다듬기", "줄이기", "늘리기", "맞춤법", "영어로"],
 };
 
@@ -102,12 +115,17 @@ export function createWriter(root: HTMLElement, d: WriterDeps) {
       ? "이어서 고칠 것을 적으세요(예: 더 짧게). Esc로 닫습니다"
       : mode === "edit"
         ? "어떻게 고칠까요? Enter로 보내고 Esc로 닫습니다"
-        : "무엇을 쓸까요? Enter로 보내고 Esc로 닫습니다";
+        : "무엇을 쓸까요? /도표 /표 /인용으로 블록을 만듭니다. Enter로 보내고 Esc로 닫습니다";
     quick.replaceChildren(
       ...QUICK[mode].map((q) => {
         const b = el("button", { type: "button", class: "chip" }, q) as HTMLButtonElement;
         b.disabled = waiting;
-        b.addEventListener("click", () => void send(q, null));
+        // 블록 명령은 칸에 채우고 무엇을 만들지 이어 적게 한다
+        b.addEventListener("click", () => {
+          if (!q.startsWith("/")) return void send(q, null);
+          box.value = `${q} `;
+          box.focus();
+        });
         return b;
       }),
     );
@@ -152,6 +170,15 @@ export function createWriter(root: HTMLElement, d: WriterDeps) {
   async function send(instruction: string, previous: number | null) {
     instruction = instruction.trim();
     if (!open || waiting || !instruction) return;
+    const block = mode === "write" && !preview ? blockCommand(instruction) : null;
+    if (block) {
+      if (!block[1]) return d.notice(`무엇을 만들지 /${backend.KIND_TEXT[block[0]]} 뒤에 적어 주세요`);
+      const at = anchor;
+      const ex = [...excluded];
+      close();
+      d.makeBlock(block[0], block[1], at, ex);
+      return;
+    }
     const s = seq;
     waiting = true;
     last = { instruction, previous };

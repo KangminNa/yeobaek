@@ -3,6 +3,7 @@
 // 이 모듈은 그리기만 한다. 언제 그릴지는 main.ts가 정한다(입력이 멈췄을 때만).
 
 import type {
+  BlockView,
   Card,
   CardKind,
   ClaimView,
@@ -272,6 +273,93 @@ function claimEl(c: ClaimView): HTMLElement {
         )
       : null,
     ...c.conditions.map((k) => el("p", { class: "condition" }, el("span", { class: "kind" }, "당신이 맞으려면"), " ", k)),
+  );
+}
+
+export interface BlockHandlers {
+  /** 이 버전으로 돌아간다 */
+  version: (v: number) => void;
+  caption: (text: string) => void;
+  /** 말로 고친다(새 버전) */
+  revise: (text: string) => void;
+  close: () => void;
+}
+
+const BLOCK_KIND: Record<BlockView["kind"], string> = { chart: "도표", table: "표", quote: "인용" };
+
+/** 누른 블록: 상태, 버전(누르면 그 버전으로), 출처, 캡션(사용자가 쓴다), 말로 고치기. 글은 모두 textContent */
+export function renderBlock(
+  target: HTMLElement,
+  v: BlockView,
+  making: boolean,
+  note: string | null,
+  h: BlockHandlers,
+) {
+  const closeBtn = el("button", { type: "button", class: "link" }, "닫기");
+  closeBtn.addEventListener("click", h.close);
+  const status: string[] = [];
+  if (making) status.push(v.version ? "고치는 중…" : "만드는 중…");
+  else if (note) status.push(`만들지 않았습니다: ${note}`);
+  if (!making && v.dropped) status.push(`근거 원문에 없는 숫자가 있는 행 ${v.dropped}개를 뺐습니다`);
+
+  const versions = el(
+    "ol",
+    { class: "versions" },
+    ...v.versions.map((ver) => {
+      const b = el(
+        "button",
+        { type: "button", class: "version", "data-version": String(ver.version), "aria-current": String(ver.version === v.version) },
+        `v${ver.version}`,
+      ) as HTMLButtonElement;
+      b.disabled = making || ver.version === v.version;
+      b.addEventListener("click", () => h.version(ver.version));
+      return el("li", {}, b, " ", el("span", {}, ver.request), el("span", { class: "muted small" }, ` ${ver.model}`));
+    }),
+  );
+
+  const sources = v.data?.sources.length
+    ? el(
+        "ol",
+        { class: "plain blk-sources" },
+        ...v.data.sources.map((s) => el("li", {}, s.title, s.locator !== s.title ? el("span", { class: "url" }, ` ${s.locator}`) : null)),
+      )
+    : null;
+
+  const cap = el("input", { type: "text", "aria-label": "캡션", placeholder: "캡션은 직접 씁니다" }) as HTMLInputElement;
+  cap.value = v.caption;
+  const capBtn = el("button", { type: "button" }, "캡션 저장") as HTMLButtonElement;
+  capBtn.addEventListener("click", () => h.caption(cap.value));
+  cap.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.isComposing && e.keyCode !== 229) h.caption(cap.value);
+  });
+
+  const box = el("textarea", {
+    rows: "2",
+    "aria-label": "블록 고치기",
+    placeholder: v.version ? "말로 고칩니다(예: 선으로, 로그 축으로, 2023년 이후만)" : "무엇을 만들지 다시 적어 주세요",
+  }) as HTMLTextAreaElement;
+  box.disabled = making;
+  const send = el("button", { type: "button", class: "primary" }, v.version ? "고치기" : "만들기") as HTMLButtonElement;
+  send.disabled = making;
+  const go = () => {
+    if (box.value.trim()) h.revise(box.value);
+  };
+  send.addEventListener("click", go);
+  box.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.shiftKey && !e.isComposing && e.keyCode !== 229) {
+      e.preventDefault();
+      go();
+    }
+  });
+
+  target.replaceChildren(
+    el("p", { class: "blk-panel-head" }, el("strong", {}, `${BLOCK_KIND[v.kind]} ${v.id}`), v.version ? ` · v${v.version}` : "", " ", closeBtn),
+    el("p", { class: "blk-panel-status muted small" }, status.join(" · ")),
+    v.versions.length ? versions : el("p", { class: "muted" }, "아직 만든 버전이 없습니다."),
+    sources ?? "",
+    el("div", { class: "blk-caption-form" }, cap, capBtn),
+    box,
+    el("div", { class: "write-actions" }, send),
   );
 }
 

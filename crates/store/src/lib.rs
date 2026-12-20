@@ -48,6 +48,16 @@ pub mod kind {
     pub const PREDICTION_HIT: &str = "prediction_hit";
     /// 예측이 빗나감: 새 문단이 여럿 지나도록 그 주제가 나오지 않음
     pub const PREDICTION_MISSED: &str = "prediction_missed";
+    /// 블록 요청(만들기, 고치기). 요청 글과 맥락 항목 이름
+    pub const BLOCK: &str = "block";
+    /// 블록 새 버전. 버린 행과 그 까닭도
+    pub const BLOCK_MADE: &str = "block_made";
+    /// 블록을 만들지 않음(근거 모자람) 또는 실패
+    pub const BLOCK_DECLINED: &str = "block_declined";
+    /// 지금 버전을 바꿈(되돌리기)
+    pub const BLOCK_VERSION: &str = "block_version";
+    /// 블록 표시 줄을 본문에 넣음
+    pub const BLOCK_INSERT: &str = "block_insert";
 }
 
 const SCHEMA: &str = r#"
@@ -147,6 +157,27 @@ CREATE TABLE IF NOT EXISTS predictions (
     status      TEXT    NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'hit', 'missed')),
     resolved_at INTEGER
 );
+
+CREATE TABLE IF NOT EXISTS blocks (
+    id              INTEGER PRIMARY KEY,
+    at              INTEGER NOT NULL,
+    kind            TEXT    NOT NULL CHECK (kind IN ('chart', 'table', 'quote')),
+    current_version INTEGER NOT NULL DEFAULT 0,
+    caption         TEXT    NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS block_versions (
+    block_id INTEGER NOT NULL REFERENCES blocks(id),
+    version  INTEGER NOT NULL,
+    at       INTEGER NOT NULL,
+    model    TEXT    NOT NULL DEFAULT '',
+    request  TEXT    NOT NULL,
+    path     TEXT    NOT NULL,
+    PRIMARY KEY (block_id, version)
+);
+CREATE TRIGGER IF NOT EXISTS block_versions_no_update BEFORE UPDATE ON block_versions
+BEGIN SELECT RAISE(ABORT, 'block versions are kept'); END;
+CREATE TRIGGER IF NOT EXISTS block_versions_no_delete BEFORE DELETE ON block_versions
+BEGIN SELECT RAISE(ABORT, 'block versions are kept'); END;
 "#;
 
 /// usage 표의 한 줄. `brain` 크레이트를 모르도록 숫자만 받는다
@@ -202,6 +233,28 @@ pub struct PredictionRow {
     /// open, hit, missed
     pub status: String,
     pub resolved_at: Option<u64>,
+}
+
+/// blocks 표의 한 줄. `current_version`이 0이면 아직 만든 버전이 없다
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BlockRow {
+    pub id: i64,
+    pub at: u64,
+    /// chart, table, quote
+    pub kind: String,
+    pub current_version: i64,
+    pub caption: String,
+}
+
+/// block_versions 표의 한 줄. `path`는 글 폴더에서 본 버전 폴더(`블록/3/v1`)
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BlockVersionRow {
+    pub block_id: i64,
+    pub version: i64,
+    pub at: u64,
+    pub model: String,
+    pub request: String,
+    pub path: String,
 }
 
 /// events 표의 한 줄
@@ -517,6 +570,101 @@ impl Store {
         Ok(n > 0)
     }
 
+    /// 블록을 하나 만든다(버전 없이). 번호를 돌려준다
+    pub fn add_block(&self, at_ms: u64, kind: &str) -> Result<i64> {
+        self.conn.execute(
+            "INSERT INTO blocks (at, kind) VALUES (?1, ?2)",
+            params![at_ms as i64, kind],
+        )?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    fn block_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<BlockRow> {
+        Ok(BlockRow {
+            id: r.get(0)?,
+            at: r.get::<_, i64>(1)?.max(0) as u64,
+            kind: r.get(2)?,
+            current_version: r.get(3)?,
+            caption: r.get(4)?,
+        })
+    }
+
+    pub fn block(&self, id: i64) -> Result<Option<BlockRow>> {
+        self.conn
+            .query_row(
+                "SELECT id, at, kind, current_version, caption FROM blocks WHERE id = ?1",
+                [id],
+                Self::block_row,
+            )
+            .optional()
+    }
+
+    /// 블록 모두, 만든 차례대로
+    pub fn blocks(&self) -> Result<Vec<BlockRow>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT id, at, kind, current_version, caption FROM blocks ORDER BY id")?;
+        let rows = stmt.query_map([], Self::block_row)?;
+        rows.collect()
+    }
+
+    /// 새 버전을 남기고 지금 버전으로 삼는다. 버전 번호(1부터)를 돌려준다
+    pub fn add_block_version(&mut self, v: &BlockVersionRow) -> Result<i64> {
+        let tx = self.conn.transaction()?;
+        let version: i64 = tx.query_row(
+            "SELECT COALESCE(MAX(version), 0) + 1 FROM block_versions WHERE block_id = ?1",
+            [v.block_id],
+            |r| r.get(0),
+        )?;
+        tx.execute(
+            "INSERT INTO block_versions (block_id, version, at, model, request, path) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![v.block_id, version, v.at as i64, v.model, v.request, v.path],
+        )?;
+        tx.execute(
+            "UPDATE blocks SET current_version = ?1 WHERE id = ?2",
+            params![version, v.block_id],
+        )?;
+        tx.commit()?;
+        Ok(version)
+    }
+
+    /// 블록의 버전들, 오래된 것부터
+    pub fn block_versions(&self, block_id: i64) -> Result<Vec<BlockVersionRow>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT block_id, version, at, model, request, path FROM block_versions WHERE block_id = ?1 ORDER BY version",
+        )?;
+        let rows = stmt.query_map([block_id], |r| {
+            Ok(BlockVersionRow {
+                block_id: r.get(0)?,
+                version: r.get(1)?,
+                at: r.get::<_, i64>(2)?.max(0) as u64,
+                model: r.get(3)?,
+                request: r.get(4)?,
+                path: r.get(5)?,
+            })
+        })?;
+        rows.collect()
+    }
+
+    /// 지금 버전을 바꾼다(되돌리기). 없는 버전이면 `false`
+    pub fn set_block_version(&self, id: i64, version: i64) -> Result<bool> {
+        let n = self.conn.execute(
+            "UPDATE blocks SET current_version = ?1 WHERE id = ?2 AND EXISTS \
+             (SELECT 1 FROM block_versions WHERE block_id = ?2 AND version = ?1)",
+            params![version, id],
+        )?;
+        Ok(n > 0)
+    }
+
+    /// 캡션(사용자가 쓴다)
+    pub fn set_block_caption(&self, id: i64, caption: &str) -> Result<bool> {
+        let n = self.conn.execute(
+            "UPDATE blocks SET caption = ?1 WHERE id = ?2",
+            params![caption, id],
+        )?;
+        Ok(n > 0)
+    }
+
     /// 이미 카드에 있는 출처 주소들. 같은 자료를 두 번 쌓지 않으려고
     pub fn card_locators(&self) -> Result<Vec<String>> {
         let mut stmt = self.conn.prepare(
@@ -706,6 +854,42 @@ fn clamp(ms: u64) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn block_versions_are_kept_and_current_can_go_back() {
+        let mut s = Store::open_in_memory().unwrap();
+        let id = s.add_block(1, "chart").unwrap();
+        assert!(s.add_block(1, "picture").is_err(), "모르는 종류");
+        assert_eq!(s.block(id).unwrap().unwrap().current_version, 0);
+        let v = |n: &str| BlockVersionRow {
+            block_id: id,
+            at: 2,
+            model: "mock/m".into(),
+            request: n.into(),
+            path: format!("블록/{id}/v?"),
+            ..Default::default()
+        };
+        assert_eq!(s.add_block_version(&v("막대로")).unwrap(), 1);
+        assert_eq!(s.add_block_version(&v("선으로")).unwrap(), 2);
+        assert_eq!(s.block(id).unwrap().unwrap().current_version, 2);
+        assert!(s.set_block_version(id, 1).unwrap());
+        assert!(!s.set_block_version(id, 9).unwrap());
+        assert_eq!(s.block(id).unwrap().unwrap().current_version, 1);
+        let vs = s.block_versions(id).unwrap();
+        assert_eq!(
+            vs.iter().map(|v| v.request.as_str()).collect::<Vec<_>>(),
+            ["막대로", "선으로"]
+        );
+        assert!(s.set_block_caption(id, "그림 1").unwrap());
+        assert_eq!(s.blocks().unwrap()[0].caption, "그림 1");
+        // 버전은 고치거나 지울 수 없다
+        assert!(
+            s.conn
+                .execute("UPDATE block_versions SET request = 'x'", [])
+                .is_err()
+        );
+        assert!(s.conn.execute("DELETE FROM block_versions", []).is_err());
+    }
 
     #[test]
     fn predictions_are_added_listed_and_resolved_once() {

@@ -144,6 +144,27 @@ impl AnthropicBrain {
         })
     }
 
+    /// 블록: 구조화 출력으로 데이터와 명세를 받는다(검색 없음)
+    fn shape(&mut self, user: String) -> Result<crate::block::BlockMade, BrainError> {
+        let params =
+            MessageCreateParams::new(self.model.clone(), [MessageParam::user(user)], MAX_TOKENS)
+                .system(crate::block::BLOCK_SYSTEM)
+                .output_config(
+                    OutputConfig::new()
+                        .effort(self.effort.clone())
+                        .format(JsonOutputFormat::new(crate::block::block_schema())),
+                );
+        let message = self
+            .rt
+            .block_on(async { self.client.messages().create(&params).await })
+            .map_err(map_error)?;
+        stopped(&message)?;
+        Ok(crate::block::BlockMade {
+            draft: crate::block::parse_block(&final_text(&message))?,
+            usage: usage(&message),
+        })
+    }
+
     /// 써줘: 그냥 쓰기는 형식 없이 글을 받는다. 찾아 쓰기는 웹 검색을 켜고 JSON(글 + 출처)을 받는다
     fn write(&mut self, user: String, research: bool) -> Result<Made, BrainError> {
         if !research {
@@ -392,6 +413,13 @@ impl Brain for AnthropicBrain {
         self.judge(wire::review_message(req))
     }
 
+    fn block(
+        &mut self,
+        req: &crate::block::BlockRequest,
+    ) -> Result<crate::block::BlockMade, BrainError> {
+        self.shape(crate::block::block_message(req))
+    }
+
     fn ask(&mut self, req: &AskRequest) -> Result<Reply, BrainError> {
         self.call(wire::ask_message(req))
     }
@@ -625,6 +653,33 @@ mod tests {
             sent["messages"][0]["content"]
                 .to_string()
                 .contains("1. 모델은")
+        );
+    }
+
+    #[test]
+    fn block_sends_evidence_with_block_schema() {
+        let text = r#"{"ok":true,"why":"","title":"t","columns":["a","b"],"rows":[["x","75.8"]],"row_sources":[1],"chart":{"type":"bar","x":0,"y":[1],"log":false},"quote":null}"#;
+        let (url, server) = serve_once(200, message(text, "end_turn"));
+        let req = crate::block::BlockRequest {
+            instruction: "막대로".into(),
+            evidence: vec![crate::block::Evidence {
+                title: "자료".into(),
+                locator: "https://example.org".into(),
+                text: "정확도 75.8%".into(),
+            }],
+            ..Default::default()
+        };
+        let got = brain(&url).block(&req).unwrap();
+        let sent = server.join().unwrap();
+        assert_eq!(got.draft.rows, [["x", "75.8"]]);
+        assert!(sent["system"].to_string().contains("evidence에 있는 것만"));
+        let schema = sent["output_config"]["format"]["schema"].to_string();
+        assert!(schema.contains("row_sources"), "{schema}");
+        assert!(sent.get("tools").is_none(), "블록은 검색하지 않는다");
+        assert!(
+            sent["messages"][0]["content"]
+                .to_string()
+                .contains("[1] 자료 <https://example.org>")
         );
     }
 

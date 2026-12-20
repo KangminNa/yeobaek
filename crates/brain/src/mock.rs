@@ -16,6 +16,9 @@ use yeobaek_core::card::CardKind;
 use yeobaek_core::guard::{Item, ItemKind};
 use yeobaek_core::text::{char_len, sentences};
 
+use crate::block::{
+    BlockDraft, BlockKind, BlockMade, BlockRequest, ChartSpec, ChartType, QuoteDraft,
+};
 use crate::{
     AskRequest, Brain, BrainError, CardDraft, CollectPacket, Collected, Critique, Made,
     MakeRequest, NextDraft, Point, PointKind, Reply, ReviewRequest, Reviewed, SourceDraft, Usage,
@@ -166,6 +169,68 @@ impl Brain for MockBrain {
             },
             ..Default::default()
         })
+    }
+
+    /// 블록: 숫자가 둘 이상 있는 첫 근거의 숫자로 행을 만들고, 지어낸 행 하나를 섞는다(확인에서 버려진다).
+    /// 요청에 "선"이 있으면 선 도표, "로그"가 있으면 로그 축. 인용은 첫 근거의 첫 문장
+    fn block(&mut self, req: &BlockRequest) -> Result<BlockMade, BrainError> {
+        self.calls += 1;
+        let ask = req.instruction.as_str();
+        let usage = reply(vec![]).usage;
+        let mut draft = BlockDraft {
+            ok: true,
+            ..Default::default()
+        };
+        if req.kind == BlockKind::Quote {
+            match req.evidence.first() {
+                Some(e) => {
+                    let text = e.text.trim();
+                    let end = text.find(". ").map(|i| i + 1).unwrap_or(text.len());
+                    draft.title = e.title.clone();
+                    draft.quote = Some(QuoteDraft {
+                        text: text[..end].to_string(),
+                        source: 1,
+                    });
+                }
+                None => {
+                    draft.ok = false;
+                    draft.why = "인용할 근거가 없습니다".into();
+                }
+            }
+            return Ok(BlockMade { draft, usage });
+        }
+        let found = req
+            .evidence
+            .iter()
+            .position(|e| crate::scholar::numbers(&e.text).len() >= 2);
+        let Some(k) = found else {
+            draft.ok = false;
+            draft.why = "숫자가 있는 근거가 없습니다".into();
+            return Ok(BlockMade { draft, usage });
+        };
+        let nums = crate::scholar::numbers(&req.evidence[k].text);
+        draft.title = format!("근거 {}의 숫자", k + 1);
+        draft.columns = vec!["항목".into(), "값".into()];
+        // 행 이름에 숫자를 쓰면 그 숫자도 근거에 있어야 한다
+        for (name, n) in ["첫째", "둘째", "셋째"].iter().zip(nums.iter()) {
+            draft.rows.push(vec![name.to_string(), n.clone()]);
+            draft.row_sources.push(k + 1);
+        }
+        draft.rows.push(vec!["지어낸 값".into(), "999.9".into()]);
+        draft.row_sources.push(k + 1);
+        if req.kind == BlockKind::Chart {
+            draft.chart = Some(ChartSpec {
+                kind: if ask.contains('선') {
+                    ChartType::Line
+                } else {
+                    ChartType::Bar
+                },
+                x: 0,
+                y: vec![1],
+                log: ask.contains("로그"),
+            });
+        }
+        Ok(BlockMade { draft, usage })
     }
 
     fn review(&mut self, req: &ReviewRequest) -> Result<Reviewed, BrainError> {
