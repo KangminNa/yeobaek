@@ -432,6 +432,24 @@ impl Session {
             out.push((item("cards", label, false), part("cards", body)));
         }
 
+        // 서재에서 찾은 조각(자료, 내 다른 글, 지난 대화). 앱이 쓰는 곳 문단으로 찾아 넣어 둔다
+        // 이미 카드가 된 곳은 "모은 자료"로 들어가므로 뺀다
+        let carded = self.store.card_locators().map_err(err)?;
+        let hits: Vec<_> = self
+            .library
+            .iter()
+            .filter(|h| !carded.contains(&h.key()))
+            .take(crate::library::CONTEXT_HITS)
+            .cloned()
+            .collect();
+        if !hits.is_empty() {
+            let label = format!("서재 {}", hits.len());
+            out.push((
+                item("library", label, false),
+                part("library", crate::library::context_body(&hits)),
+            ));
+        }
+
         let history: Vec<Turn> = self
             .turns(HISTORY_TURNS)?
             .into_iter()
@@ -474,7 +492,7 @@ impl Session {
 
 /// 커서가 있는 문단과 앞뒤 문단. 커서를 모르면 마지막 세 문단
 /// 커서 문단과 앞뒤(커서가 없으면 마지막 세 문단). 문단 글과 그 편집기 위치(UTF-16)
-fn near_cursor(doc: &str, cursor: Option<usize>) -> (Vec<String>, Vec<[usize; 2]>) {
+pub(crate) fn near_cursor(doc: &str, cursor: Option<usize>) -> (Vec<String>, Vec<[usize; 2]>) {
     let spans = paragraph_spans(doc);
     if spans.is_empty() {
         return (vec![], vec![]);

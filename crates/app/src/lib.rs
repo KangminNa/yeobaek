@@ -2,12 +2,14 @@
 //! 화면에 파일 권한을 주지 않는다: 화면은 열기 대화상자로 경로만 고르고, 읽기·쓰기는 명령으로 부탁한다.
 
 pub mod collect;
+pub mod library;
 pub mod session;
 pub mod setup;
 pub mod talk;
 pub mod write;
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use serde::Serialize;
@@ -22,6 +24,7 @@ use yeobaek_core::edit::Edit;
 use yeobaek_core::now::Now;
 use yeobaek_core::purpose::PurposeKind;
 use yeobaek_library::root::RealProbe;
+use yeobaek_library::search::{Added, Hit, Reindexed};
 use yeobaek_library::{Imported, Index, Library, claude_code};
 
 use crate::collect::Collector;
@@ -44,6 +47,8 @@ struct AppState {
     library: Mutex<Option<Library>>,
     /// 서재 색인(앱 데이터 폴더). 처음 쓸 때 연다
     index: Mutex<Option<Index>>,
+    /// 뒤에서 서재를 훑는 중(겹쳐 돌지 않게)
+    reindexing: AtomicBool,
 }
 
 impl AppState {
@@ -210,10 +215,15 @@ fn save_models(models: Models, state: State<'_, AppState>) -> Result<SetupView, 
 
 /// 서재를 고른다. 동기화 폴더와 네트워크 드라이브는 까닭을 돌려준다
 #[tauri::command]
-fn choose_library(path: PathBuf, state: State<'_, AppState>) -> Result<SetupView, String> {
+fn choose_library(
+    path: PathBuf,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<SetupView, String> {
     let (lib, config) = setup::choose_library(&config_path()?, &path, &RealProbe)?;
     *state.library.lock().map_err(|e| e.to_string())? = Some(lib);
     state.set_config(config);
+    spawn_reindex(app);
     setup_view(state)
 }
 
@@ -237,6 +247,124 @@ async fn import_sessions(app: AppHandle) -> Result<Imported, String> {
 
 fn current_library(state: &AppState) -> Option<Library> {
     state.library.lock().ok()?.clone()
+}
+
+/// 서재에서 찾는다. 색인이 바쁘면(훑는 중) 기다리지 않고 `None`
+fn try_search(
+    state: &AppState,
+    query: &str,
+    limit: usize,
+    exclude: Option<&str>,
+) -> Option<Vec<Hit>> {
+    let mut guard = state.index.try_lock().ok()?;
+    if guard.is_none() {
+        *guard = Some(Index::open(&setup::index_path().ok()?).ok()?);
+    }
+    Some(guard.as_ref()?.search(query, limit, exclude))
+}
+
+/// 지금 글의 서재 안 경로(찾을 때 뺀다)
+fn current_locator(lib: &Library, state: &AppState) -> Option<String> {
+    let guard = state.session.lock().ok()?;
+    lib.locator(guard.as_ref()?.path())
+}
+
+/// 쓰는 곳 문단으로 서재를 찾아 세션 맥락에 넣는다. 색인이 바쁘면 지난 결과를 그대로 둔다
+fn refresh_library(state: &AppState, cursor: Option<usize>) {
+    let Some(lib) = current_library(state) else {
+        return;
+    };
+    let Some((query, path)) = state.session.lock().ok().and_then(|g| {
+        let s = g.as_ref()?;
+        Some((s.library_query(cursor), s.path().to_path_buf()))
+    }) else {
+        return;
+    };
+    let exclude = lib.locator(&path);
+    let Some(hits) = try_search(state, &query, library::CONTEXT_HITS, exclude.as_deref()) else {
+        return;
+    };
+    if let Ok(mut g) = state.session.lock()
+        && let Some(s) = g.as_mut().filter(|s| s.path() == path)
+    {
+        s.set_library(hits);
+    }
+}
+
+/// 서재를 뒤에서 다시 훑는다(바뀐 파일만 읽는다). 끝나면 화면에 알린다
+fn spawn_reindex(app: AppHandle) {
+    let state = app.state::<AppState>();
+    if state.reindexing.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let handle = app.clone();
+    std::thread::spawn(move || {
+        let state = handle.state::<AppState>();
+        let r = reindex_now(&state);
+        state.reindexing.store(false, Ordering::SeqCst);
+        match r {
+            Ok(r) => {
+                if !r.failed.is_empty() {
+                    eprintln!("서재 파일 {}개를 읽지 못했습니다", r.failed.len());
+                }
+                let _ = handle.emit("library-indexed", r);
+            }
+            Err(e) => eprintln!("{e}"),
+        }
+    });
+}
+
+fn reindex_now(state: &AppState) -> Result<Reindexed, String> {
+    let lib = current_library(state).ok_or("서재를 먼저 골라 주세요")?;
+    with_index(state, |idx| Ok(idx.reindex(&lib, now_ms())))
+}
+
+#[derive(Serialize)]
+struct MaterialsAdded {
+    added: Vec<Added>,
+    failed: Vec<String>,
+    indexed: Reindexed,
+}
+
+/// 밖의 파일을 서재 `자료/`로 복사해 들이고 색인한다. 원본은 건드리지 않는다
+#[tauri::command]
+async fn add_materials(paths: Vec<PathBuf>, app: AppHandle) -> Result<MaterialsAdded, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let lib = current_library(&state).ok_or("서재를 먼저 골라 주세요")?;
+        let (added, failed) = with_index(&state, |idx| {
+            let mut added = Vec::new();
+            let mut failed = Vec::new();
+            for p in &paths {
+                match lib.add_material(idx, p) {
+                    Ok(a) => added.push(a),
+                    Err(e) => failed.push(e),
+                }
+            }
+            Ok((added, failed))
+        })?;
+        let indexed = reindex_now(&state)?;
+        Ok(MaterialsAdded {
+            added,
+            failed,
+            indexed,
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// 패널의 서재 찾기. 지금 쓰는 글은 뺀다
+#[tauri::command]
+async fn search_library(query: String, app: AppHandle) -> Result<Vec<Hit>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let lib = current_library(&state).ok_or("서재를 먼저 골라 주세요")?;
+        let exclude = current_locator(&lib, &state);
+        with_index(&state, |idx| Ok(idx.search(&query, 20, exclude.as_deref())))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// 서재에 새 글을 만든다. 경로를 돌려주면 화면이 연다
@@ -277,7 +405,9 @@ fn clock() -> Clock {
 }
 
 #[tauri::command]
-fn open_doc(path: PathBuf, state: State<'_, AppState>) -> Result<Opened, String> {
+fn open_doc(path: PathBuf, app: AppHandle, state: State<'_, AppState>) -> Result<Opened, String> {
+    // 서재의 글과 자료가 앱 밖에서 바뀌었을 수 있다. 바뀐 파일만 다시 읽는다
+    spawn_reindex(app);
     let c = clock();
     let mut guard = state.session.lock().map_err(|e| e.to_string())?;
     // 앞의 글의 세션을 먼저 닫는다(압축). 같은 글을 다시 열 때 새 세션이 그것을 "닫지 못한 세션"으로 보지 않게
@@ -313,6 +443,7 @@ fn open_doc(path: PathBuf, state: State<'_, AppState>) -> Result<Opened, String>
 /// 대화창: 지난 대화, 지난 세션, 지금 들어갈 맥락 항목. `cursor`는 편집기 위치(UTF-16)
 #[tauri::command]
 fn chat_view(cursor: Option<usize>, state: State<'_, AppState>) -> Result<ChatView, String> {
+    refresh_library(&state, cursor);
     with_session(&state, |s| s.chat_view(cursor, clock()))
 }
 
@@ -326,6 +457,7 @@ async fn ask(
 ) -> Result<Turn, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
+        refresh_library(&state, cursor);
         let (asking, path) = with_session(&state, |s| {
             Ok((
                 s.begin_ask(&question, cursor, &exclude, clock())?,
@@ -351,6 +483,7 @@ fn write_context(
     selection: Option<[usize; 2]>,
     state: State<'_, AppState>,
 ) -> Result<Vec<ContextItem>, String> {
+    refresh_library(&state, cursor);
     with_session(&state, |s| s.write_context(cursor, selection, clock()))
 }
 
@@ -367,6 +500,7 @@ async fn make(
 ) -> Result<Preview, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
+        refresh_library(&state, cursor);
         let (making, path) = with_session(&state, |s| {
             Ok((
                 s.begin_make(
@@ -405,7 +539,7 @@ fn record_edits(
     state: State<'_, AppState>,
 ) -> Result<Status, String> {
     let c = clock();
-    let (status, pending) = with_session(&state, |s| {
+    let (mut status, pending, due) = with_session(&state, |s| {
         let mut status = s.record(&edits, idle.then_some(c))?;
         let pending = if idle {
             s.take_collect(c, state.collector.hold(&today()))?
@@ -417,8 +551,32 @@ fn record_edits(
             status.weight = 0.0;
             status.now = Some(s.now(c)?);
         }
-        Ok((status, pending))
+        Ok((status, pending, s.take_library_due()))
     })?;
+    // 서재 카드는 모델 없이 바로 만든다(색인이 바쁘면 이번은 건너뛴다)
+    if let Some(ask) = due
+        && let Some(lib) = current_library(&state)
+    {
+        let exclude = current_locator(&lib, &state);
+        if let Some(hits) = try_search(
+            &state,
+            &ask.terms.join(" "),
+            library::CARD_HITS,
+            exclude.as_deref(),
+        ) && !hits.is_empty()
+        {
+            let cards = with_session(&state, |s| {
+                if s.add_library_cards(&ask, &hits, now_ms())? > 0 {
+                    s.cards().map(Some)
+                } else {
+                    Ok(None)
+                }
+            })?;
+            if cards.is_some() {
+                status.cards = cards;
+            }
+        }
+    }
     if let Some(p) = pending {
         spawn_collect(app, state.collector.clone(), p);
     }
@@ -513,6 +671,7 @@ pub fn run() {
         .as_ref()
         .and_then(|r| r.is_dir().then(|| Library::init(r).ok()).flatten());
     let import_on_start = config.import.claude_code && library.is_some();
+    let has_library = library.is_some();
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(AppState {
@@ -525,8 +684,13 @@ pub fn run() {
             keys: Arc::new(OsKeychain),
             library: Mutex::new(library),
             index: Mutex::new(None),
+            reindexing: AtomicBool::new(false),
         })
         .setup(move |app| {
+            // 서재를 뒤에서 훑는다(처음이면 전부, 다음부터는 바뀐 파일만)
+            if has_library {
+                spawn_reindex(app.handle().clone());
+            }
             // 가져오기를 켜 두었으면 앱을 열 때 새 대화를 더 가져온다(바뀐 파일만 읽는다)
             if import_on_start {
                 let handle = app.handle().clone();
@@ -571,7 +735,9 @@ pub fn run() {
             save_models,
             choose_library,
             import_sessions,
-            new_doc
+            new_doc,
+            add_materials,
+            search_library
         ])
         .build(tauri::generate_context!())
         .expect("여백을 시작하지 못했습니다")

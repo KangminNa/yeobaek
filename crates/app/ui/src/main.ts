@@ -16,6 +16,7 @@ import * as backend from "./backend";
 import { contextMarks, setContextMarks } from "./context-mark";
 import type { Edit } from "./input";
 import { purposeForm, renderCards, renderContext, renderNow, renderPrevious, renderPurpose, renderTurns } from "./panel";
+import { createLibrary } from "./library";
 import { recorder } from "./recorder";
 import { createSetup } from "./setup";
 import { createWriter } from "./write";
@@ -390,6 +391,8 @@ $("ask").addEventListener("submit", (e) => {
 window.addEventListener("beforeunload", (e) => {
   if (dirty) e.preventDefault();
 });
+
+createLibrary($("library"), { notice });
 
 const setup = createSetup($("setup"), {
   openPath,

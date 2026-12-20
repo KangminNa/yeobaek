@@ -34,6 +34,15 @@
           <h2>모은 것</h2>
           <div id="cards"><p class="muted">글을 열면 모은 자료가 여기에 쌓입니다.</p></div>
         </section>
+        <section id="library">
+          <h2>서재 <button id="library-add" type="button" class="link">자료 넣기</button></h2>
+          <form id="library-search" class="library-search">
+            <input id="library-query" type="search" placeholder="서재에서 찾기 (자료, 내 글, 지난 대화)" aria-label="서재에서 찾기" />
+            <button type="submit">찾기</button>
+          </form>
+          <p id="library-status" class="muted small"></p>
+          <div id="library-hits"></div>
+        </section>
         <section id="previous-section" hidden>
           <h2>지난 세션</h2>
           <div id="previous"></div>

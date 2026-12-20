@@ -76,6 +76,18 @@ ul.cards { list-style: none; padding: 0; margin: 0; }
 .card blockquote { margin: 6px 0 2px; padding-left: 8px; border-left: 2px solid var(--rule); }
 .card .url { color: var(--muted); font-size: 11px; overflow-wrap: anywhere; user-select: text; }
 
+.library-search { display: flex; gap: 6px; margin-bottom: 4px; }
+.library-search input { flex: 1; min-width: 0; padding: 3px 6px; font: inherit; border: 1px solid var(--rule); border-radius: 4px; }
+.library-search button { white-space: nowrap; }
+#library-status:empty { display: none; }
+ul.hits { list-style: none; padding: 0; margin: 0; }
+.hit { padding: 8px 0; border-top: 1px solid var(--rule); }
+.hit:first-child { border-top: 0; }
+.hit p + p { margin-top: 3px; }
+.hit .kind { color: var(--muted); }
+.hit .snippet { user-select: text; }
+.hit .url { color: var(--muted); font-size: 11px; overflow-wrap: anywhere; user-select: text; }
+
 ol.turns { list-style: none; padding: 0; margin: 0 0 12px; }
 .turn { padding: 8px 0; border-top: 1px solid var(--rule); }
 .turn:first-child { border-top: 0; padding-top: 0; }

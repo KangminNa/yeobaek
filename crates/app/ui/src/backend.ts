@@ -222,3 +222,52 @@ export const make = (
 export const chatView = (cursor: number | null) => invoke<ChatView>("chat_view", { cursor });
 export const ask = (question: string, cursor: number | null, exclude: string[]) =>
   invoke<Turn>("ask", { question, cursor, exclude });
+
+// 서재 검색(library::search)
+
+export type HitKind = "material" | "writing" | "session";
+
+/** 서재에서 찾은 조각 하나 */
+export interface Hit {
+  kind: HitKind;
+  /** 자료: 파일 이름, 글: 제목, 대화: 프로젝트 이름 */
+  title: string;
+  /** 서재 안 경로 */
+  locator: string;
+  page: number | null;
+  /** 대화: 말한 시각과 사람 */
+  at_ms: number | null;
+  speaker: "user" | "model" | null;
+  text: string;
+  snippet: string;
+  score: number;
+}
+
+export interface Reindexed {
+  read: number;
+  unchanged: number;
+  removed: number;
+  failed: string[];
+}
+
+export interface MaterialsAdded {
+  added: { path: string; existed: boolean }[];
+  failed: string[];
+  indexed: Reindexed;
+}
+
+/** 서재에 넣을 자료 파일들을 고른다(경로만. 복사와 읽기는 앱이 한다) */
+export async function pickMaterials(): Promise<string[]> {
+  const picked = await open({
+    multiple: true,
+    directory: false,
+    filters: [{ name: "자료", extensions: ["pdf", "docx", "txt", "md", "markdown", "csv", "tsv", "html", "htm"] }],
+  });
+  if (picked === null) return [];
+  return Array.isArray(picked) ? picked : [picked];
+}
+
+export const addMaterials = (paths: string[]) => invoke<MaterialsAdded>("add_materials", { paths });
+export const searchLibrary = (query: string) => invoke<Hit[]>("search_library", { query });
+export const onLibraryIndexed = (f: (r: Reindexed) => void) =>
+  listen<Reindexed>("library-indexed", (e) => f(e.payload));

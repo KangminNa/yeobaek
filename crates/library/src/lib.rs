@@ -14,8 +14,10 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 
 pub mod claude_code;
+pub mod extract;
 pub mod redact;
 pub mod root;
+pub mod search;
 
 /// 뿌리 아래 폴더
 pub const DIRS: [&str; 3] = ["글", "자료", "세션"];
@@ -111,7 +113,7 @@ pub struct Imported {
 
 /// 서재 색인
 pub struct Index {
-    conn: Connection,
+    pub(crate) conn: Connection,
 }
 
 impl Index {
@@ -285,19 +287,30 @@ pub fn content_hash(bytes: &[u8]) -> String {
     blake3::hash(bytes).to_hex().to_string()
 }
 
-// docs_fts는 trigram 토크나이저를 쓴다. 기본(unicode61)은 공백으로 자르므로
+// chunks_fts, turns_fts는 trigram 토크나이저를 쓴다. 기본(unicode61)은 공백으로 자르므로
 // "인코딩에서"에서 "인코딩"을 못 찾는다. trigram은 세 글자 미만 검색어를 못 쓰니
 // 두 글자 낱말("모델")은 따로 처리해야 한다(6단계에서 결정).
 const INDEX_SCHEMA: &str = r#"
-CREATE TABLE IF NOT EXISTS docs (
-    hash         TEXT    PRIMARY KEY,
-    path         TEXT    NOT NULL,
-    origin_path  TEXT,
-    kind         TEXT    NOT NULL,
-    added_at     INTEGER NOT NULL,
-    extracted_at INTEGER
+-- 색인한 파일(서재 뿌리에서 본 경로, `/`로 잇는다). 크기와 고친 시각이 같으면 다시 읽지 않는다
+CREATE TABLE IF NOT EXISTS files (
+    path       TEXT    PRIMARY KEY,
+    hash       TEXT    NOT NULL,
+    kind       TEXT    NOT NULL,
+    origin     TEXT    NOT NULL CHECK (origin IN ('material', 'writing')),
+    size       INTEGER NOT NULL,
+    mtime      INTEGER NOT NULL,
+    indexed_at INTEGER NOT NULL,
+    error      TEXT
 );
-CREATE VIRTUAL TABLE IF NOT EXISTS docs_fts USING fts5(text, title, tokenize = 'trigram');
+-- 파일을 문단 묶음으로 나눈 조각. 검색 결과의 단위(쪽 번호와 함께)
+CREATE TABLE IF NOT EXISTS chunks (
+    id   INTEGER PRIMARY KEY,
+    path TEXT    NOT NULL,
+    page INTEGER,
+    text TEXT    NOT NULL
+);
+CREATE INDEX IF NOT EXISTS chunks_path ON chunks (path);
+CREATE VIRTUAL TABLE IF NOT EXISTS chunks_fts USING fts5(text, tokenize = 'trigram');
 
 -- 가져온 세션 발화. 누가 한 말인지 섞지 않는다. uid는 원래 기록의 줄 id(다시 가져와도 한 번만)
 CREATE TABLE IF NOT EXISTS turns (
@@ -325,14 +338,27 @@ CREATE TABLE IF NOT EXISTS imports (
 
 /// 서재 색인을 연다. 동기화 폴더가 아닌 로컬 디스크 경로를 줄 것
 pub fn open_index(path: &Path) -> rusqlite::Result<Connection> {
-    let conn = Connection::open(path)?;
-    conn.execute_batch(INDEX_SCHEMA)?;
-    Ok(conn)
+    prepare(Connection::open(path)?)
 }
 
 pub fn open_index_in_memory() -> rusqlite::Result<Connection> {
-    let conn = Connection::open_in_memory()?;
+    prepare(Connection::open_in_memory()?)
+}
+
+/// 색인 스키마 판. 색인은 다시 만들 수 있으므로 판이 오르면 자료 쪽 표를 지우고 새로 만든다
+/// (가져온 대화 `turns`, `imports`는 둔다: 원래 기록이 지워졌을 수 있다)
+const INDEX_VERSION: i64 = 2;
+
+fn prepare(conn: Connection) -> rusqlite::Result<Connection> {
+    let v: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    if v < INDEX_VERSION {
+        conn.execute_batch(
+            "DROP TABLE IF EXISTS docs; DROP TABLE IF EXISTS docs_fts; \
+             DROP TABLE IF EXISTS files; DROP TABLE IF EXISTS chunks; DROP TABLE IF EXISTS chunks_fts;",
+        )?;
+    }
     conn.execute_batch(INDEX_SCHEMA)?;
+    conn.execute_batch(&format!("PRAGMA user_version = {INDEX_VERSION}"))?;
     Ok(conn)
 }
 
@@ -361,13 +387,13 @@ mod tests {
     fn korean_substring_search_works() {
         let db = open_index_in_memory().unwrap();
         db.execute(
-            "INSERT INTO docs_fts (text, title) VALUES (?1, ?2)",
-            ["이 글은 그 원인을 위치 인코딩에서 찾는다.", "초안"],
+            "INSERT INTO chunks_fts (text) VALUES (?1)",
+            ["이 글은 그 원인을 위치 인코딩에서 찾는다."],
         )
         .unwrap();
         let n: i64 = db
             .query_row(
-                "SELECT count(*) FROM docs_fts WHERE docs_fts MATCH ?1",
+                "SELECT count(*) FROM chunks_fts WHERE chunks_fts MATCH ?1",
                 ["인코딩"],
                 |r| r.get(0),
             )

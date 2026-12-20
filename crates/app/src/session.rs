@@ -100,6 +100,10 @@ pub struct Session {
     pub(crate) prov: Provenance,
     /// 이번에 받은 써줘 미리보기, 요청 번호 → 글. 넣을 때 같은 글인지 확인한다(없으면 기록에서 찾는다)
     pub(crate) previews: HashMap<i64, String>,
+    /// 지금 맥락에 들어갈 서재 조각. 앱이 색인에서 찾아 넣는다([`crate::library`])
+    pub(crate) library: Vec<yeobaek_library::search::Hit>,
+    /// 차면 보내기 때가 되었다: 서재에서 모델 없이 찾을 것. 두뇌 한도에 걸려 보내지 않을 때도 채운다
+    pub(crate) library_due: Option<crate::library::LibraryAsk>,
 }
 
 impl Session {
@@ -158,6 +162,8 @@ impl Session {
             out_of_sync: false,
             known: keyword::keywords(text).into_iter().collect(),
             since: BTreeMap::new(),
+            library: Vec::new(),
+            library_due: None,
             session: None,
             prov: Provenance::unknown(text),
             previews: HashMap::new(),
@@ -420,6 +426,14 @@ impl Session {
         self.store
             .append_event(clock.now_ms, kind::TRIGGER, &reason.to_string())
             .map_err(|e| format!("기록하지 못했습니다: {e}"))?;
+        // 서재는 컴퓨터 안이라 두뇌 한도와 상관없이 찾는다
+        let now = self.now(clock)?;
+        let anchor = self.anchor(&now);
+        self.library_due = Some(crate::library::LibraryAsk {
+            terms: now.focus.clone(),
+            anchor: anchor.clone(),
+            reason: reason.clone(),
+        });
         if hold.is_some() {
             self.trigger.last_call_ms = Some(clock.now_ms);
             return Ok(None);
@@ -435,7 +449,6 @@ impl Session {
             .skip(paras.len().saturating_sub(RECENT_PARAGRAPHS))
             .cloned()
             .collect();
-        let now = self.now(clock)?;
         // 망설인 곳은 문장(본문에 있는 글)으로만 보낸다. 지운 표현은 컴퓨터 밖으로 나가지 않는다
         let mut focus: Vec<String> = Vec::new();
         for h in &now.hesitations {
@@ -459,12 +472,18 @@ impl Session {
             packet,
             draft: doc,
             reason,
-            anchor: focus
-                .first()
-                .cloned()
-                .or_else(|| recent.last().cloned())
-                .unwrap_or_default(),
+            anchor,
         }))
+    }
+
+    /// 카드를 만든 계기 문단: 망설인 문장, 없으면 사람이 쓴 마지막 문단
+    fn anchor(&self, now: &Now) -> String {
+        now.hesitations
+            .iter()
+            .map(|h| h.sentence.clone())
+            .find(|s| !s.trim().is_empty())
+            .or_else(|| paragraphs(&self.human_doc()).last().cloned())
+            .unwrap_or_default()
     }
 
     /// 호출 기준: 결정, 지난 호출 뒤 신호 종류별 개수, 보내지 않은 이유
@@ -644,7 +663,7 @@ fn signal_name(s: &Signal) -> &'static str {
 }
 
 /// 값 하나짜리 enum의 serde 이름("evidence", "new")
-fn enum_name<T: Serialize>(v: &T) -> String {
+pub(crate) fn enum_name<T: Serialize>(v: &T) -> String {
     serde_json::to_value(v)
         .ok()
         .and_then(|v| v.as_str().map(str::to_string))
