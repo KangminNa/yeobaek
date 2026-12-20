@@ -175,3 +175,20 @@ ol.turns { list-style: none; padding: 0; margin: 0 0 12px; }
 .new-form[hidden] { display: none; }
 .new-form input { padding: 3px 6px; font: inherit; border: 1px solid var(--rule); border-radius: 4px; }
 .bar .saved + button { margin-left: 4px; }
+
+/* 검토 보기: 여백의 점(● 반박 있음, ○ 견딘 주장), 주장 문장의 옅은 밑줄, 패널의 반박 */
+.editor .cm-gutters { background: none; border: 0; }
+.editor .cm-claim-gutter .cm-gutterElement { padding: 0 4px; cursor: pointer; color: var(--ink); font-size: 11px; }
+.claim-dot.held { color: var(--muted); }
+.editor .cm-claim { text-decoration: underline dotted var(--muted); text-underline-offset: 4px; }
+.editor .cm-claim-held { text-decoration-style: dotted; text-decoration-color: var(--rule); }
+#review-toggle[aria-pressed="true"] { background: var(--ink); color: #fff; border-color: var(--ink); }
+ul.claims { list-style: none; padding: 0; margin: 0; }
+.claim { padding: 10px 0; border-top: 1px solid var(--rule); }
+.claim:first-child { border-top: 0; padding-top: 0; }
+.claim .verdict { color: var(--muted); }
+.claim[data-holds="false"] .verdict { color: var(--ink); font-weight: 600; }
+.claim blockquote { margin: 4px 0 6px; padding-left: 8px; border-left: 2px solid var(--rule); }
+.claim .kind { color: var(--muted); }
+.claim .condition { margin-top: 4px !important; }
+.claim.picked { outline: 1px solid var(--ink); outline-offset: 4px; }

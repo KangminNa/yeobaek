@@ -432,6 +432,12 @@ impl Session {
             out.push((item("cards", label, false), part("cards", body)));
         }
 
+        // 검토 보기를 켰으면 반박과 견딘 주장(본문의 그 문장에 표시된다)
+        for (it, p) in self.review_context()? {
+            let body = keep_tail(&p.body, MAX_PART_CHARS);
+            out.push((it, Some(ContextPart { body, ..p })));
+        }
+
         // 서재에서 찾은 조각(자료, 내 다른 글, 지난 대화). 앱이 쓰는 곳 문단으로 찾아 넣어 둔다
         // 이미 카드가 된 곳은 "모은 자료"로 들어가므로 뺀다
         let carded = self.store.card_locators().map_err(err)?;

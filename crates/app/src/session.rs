@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 use yeobaek_brain::proxy::Routed;
 use yeobaek_brain::{BrainError, CollectPacket, Gathered};
 use yeobaek_core::card::{Card, CardStatus, Source};
+use yeobaek_core::claim::Mark;
 use yeobaek_core::edit::{Edit, Tracker, Via};
 use yeobaek_core::keyword;
 use yeobaek_core::now::{self, Now};
@@ -26,6 +27,8 @@ use yeobaek_store::{CardRow, SpanRow, Store, kind};
 pub const MAX_NEW_KEYWORDS: usize = 3;
 /// 묶음에 넣는 최근 문단 수
 pub const RECENT_PARAGRAPHS: usize = 3;
+/// 글을 열 때 기록에서 읽는 신호 수(망설인 흔적을 찾으려고)
+pub const MAX_MARKS: usize = 1_000;
 
 /// 화면에 돌려주는 상태. 패널(5단계)이 이것을 그린다
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
@@ -40,6 +43,8 @@ pub struct Status {
     pub now: Option<Now>,
     /// 모은 카드. "지금"과 같이 멈췄을 때만 채운다
     pub cards: Option<Vec<Card>>,
+    /// 검토 보기. 켰을 때, 멈췄을 때만 채운다
+    pub review: Option<crate::review::ReviewView>,
 }
 
 /// 차면 보내기 한 번에 두뇌로 갈 것과, 돌아왔을 때 쓸 것
@@ -104,6 +109,12 @@ pub struct Session {
     pub(crate) library: Vec<yeobaek_library::search::Hit>,
     /// 차면 보내기 때가 되었다: 서재에서 모델 없이 찾을 것. 두뇌 한도에 걸려 보내지 않을 때도 채운다
     pub(crate) library_due: Option<crate::library::LibraryAsk>,
+    /// 썼다 지운 흔적과 그 자리 문장(지난 세션 것 포함). 반박할 주장을 고를 때 망설임으로 센다
+    pub(crate) marks: Vec<Mark>,
+    /// 검토 보기를 켰다. 켰을 때만 반박을 부르고 보여준다
+    pub(crate) reviewing: bool,
+    /// 마지막으로 검토를 보낸 때
+    pub(crate) last_review: Option<u64>,
 }
 
 impl Session {
@@ -153,7 +164,6 @@ impl Session {
         let weights = Weights::default();
         Self {
             path: path.to_path_buf(),
-            store,
             tracker: Tracker::new(text, weights),
             trigger: TriggerState::default(),
             trigger_cfg: TriggerConfig::default(),
@@ -164,9 +174,13 @@ impl Session {
             since: BTreeMap::new(),
             library: Vec::new(),
             library_due: None,
+            marks: load_marks(&store),
+            reviewing: false,
+            last_review: None,
             session: None,
             prov: Provenance::unknown(text),
             previews: HashMap::new(),
+            store,
         }
     }
 
@@ -201,6 +215,11 @@ impl Session {
     /// 써줘 미리보기 글. 이번에 받은 것이 없으면 기록(made 이벤트)에서 찾는다
     pub(crate) fn preview_text(&self, make: i64) -> Option<String> {
         preview_text(&self.store, &self.previews, make)
+    }
+
+    /// 본문 사본이 편집기와 어긋났다(다시 맞출 때까지 자리를 믿을 수 없다)
+    pub(crate) fn is_out_of_sync(&self) -> bool {
+        self.out_of_sync
     }
 
     pub fn path(&self) -> &Path {
@@ -354,7 +373,24 @@ impl Session {
             } else {
                 kind::SIGNAL
             };
-            rows.push((at, k, json!({ "signal": s, "weight": w }).to_string()));
+            let mut data = json!({ "signal": s, "weight": w });
+            // 망설인 자리의 문장을 같이 남긴다(반박할 주장의 망설임). 이 컴퓨터 밖으로 나가지 않는다
+            if let Signal::Deleted { text } = &s
+                && let Some(h) = self
+                    .tracker
+                    .hesitations()
+                    .iter()
+                    .rev()
+                    .find(|h| &h.deleted == text)
+                    .cloned()
+            {
+                data["sentence"] = json!(h.sentence);
+                self.marks.push(Mark {
+                    sentence: h.sentence,
+                    deleted: h.deleted,
+                });
+            }
+            rows.push((at, k, data.to_string()));
         }
         self.store
             .append_events(rows)
@@ -363,6 +399,12 @@ impl Session {
         if let Some(c) = idle {
             status.now = Some(self.now(c)?);
             status.cards = Some(self.cards()?);
+            if !self.out_of_sync {
+                self.note_edited_claims(c.now_ms)?;
+            }
+            if self.reviewing {
+                status.review = Some(self.review_view()?);
+            }
         }
         Ok(status)
     }
@@ -643,6 +685,7 @@ impl Session {
             out_of_sync: self.out_of_sync,
             now: None,
             cards: None,
+            review: None,
         }
     }
 
@@ -653,6 +696,23 @@ impl Session {
 }
 
 /// 신호 종류 이름(기록용). `Signal`의 serde 이름과 같다
+/// 기록에 남은 망설인 흔적(문장을 같이 남긴 것만). 최근 [`MAX_MARKS`]개
+fn load_marks(store: &Store) -> Vec<Mark> {
+    store
+        .recent_events(&[kind::SIGNAL], MAX_MARKS)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|e| {
+            let v: Value = serde_json::from_str(&e.data).ok()?;
+            (v["signal"]["kind"] == "deleted").then_some(())?;
+            Some(Mark {
+                sentence: v["sentence"].as_str()?.to_string(),
+                deleted: v["signal"]["text"].as_str()?.to_string(),
+            })
+        })
+        .collect()
+}
+
 fn doc_hash(text: &str) -> String {
     blake3::hash(text.as_bytes()).to_hex().to_string()
 }
@@ -732,10 +792,10 @@ pub fn db_path(file: &Path) -> Result<PathBuf, String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
-    fn session(text: &str) -> Session {
+    pub(crate) fn session(text: &str) -> Session {
         Session::with_store(
             Path::new("/없음/본문.txt"),
             Store::open_in_memory().unwrap(),
@@ -744,14 +804,14 @@ mod tests {
         )
     }
 
-    fn clock(now_ms: u64) -> Clock {
+    pub(crate) fn clock(now_ms: u64) -> Clock {
         Clock {
             now_ms,
             day_start_ms: 0,
         }
     }
 
-    fn edit(at: u64, pos: usize, del: &str, ins: &str, via: Via) -> Edit {
+    pub(crate) fn edit(at: u64, pos: usize, del: &str, ins: &str, via: Via) -> Edit {
         Edit {
             at_ms: at,
             pos,
@@ -977,7 +1037,7 @@ mod tests {
         base
     }
 
-    fn type_at_end(s: &mut Session, at: u64, text: &str) {
+    pub(crate) fn type_at_end(s: &mut Session, at: u64, text: &str) {
         let end = s.tracker.doc().encode_utf16().count();
         s.record(&[edit(at, end, "", text, Via::Type)], None)
             .unwrap();

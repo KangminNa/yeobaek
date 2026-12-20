@@ -7,6 +7,8 @@
 // 칸에 있는 동안 본문에 들어갈 문단을 옅게 표시한다.
 // AI 쓰기(write.ts): 빈 줄에서 Space, Mod-J, 글을 선택하면 뜨는 "AI" 버튼(또는 선택하고 `/`)으로 부른다.
 // 칸이 열려 있는 동안은 그 칸의 맥락 문단을 표시한다.
+// 검토 보기(켰을 때만): 앱이 멈출 때 주장을 검토하고, 반박 있는 주장(●)과 견딘 주장(○)을 여백에 점으로, 패널 "반박"에 글로 보인다.
+// 켜고 끈 것은 이 컴퓨터(localStorage)에 남아 다음에 열 때도 그대로다.
 
 import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
 import { EditorState } from "@codemirror/state";
@@ -15,7 +17,17 @@ import { EditorView, keymap, placeholder } from "@codemirror/view";
 import * as backend from "./backend";
 import { contextMarks, setContextMarks } from "./context-mark";
 import type { Edit } from "./input";
-import { purposeForm, renderCards, renderContext, renderNow, renderPrevious, renderPurpose, renderTurns } from "./panel";
+import {
+  purposeForm,
+  renderCards,
+  renderContext,
+  renderNow,
+  renderPrevious,
+  renderPurpose,
+  renderReview,
+  renderTurns,
+} from "./panel";
+import { claimMarks, setClaimMarks } from "./review-mark";
 import { createLibrary } from "./library";
 import { recorder } from "./recorder";
 import { createSetup } from "./setup";
@@ -53,6 +65,11 @@ function takeNotice(): string {
 }
 
 const isIdle = () => queue.length === 0 && Date.now() - lastInput >= IDLE_MS;
+
+/** 검토 보기를 켰다. 이 컴퓨터에 남긴다 */
+const REVIEW_KEY = "yeobaek.review";
+let reviewing = localStorage.getItem(REVIEW_KEY) === "1";
+const claims = claimMarks((hash) => pickClaim(hash));
 
 /** AI 쓰기 칸. 편집기를 만든 뒤에 만든다 */
 let writer: ReturnType<typeof createWriter> | null = null;
@@ -108,6 +125,7 @@ function newState(doc: string): EditorState {
       ]),
       EditorView.lineWrapping,
       contextMarks,
+      claims.extension(reviewing),
       EditorView.contentAttributes.of({ spellcheck: "false", lang: "ko" }),
       placeholder("여기에 씁니다. 문장은 당신이 씁니다."),
       EditorState.readOnly.of(!opened),
@@ -147,6 +165,7 @@ async function flush(idleAt: number | null) {
     if (st.out_of_sync) await backend.resync(view.state.doc.toString());
     if (st.now) renderNow($("now"), st.now);
     if (st.cards) renderCards($("cards"), st.cards);
+    if (st.review) showReview(st.review);
     notice(idleAt !== null ? takeNotice() : "");
   } catch (e) {
     queue = batch.concat(queue); // 다음에 다시 보낸다
@@ -194,6 +213,9 @@ async function openPath(path: string) {
     showChat(doc.chat.context);
     renderPrevious($("previous-section"), $("previous"), doc.chat.previous);
     $("ask").hidden = false;
+    $("review-toggle").hidden = false;
+    // 앱을 새로 켰으면 앱은 아직 검토 보기를 모른다. 이 컴퓨터에 남긴 대로 맞춘다
+    showReview(doc.review.on === reviewing ? doc.review : await backend.setReview(reviewing));
     notice("");
     view.focus();
   } catch (e) {
@@ -340,6 +362,36 @@ async function sendQuestion() {
   box.focus();
 }
 
+/** 검토 보기를 그린다: 패널 "반박"과 여백의 점. 끄면 둘 다 지운다 */
+function showReview(v: backend.ReviewView) {
+  $("review-section").hidden = !v.on;
+  $("review-toggle").setAttribute("aria-pressed", String(v.on));
+  if (v.on) renderReview($("claims"), $("review-status"), v);
+  view.dispatch({ effects: setClaimMarks.of(v.on ? v.claims.map((c) => ({ hash: c.hash, range: c.range, holds: c.holds })) : []) });
+}
+
+async function toggleReview() {
+  if (!opened) return;
+  reviewing = !reviewing;
+  localStorage.setItem(REVIEW_KEY, reviewing ? "1" : "0");
+  claims.toggle(view, reviewing);
+  try {
+    await flush(null); // 쓴 것까지 보고 고르게
+    showReview(await backend.setReview(reviewing));
+  } catch (e) {
+    notice(`검토 보기를 바꾸지 못했습니다: ${e}`);
+  }
+}
+
+/** 여백의 점을 누르면 패널의 그 주장으로 간다 */
+function pickClaim(hash: string) {
+  const li = [...$("claims").querySelectorAll<HTMLElement>(".claim")].find((l) => l.dataset.hash === hash);
+  if (!li) return;
+  $("claims").querySelectorAll(".picked").forEach((l) => l.classList.remove("picked"));
+  li.classList.add("picked");
+  li.scrollIntoView({ block: "nearest" });
+}
+
 function setDirty(d: boolean) {
   dirty = d;
   $("saved").textContent = opened ? (d ? "고침" : "저장됨") : "";
@@ -355,6 +407,19 @@ void backend
     if (!opened || !isIdle()) return; // 다음 멈춤에 record_edits가 카드를 함께 돌려준다
     try {
       renderCards($("cards"), await backend.listCards());
+    } catch {
+      // 다음 멈춤에 다시 그린다
+    }
+    notice(takeNotice());
+  })
+  .catch(() => undefined);
+
+void backend
+  .onReviewed(async (note) => {
+    if (note.error) pendingNotice = note.error;
+    if (!opened || !reviewing || !isIdle()) return; // 쓰는 중이면 다음 멈춤에 record_edits가 함께 돌려준다
+    try {
+      showReview(await backend.reviewView());
     } catch {
       // 다음 멈춤에 다시 그린다
     }
@@ -388,6 +453,7 @@ view.scrollDOM.addEventListener("scroll", () => writer?.place());
 window.addEventListener("resize", () => writer?.place());
 
 $("open").addEventListener("click", () => void openPicked());
+$("review-toggle").addEventListener("click", () => void toggleReview());
 $("purpose-edit").addEventListener("click", editPurpose);
 questionBox().addEventListener("focus", () => void refreshContext());
 // 칸 아래 칩도 칸의 일부다. 칸 밖을 누르거나 초점이 칸 밖으로 가면 표시를 끈다

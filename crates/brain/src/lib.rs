@@ -193,6 +193,70 @@ pub struct Collected {
     pub usage: Usage,
 }
 
+/// 검토(반박): 사용자의 주장을 틀렸다고 가정하고 검토한다(기획서 원칙 "모든 주장은 틀렸다고 가정하고 검토한다").
+///
+/// 대화와 같은 규칙이다: 두뇌로 가는 것은 목적, 고정한 결정, 검토할 주장, 화면에 보인 맥락 항목뿐이다.
+/// 답은 차단 함수를 지난다(반박은 문장을 고쳐 주는 것이 아니다). 초안 전체(`draft`)는 비교용이고 두뇌로 가지 않는다
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct ReviewRequest {
+    pub purpose: String,
+    pub pins: Vec<String>,
+    /// 검토할 주장(사람이 쓴 문장). 두뇌는 1번부터 번호로 가리킨다
+    pub claims: Vec<String>,
+    pub context: Vec<ContextPart>,
+    /// 차단 함수 비교용. 두뇌로 가지 않는다
+    #[serde(skip)]
+    pub draft: String,
+}
+
+/// 반박의 종류(기획서: 반례, 숨은 전제, 다른 설명, 과한 일반화, 흐린 정의)
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PointKind {
+    Counterexample,
+    HiddenPremise,
+    Alternative,
+    Overgeneralization,
+    VagueDefinition,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Point {
+    pub kind: PointKind,
+    pub text: String,
+}
+
+/// 주장 하나의 검토
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Critique {
+    /// 주장 번호(1부터)
+    pub claim: usize,
+    /// 결정적인 반박을 찾지 못했다(견딘 주장)
+    pub holds: bool,
+    pub points: Vec<Point>,
+    /// "당신이 맞으려면": 이 주장이 맞으려면 참이어야 하는 조건
+    pub conditions: Vec<String>,
+}
+
+/// 검토의 날것 답
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Reviewed {
+    pub critiques: Vec<Critique>,
+    pub usage: Usage,
+}
+
+/// 차단 함수를 지난 검토
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Judged {
+    /// 주장 번호마다 하나. 걸러서 남은 것이 없는 검토는 빠진다
+    pub critiques: Vec<Critique>,
+    /// 걸러 낸 글과 이유
+    pub blocked: Vec<(String, BlockReason)>,
+    pub usage: Usage,
+}
+
 /// 두뇌는 수집 스레드로 옮겨 다닌다(앱이 잠금 밖에서 부른다)
 pub trait Brain: Send {
     /// 회사 이름. 사용량 기록의 `brain` 칸
@@ -205,6 +269,12 @@ pub trait Brain: Send {
     fn ask(&mut self, req: &AskRequest) -> Result<Reply, BrainError>;
     /// 써줘. 밖에서는 [`make`]로 부른다
     fn make(&mut self, req: &MakeRequest) -> Result<Made, BrainError>;
+    /// 검토(반박). 밖에서는 [`review`]로 부른다
+    fn review(&mut self, _req: &ReviewRequest) -> Result<Reviewed, BrainError> {
+        Err(BrainError::Unavailable(
+            "이 두뇌는 검토를 하지 않습니다".into(),
+        ))
+    }
 }
 
 /// 차단 함수를 지난 답
@@ -368,6 +438,61 @@ pub fn ask(
     })
 }
 
+/// 검토 + 차단 함수. 반박과 조건을 하나씩 거른다(주장을 되풀이하거나 고쳐 쓴 글, 너무 긴 글).
+/// 없는 번호, 같은 번호의 두 번째 검토, 남은 글이 없는 검토는 버린다
+pub fn review(
+    brain: &mut dyn Brain,
+    req: &ReviewRequest,
+    cfg: &GuardConfig,
+) -> Result<Judged, BrainError> {
+    let reply = brain.review(req)?;
+    let mut out = Judged {
+        usage: reply.usage,
+        ..Default::default()
+    };
+    let mut pass = |kind: ItemKind, text: String| -> Option<String> {
+        let mut v = guard::filter(&req.draft, vec![Item { kind, text }], cfg);
+        if let Some((item, why)) = v.blocked.pop() {
+            out.blocked.push((item.text, why));
+            return None;
+        }
+        v.kept
+            .pop()
+            .map(|i| i.text)
+            .filter(|t| !t.trim().is_empty())
+    };
+    let mut done: Vec<Critique> = Vec::new();
+    for c in reply.critiques {
+        if c.claim == 0 || c.claim > req.claims.len() || done.iter().any(|d| d.claim == c.claim) {
+            continue;
+        }
+        let points: Vec<Point> = c
+            .points
+            .into_iter()
+            .filter_map(|p| {
+                pass(ItemKind::Counter, p.text).map(|text| Point { kind: p.kind, text })
+            })
+            .collect();
+        let conditions: Vec<String> = c
+            .conditions
+            .into_iter()
+            .filter_map(|t| pass(ItemKind::Check, t))
+            .collect();
+        // 반박이 모두 걸러졌으면 "견디지 못함"을 보여줄 근거가 없다
+        if points.is_empty() && (conditions.is_empty() || !c.holds) {
+            continue;
+        }
+        done.push(Critique {
+            claim: c.claim,
+            holds: c.holds,
+            points,
+            conditions,
+        });
+    }
+    out.critiques = done;
+    Ok(out)
+}
+
 /// 써줘 + 출처 확인. 빈 답은 형식 오류다(미리보기로 띄울 것이 없다).
 ///
 /// 찾아 쓰기(`research`)면 출처마다 이번 검색 결과에 있던 주소인지, `check`(링크, 인용 구절)를 지나는지 본다.
@@ -485,6 +610,75 @@ fn renumber(text: &str, map: &[Option<usize>]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn review_filters_echoes_and_bad_claims() {
+        let claims = vec![
+            "긴 문맥에서 모델은 가운데에 놓인 정보를 거의 쓰지 못한다고 이 글은 주장한다."
+                .to_string(),
+            "그래서 중요한 정보는 늘 앞이나 뒤에 두어야 한다고 본다.".to_string(),
+        ];
+        let req = ReviewRequest {
+            claims: claims.clone(),
+            draft: claims.join(" "),
+            ..Default::default()
+        };
+        let mut brain = mock::MockBrain::default();
+        let judged = review(&mut brain, &req, &GuardConfig::default()).unwrap();
+        assert_eq!(judged.critiques.len(), 2);
+        let first = &judged.critiques[0];
+        assert!(!first.holds);
+        assert_eq!(first.points.len(), 1, "주장을 되풀이한 반박은 걸러진다");
+        assert_eq!(first.points[0].kind, PointKind::Alternative);
+        assert_eq!(judged.blocked.len(), 1);
+        assert!(judged.critiques[1].holds);
+
+        struct Odd;
+        impl Brain for Odd {
+            fn name(&self) -> &str {
+                "odd"
+            }
+            fn model(&self) -> &str {
+                "odd"
+            }
+            fn collect(&mut self, _: &CollectPacket) -> Result<Collected, BrainError> {
+                unreachable!()
+            }
+            fn ask(&mut self, _: &AskRequest) -> Result<Reply, BrainError> {
+                unreachable!()
+            }
+            fn make(&mut self, _: &MakeRequest) -> Result<Made, BrainError> {
+                unreachable!()
+            }
+            fn review(&mut self, _: &ReviewRequest) -> Result<Reviewed, BrainError> {
+                let c = |claim, holds, points: Vec<Point>| Critique {
+                    claim,
+                    holds,
+                    points,
+                    conditions: vec![],
+                };
+                let p = || Point {
+                    kind: PointKind::Counterexample,
+                    text: "반례가 있을 수 있습니다.".into(),
+                };
+                Ok(Reviewed {
+                    critiques: vec![
+                        c(0, false, vec![p()]),
+                        c(3, false, vec![p()]),
+                        c(1, false, vec![]),
+                        c(2, false, vec![p()]),
+                        c(2, true, vec![p()]),
+                    ],
+                    usage: Usage::default(),
+                })
+            }
+        }
+        let judged = review(&mut Odd, &req, &GuardConfig::default()).unwrap();
+        // 없는 번호(0, 3), 남은 글이 없는 반박(1), 같은 번호의 두 번째(2)는 버린다
+        assert_eq!(judged.critiques.len(), 1);
+        assert_eq!(judged.critiques[0].claim, 2);
+        assert!(!judged.critiques[0].holds);
+    }
     use crate::mock::MockBrain;
 
     /// 링크와 구절 확인을 늘 통과시킨다(검색 결과 대조는 그대로 한다)

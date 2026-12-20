@@ -25,7 +25,7 @@ const assert = require('assert');
         if (cmd === 'setup_view') throw '시험';
         if (cmd === 'plugin:event|listen') return 1;
         if (cmd === 'open_doc')
-          return { path: args.path, text: '서론.', now, cards: [], chat: { turns: [], previous: null, context: [] }, purpose: { kind: 'paper', fields: [], version: 0, layouts: { paper: [], essay: [] } } };
+          return { review: { on: false, claims: [], waiting: 0 }, path: args.path, text: '서론.', now, cards: [], chat: { turns: [], previous: null, context: [] }, purpose: { kind: 'paper', fields: [], version: 0, layouts: { paper: [], essay: [] } } };
         if (cmd === 'save_doc') {
           await new Promise((r) => setTimeout(r, window.__saveDelay));
           if (window.__saveFails) throw '디스크가 가득 찼습니다';

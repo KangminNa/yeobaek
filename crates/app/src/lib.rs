@@ -3,6 +3,7 @@
 
 pub mod collect;
 pub mod library;
+pub mod review;
 pub mod session;
 pub mod setup;
 pub mod talk;
@@ -29,6 +30,7 @@ use yeobaek_library::search::{Added, Hit, Reindexed};
 use yeobaek_library::{Imported, Index, Library, claude_code};
 
 use crate::collect::Collector;
+use crate::review::{PendingReview, ReviewView};
 use crate::session::{Clock, Pending, PurposeView, Session, Status, now_ms};
 use crate::setup::{KeySaved, SetupView};
 use crate::talk::{ChatView, ContextItem, Turn};
@@ -56,6 +58,8 @@ struct AppState {
     closing: AtomicU64,
     /// 화면이 닫기 물음을 받았다(살아 있다). 받지 않으면 앱이 대신 저장한다
     close_acked: AtomicBool,
+    /// 검토 보기를 켰다(앱 전체. 다른 글을 열어도 그대로)
+    reviewing: AtomicBool,
 }
 
 impl AppState {
@@ -386,6 +390,7 @@ struct Opened {
     now: Now,
     cards: Vec<Card>,
     chat: ChatView,
+    review: ReviewView,
 }
 
 #[derive(Serialize)]
@@ -417,8 +422,10 @@ fn open_doc(path: PathBuf, app: AppHandle, state: State<'_, AppState>) -> Result
     if let Some(old) = guard.as_mut() {
         old.end_session(c.now_ms)?;
     }
-    let opened = Session::open(&path).and_then(|(session, text)| {
+    let opened = Session::open(&path).and_then(|(mut session, text)| {
+        session.set_reviewing(state.reviewing.load(Ordering::SeqCst));
         let opened = Opened {
+            review: session.review_view()?,
             path: path.display().to_string(),
             text,
             purpose: session.purpose_view()?,
@@ -542,7 +549,7 @@ fn record_edits(
     state: State<'_, AppState>,
 ) -> Result<Status, String> {
     let c = clock();
-    let (mut status, pending, due) = with_session(&state, |s| {
+    let (mut status, pending, due, review) = with_session(&state, |s| {
         let mut status = s.record(&edits, idle.then_some(c))?;
         let pending = if idle {
             s.take_collect(c, state.collector.hold(&today()))?
@@ -554,7 +561,12 @@ fn record_edits(
             status.weight = 0.0;
             status.now = Some(s.now(c)?);
         }
-        Ok((status, pending, s.take_library_due()))
+        let review = if idle {
+            s.take_review(c, state.collector.review_hold(&today()), false)?
+        } else {
+            None
+        };
+        Ok((status, pending, s.take_library_due(), review))
     })?;
     // 서재 카드는 모델 없이 바로 만든다(색인이 바쁘면 이번은 건너뛴다)
     if let Some(ask) = due
@@ -581,9 +593,68 @@ fn record_edits(
         }
     }
     if let Some(p) = pending {
-        spawn_collect(app, state.collector.clone(), p);
+        spawn_collect(app.clone(), state.collector.clone(), p);
+    }
+    if let Some(r) = review {
+        spawn_review(app, state.collector.clone(), r);
     }
     Ok(status)
+}
+
+/// 검토 보기를 켜고 끈다. 켜면 바로 한 번 검토한다(쉬는 시간을 보지 않는다)
+#[tauri::command]
+fn set_review(on: bool, app: AppHandle, state: State<'_, AppState>) -> Result<ReviewView, String> {
+    state.reviewing.store(on, Ordering::SeqCst);
+    let mut guard = state.session.lock().map_err(|e| e.to_string())?;
+    let Some(s) = guard.as_mut() else {
+        return Ok(ReviewView {
+            on,
+            claims: vec![],
+            waiting: 0,
+        });
+    };
+    s.set_reviewing(on);
+    let pending = s.take_review(clock(), state.collector.review_hold(&today()), true)?;
+    let view = s.review_view()?;
+    drop(guard);
+    if let Some(r) = pending {
+        spawn_review(app, state.collector.clone(), r);
+    }
+    Ok(view)
+}
+
+#[tauri::command]
+fn review_view(state: State<'_, AppState>) -> Result<ReviewView, String> {
+    with_session(&state, |s| s.review_view())
+}
+
+/// 잠금 밖에서 검토를 부르고, 끝나면 세션을 다시 잠가 결과를 넣는다
+fn spawn_review(app: AppHandle, collector: Arc<Collector>, p: PendingReview) {
+    if !collector.start_review() {
+        return;
+    }
+    std::thread::spawn(move || {
+        let result = collector.review(&p.req, &today());
+        let state = app.state::<AppState>();
+        let added = state.session.lock().ok().and_then(|mut guard| {
+            let s = guard.as_mut().filter(|s| s.path() == p.path)?;
+            s.add_review(&p, &result, now_ms())
+                .inspect_err(|e| eprintln!("{e}"))
+                .ok()
+        });
+        collector.finish_review();
+        let error = match &result {
+            Err(e) => Some(format!("검토: {e}")),
+            Ok(_) => None,
+        };
+        let _ = app.emit(
+            "reviewed",
+            CollectedNote {
+                added: added.unwrap_or(0),
+                error,
+            },
+        );
+    });
 }
 
 /// 잠금 밖에서 두뇌를 부르고, 끝나면 세션을 다시 잠가 카드를 쌓는다
@@ -757,6 +828,7 @@ pub fn run() {
             may_exit: AtomicBool::new(false),
             closing: AtomicU64::new(0),
             close_acked: AtomicBool::new(false),
+            reviewing: AtomicBool::new(false),
         })
         .on_window_event(|window, event| {
             // 저장하지 않은 글을 묻지 않고 버리지 않는다: 닫기 전에 화면에 저장을 부탁한다
@@ -822,7 +894,9 @@ pub fn run() {
             search_library,
             close_ack,
             close_now,
-            close_cancel
+            close_cancel,
+            set_review,
+            review_view
         ])
         .build(tauri::generate_context!())
         .expect("여백을 시작하지 못했습니다")

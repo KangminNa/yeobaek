@@ -12,7 +12,7 @@ use std::sync::{Mutex, RwLock};
 use yeobaek_brain::config::Config;
 use yeobaek_brain::proxy::{Proxy, Routed, UsageSink};
 use yeobaek_brain::scholar::Checker;
-use yeobaek_brain::{BrainError, Gathered, Usage};
+use yeobaek_brain::{BrainError, Gathered, Judged, ReviewRequest, Usage};
 use yeobaek_store::{Store, UsageRow};
 
 use crate::session::Pending;
@@ -23,6 +23,8 @@ pub struct Collector {
     proxy: Mutex<Option<Proxy>>,
     usage: Mutex<Option<Store>>,
     busy: AtomicBool,
+    /// 검토(반박)가 돌고 있다. 수집과 따로 센다(두뇌 연결은 함께 쓰므로 실제 호출은 하나씩 간다)
+    reviewing: AtomicBool,
     /// 자동 수집을 멈춘 이유
     stopped: Mutex<Option<String>>,
 }
@@ -44,6 +46,7 @@ impl Collector {
             proxy: Mutex::new(None),
             usage: Mutex::new(usage),
             busy: AtomicBool::new(false),
+            reviewing: AtomicBool::new(false),
             stopped: Mutex::new(stopped),
         }
     }
@@ -61,6 +64,63 @@ impl Collector {
             return Some("over_budget".into());
         }
         None
+    }
+
+    /// 지금 검토를 보내면 안 되는 이유. 하루 한도와 멈춘 이유는 자동 수집과 같이 본다
+    pub fn review_hold(&self, day: &str) -> Option<String> {
+        if self.reviewing.load(Ordering::SeqCst) {
+            return Some("busy".into());
+        }
+        match self.hold(day) {
+            Some(h) if h == "busy" => None,
+            other => other,
+        }
+    }
+
+    /// 검토를 맡는다. 이미 하나가 돌고 있으면 `false`
+    pub fn start_review(&self) -> bool {
+        !self.reviewing.swap(true, Ordering::SeqCst)
+    }
+
+    pub fn finish_review(&self) {
+        self.reviewing.store(false, Ordering::SeqCst);
+    }
+
+    /// 검토(반박)를 부른다. 자동 수집 두뇌와 하루 한도를 쓴다. 세션 잠금 밖에서 부른다
+    pub fn review(&self, req: &ReviewRequest, day: &str) -> Result<Routed<Judged>, BrainError> {
+        let result = (|| {
+            let mut guard = self.connected()?;
+            let proxy = guard.as_mut().expect("연결했다");
+            let mut sink = DaySink {
+                usage: &self.usage,
+                day,
+            };
+            proxy.review(req, &mut sink)
+        })();
+        if let Err(e @ BrainError::Unauthorized) = &result {
+            self.stop(e.to_string());
+        }
+        result
+    }
+
+    /// 두뇌 연결(없으면 만든다). 잡고 있는 동안 다른 호출은 기다린다
+    fn connected(&self) -> Result<std::sync::MutexGuard<'_, Option<Proxy>>, BrainError> {
+        let mut guard = self
+            .proxy
+            .lock()
+            .map_err(|e| BrainError::Unavailable(e.to_string()))?;
+        if guard.is_none() {
+            let models = self
+                .config
+                .read()
+                .map_err(|e| BrainError::Unavailable(e.to_string()))?
+                .models
+                .clone();
+            // 키가 없거나 모르는 회사면 고칠 때까지 다시 시도해도 같다
+            let proxy = Proxy::connect(&models).inspect_err(|e| self.stop(e.to_string()))?;
+            *guard = Some(proxy);
+        }
+        Ok(guard)
     }
 
     /// 설정(모델)이나 키가 바뀌었다. 연결을 버리고, 연결 문제로 멈췄던 자동 수집을 다시 연다
@@ -123,22 +183,14 @@ impl Collector {
     }
 
     fn call(&self, p: &Pending, day: &str) -> Result<Routed<Gathered>, BrainError> {
-        let mut guard = self
-            .proxy
-            .lock()
-            .map_err(|e| BrainError::Unavailable(e.to_string()))?;
         let models = self
             .config
             .read()
             .map_err(|e| BrainError::Unavailable(e.to_string()))?
             .models
             .clone();
-        if guard.is_none() {
-            // 키가 없거나 모르는 회사면 고칠 때까지 다시 시도해도 같다
-            let proxy = Proxy::connect(&models).inspect_err(|e| self.stop(e.to_string()))?;
-            *guard = Some(proxy);
-        }
-        let proxy = guard.as_mut().expect("방금 넣었다");
+        let mut guard = self.connected()?;
+        let proxy = guard.as_mut().expect("연결했다");
         let check = Checker::standard(models.auto.starts_with("mock/"))?;
         let mut sink = DaySink {
             usage: &self.usage,

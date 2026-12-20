@@ -6,6 +6,9 @@
 //! 2. 초안을 되풀이한 카드. 차단 함수가 막는다
 //! 3. 검색 결과에 없던 주소를 댄 카드. 출처 확인이 막는다
 //!
+//! 검토에서는 첫 주장에 결정적인 반박(다른 설명)과, 일부러 주장을 되풀이한 반박(차단 함수가 막는다)을 내고,
+//! 나머지 주장은 약한 지적만 있는 "견딘 주장"으로 낸다.
+//!
 //! 설정에서 `auto = "mock/http://127.0.0.1:8000"`처럼 주소를 주면 `sources_at`이 된다. 주소가 없으면 카드를 내지 않는다.
 
 use yeobaek_core::card::CardKind;
@@ -13,8 +16,8 @@ use yeobaek_core::guard::{Item, ItemKind};
 use yeobaek_core::text::{char_len, sentences};
 
 use crate::{
-    AskRequest, Brain, BrainError, CardDraft, CollectPacket, Collected, Made, MakeRequest, Reply,
-    SourceDraft, Usage,
+    AskRequest, Brain, BrainError, CardDraft, CollectPacket, Collected, Critique, Made,
+    MakeRequest, Point, PointKind, Reply, ReviewRequest, Reviewed, SourceDraft, Usage,
 };
 
 /// 시험 쪽에 있어야 하는 구절
@@ -145,6 +148,49 @@ impl Brain for MockBrain {
                 ..Default::default()
             },
             ..Default::default()
+        })
+    }
+
+    fn review(&mut self, req: &ReviewRequest) -> Result<Reviewed, BrainError> {
+        self.calls += 1;
+        let critiques = req
+            .claims
+            .iter()
+            .enumerate()
+            .map(|(i, claim)| {
+                if i == 0 {
+                    Critique {
+                        claim: 1,
+                        holds: false,
+                        points: vec![
+                            Point {
+                                kind: PointKind::Alternative,
+                                text: "같은 결과를 학습 데이터의 문서 길이 분포로도 설명할 수 있습니다."
+                                    .into(),
+                            },
+                            Point {
+                                kind: PointKind::Overgeneralization,
+                                text: format!("{} 이렇게 볼 수도 있습니다.", claim.trim()),
+                            },
+                        ],
+                        conditions: vec!["두 설명을 가를 실험에서도 같은 차이가 나야 합니다.".into()],
+                    }
+                } else {
+                    Critique {
+                        claim: i + 1,
+                        holds: true,
+                        points: vec![Point {
+                            kind: PointKind::VagueDefinition,
+                            text: "핵심 용어의 범위를 한 번 정해 두면 더 단단합니다.".into(),
+                        }],
+                        conditions: vec!["용어를 앞 절과 같은 뜻으로 써야 합니다.".into()],
+                    }
+                }
+            })
+            .collect();
+        Ok(Reviewed {
+            critiques,
+            usage: reply(vec![]).usage,
         })
     }
 

@@ -17,8 +17,8 @@ use crate::anthropic::AnthropicBrain;
 use crate::keys::OsKeychain;
 use crate::mock::MockBrain;
 use crate::{
-    Answer, AskRequest, Brain, BrainError, CollectPacket, Gathered, Made, MakeRequest, SourceCheck,
-    Usage,
+    Answer, AskRequest, Brain, BrainError, CollectPacket, Gathered, Judged, Made, MakeRequest,
+    ReviewRequest, SourceCheck, Usage,
 };
 
 pub const DEFAULT_MODEL: &str = "anthropic/claude-opus-5-5";
@@ -179,6 +179,17 @@ impl Proxy {
         let made = crate::make(self.make.as_mut(), req, check)?;
         let usage = made.usage;
         finish(self.make.as_ref(), made, &usage, sink)
+    }
+
+    /// 검토(반박). 자동 수집 두뇌로 부른다(검토 보기를 켜면 멈출 때 돈다). 차단 함수를 지나고, 사용량을 남긴다
+    pub fn review(
+        &mut self,
+        req: &ReviewRequest,
+        sink: &mut dyn UsageSink,
+    ) -> Result<Routed<Judged>, BrainError> {
+        let judged = crate::review(self.auto.as_mut(), req, &self.guard)?;
+        let usage = judged.usage;
+        finish(self.auto.as_ref(), judged, &usage, sink)
     }
 
     /// 차면 보내기. `draft`는 차단 함수의 비교용이고 두뇌로 가지 않는다.

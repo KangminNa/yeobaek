@@ -26,7 +26,8 @@ use serde_json::json;
 use crate::keys::{KeyStore, Secret};
 use crate::scholar::{self, Indexes, Paper, Scholar};
 use crate::{
-    AskRequest, Brain, BrainError, CollectPacket, Collected, Made, MakeRequest, Reply, Usage, wire,
+    AskRequest, Brain, BrainError, CollectPacket, Collected, Made, MakeRequest, Reply,
+    ReviewRequest, Reviewed, Usage, wire,
 };
 
 /// 패널 답은 짧다. 생각(adaptive thinking)도 이 안에 들어가므로 넉넉히 둔다
@@ -120,6 +121,27 @@ impl AnthropicBrain {
             .block_on(async { self.client.messages().create(&params).await })
             .map_err(map_error)?;
         read(&message)
+    }
+
+    /// 검토: 구조화 출력으로 받는다(검색 없음)
+    fn judge(&mut self, user: String) -> Result<Reviewed, BrainError> {
+        let params =
+            MessageCreateParams::new(self.model.clone(), [MessageParam::user(user)], MAX_TOKENS)
+                .system(wire::REVIEW_SYSTEM)
+                .output_config(
+                    OutputConfig::new()
+                        .effort(self.effort.clone())
+                        .format(JsonOutputFormat::new(wire::review_schema())),
+                );
+        let message = self
+            .rt
+            .block_on(async { self.client.messages().create(&params).await })
+            .map_err(map_error)?;
+        stopped(&message)?;
+        Ok(Reviewed {
+            critiques: wire::parse_review(&final_text(&message))?,
+            usage: usage(&message),
+        })
     }
 
     /// 써줘: 그냥 쓰기는 형식 없이 글을 받는다. 찾아 쓰기는 웹 검색을 켜고 JSON(글 + 출처)을 받는다
@@ -364,6 +386,10 @@ impl Brain for AnthropicBrain {
         self.write(wire::make_message(req), req.research)
     }
 
+    fn review(&mut self, req: &ReviewRequest) -> Result<Reviewed, BrainError> {
+        self.judge(wire::review_message(req))
+    }
+
     fn ask(&mut self, req: &AskRequest) -> Result<Reply, BrainError> {
         self.call(wire::ask_message(req))
     }
@@ -575,6 +601,29 @@ mod tests {
         assert!(sent.get("fallbacks").is_none(), "다른 모델로 넘기지 않는다");
         let user = sent["messages"][0]["content"].to_string();
         assert!(user.contains("<purpose>") && user.contains("<question>"));
+    }
+
+    #[test]
+    fn review_sends_claims_with_review_schema() {
+        let text = r#"{"critiques":[{"claim":1,"holds":false,"points":[{"kind":"alternative","text":"문서 길이 분포로도 설명됩니다."}],"conditions":["위치만 바꾼 실험에서도 차이가 나야 합니다."]}]}"#;
+        let (url, server) = serve_once(200, message(text, "end_turn"));
+        let req = ReviewRequest {
+            claims: vec!["모델은 가운데 정보를 놓친다.".into()],
+            ..Default::default()
+        };
+        let got = brain(&url).review(&req).unwrap();
+        let sent = server.join().unwrap();
+        assert!(!got.critiques[0].holds);
+        assert_eq!(got.usage.output, 80);
+        assert!(sent["system"].to_string().contains("틀렸다고 가정"));
+        let schema = sent["output_config"]["format"]["schema"].to_string();
+        assert!(schema.contains("hidden_premise"), "{schema}");
+        assert!(sent.get("tools").is_none(), "검토는 검색하지 않는다");
+        assert!(
+            sent["messages"][0]["content"]
+                .to_string()
+                .contains("1. 모델은")
+        );
     }
 
     #[test]

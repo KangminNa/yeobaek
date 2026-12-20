@@ -1,17 +1,20 @@
-// 패널: 맨 위 "지금", 그 아래 "목적", "모은 것", "지난 세션", "대화".
+// 패널: 맨 위 "지금", 그 아래 "목적", "모은 것", "반박"(검토 보기를 켰을 때), "지난 세션", "대화".
 // 글 내용(낱말, 지운 표현, 목적)은 사용자가 쓴 것이라 늘 textContent로 넣는다(innerHTML 금지).
 // 이 모듈은 그리기만 한다. 언제 그릴지는 main.ts가 정한다(입력이 멈췄을 때만).
 
 import type {
   Card,
   CardKind,
+  ClaimView,
   ContextItem,
   Gate,
   ItemKind,
   Now,
+  PointKind,
   PurposeKind,
   PurposeView,
   Recap,
+  ReviewView,
   Turn,
 } from "./backend";
 
@@ -185,6 +188,54 @@ export function renderCards(target: HTMLElement, cards: Card[]) {
         ),
       ),
     ),
+  );
+}
+
+const POINT_TEXT: Record<PointKind, string> = {
+  counterexample: "반례",
+  hidden_premise: "숨은 전제",
+  alternative: "다른 설명",
+  overgeneralization: "과한 일반화",
+  vague_definition: "흐린 정의",
+};
+
+/** 검토 보기: 반박 있는 주장과 견딘 주장, 본문 차례대로. 주장은 사용자가 쓴 문장이라 textContent로만 넣는다 */
+export function renderReview(target: HTMLElement, status: HTMLElement, v: ReviewView) {
+  const open = v.claims.filter((c) => !c.holds).length;
+  const held = v.claims.length - open;
+  const parts: string[] = [];
+  if (v.claims.length) parts.push(`반박 있음 ${open} · 견딘 주장 ${held}`);
+  if (v.waiting) parts.push(`검토할 주장 ${v.waiting}개는 입력이 멈추면 봅니다`);
+  status.textContent = parts.join(" · ");
+  if (v.claims.length === 0) {
+    target.replaceChildren(
+      el(
+        "p",
+        { class: "muted" },
+        v.waiting
+          ? "중심적이면서 망설인 문장부터 틀렸다고 가정하고 검토합니다."
+          : "아직 검토할 주장이 없습니다. 목적과 이어지는 주장이나 썼다 지운 문장이 생기면 검토합니다.",
+      ),
+    );
+    return;
+  }
+  target.replaceChildren(el("ul", { class: "claims" }, ...v.claims.map(claimEl)));
+}
+
+function claimEl(c: ClaimView): HTMLElement {
+  return el(
+    "li",
+    { class: "claim", "data-hash": c.hash, "data-holds": String(c.holds) },
+    el("p", { class: "verdict" }, c.holds ? "○ 견딘 주장" : "● 반박 있음"),
+    el("blockquote", {}, c.sentence),
+    c.points.length
+      ? el(
+          "ul",
+          { class: "plain items" },
+          ...c.points.map((p) => el("li", {}, el("span", { class: "kind" }, POINT_TEXT[p.kind] ?? p.kind), " ", p.text)),
+        )
+      : null,
+    ...c.conditions.map((k) => el("p", { class: "condition" }, el("span", { class: "kind" }, "당신이 맞으려면"), " ", k)),
   );
 }
 

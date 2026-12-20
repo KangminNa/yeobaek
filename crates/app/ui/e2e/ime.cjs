@@ -17,7 +17,7 @@ const INITIAL = '주장 하나.';
       invoke: async (cmd, args) => {
         window.__calls.push({ cmd, args: JSON.parse(JSON.stringify(args ?? {})) });
         if (cmd === 'initial_path') return null;
-        if (cmd === 'open_doc') return { path: args.path, text: initial, chat: { turns: [], previous: null, context: [] } };
+        if (cmd === 'open_doc') return { review: { on: false, claims: [], waiting: 0 }, path: args.path, text: initial, chat: { turns: [], previous: null, context: [] } };
         if (cmd === 'plugin:dialog|open') return '/서재/글/첫 글/본문.txt';
         return { weight: 0, signals: 0, out_of_sync: false };
       },

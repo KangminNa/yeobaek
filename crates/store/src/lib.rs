@@ -38,6 +38,10 @@ pub mod kind {
     pub const AI_REWRITTEN: &str = "ai_rewritten";
     /// AI로 표시된 편집인데 미리보기와 글이 달라 출처를 모름으로 둠
     pub const AI_UNVERIFIED: &str = "ai_unverified";
+    /// 검토(반박) 요청: 고른 주장과 그 점수(망설임, 중심성). 이 이벤트 번호가 요청 번호다
+    pub const REVIEW: &str = "review";
+    /// 검토 답 또는 실패. `review`에 요청 번호
+    pub const REVIEWED: &str = "reviewed";
 }
 
 const SCHEMA: &str = r#"
@@ -149,6 +153,21 @@ pub struct CardRow {
     pub status: String,
     pub trigger_reason: String,
     pub created_at: u64,
+}
+
+/// claims 표의 한 줄(검토한 주장). 반박은 JSON 글
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ClaimRow {
+    pub sentence_hash: String,
+    pub sentence: String,
+    pub hesitation: f64,
+    pub centrality: f64,
+    /// `{"at","model","review","points","conditions"}`. 아직 답이 없으면 `None`
+    pub critique: Option<String>,
+    /// 견딘 주장인가. 검토하지 못했으면 `None`
+    pub survived: Option<bool>,
+    /// 검토 뒤 사용자가 문장을 고친 때
+    pub edited_after: Option<u64>,
 }
 
 /// events 표의 한 줄
@@ -378,6 +397,53 @@ impl Store {
         rows.collect()
     }
 
+    /// 검토한 주장을 넣는다. 같은 문장(해시)을 다시 검토하면 바꾼다
+    pub fn save_claim(&self, c: &ClaimRow) -> Result<()> {
+        self.conn.execute(
+            "INSERT OR REPLACE INTO claims (sentence_hash, sentence, hesitation, centrality, critique, \
+             survived, edited_after) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                c.sentence_hash,
+                c.sentence,
+                c.hesitation,
+                c.centrality,
+                c.critique,
+                c.survived,
+                c.edited_after.map(|t| t as i64)
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// 검토한 주장 모두, 넣은 차례대로
+    pub fn claims(&self) -> Result<Vec<ClaimRow>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT sentence_hash, sentence, hesitation, centrality, critique, survived, edited_after \
+             FROM claims ORDER BY rowid",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(ClaimRow {
+                sentence_hash: r.get(0)?,
+                sentence: r.get(1)?,
+                hesitation: r.get(2)?,
+                centrality: r.get(3)?,
+                critique: r.get(4)?,
+                survived: r.get(5)?,
+                edited_after: r.get::<_, Option<i64>>(6)?.map(|t| t.max(0) as u64),
+            })
+        })?;
+        rows.collect()
+    }
+
+    /// 검토한 문장이 본문에서 사라졌다(고쳐 씀). 처음 한 번만 적는다. 적었으면 `true`
+    pub fn mark_claim_edited(&self, hash: &str, at_ms: u64) -> Result<bool> {
+        let n = self.conn.execute(
+            "UPDATE claims SET edited_after = ?1 WHERE sentence_hash = ?2 AND edited_after IS NULL",
+            params![at_ms as i64, hash],
+        )?;
+        Ok(n > 0)
+    }
+
     /// 이미 카드에 있는 출처 주소들. 같은 자료를 두 번 쌓지 않으려고
     pub fn card_locators(&self) -> Result<Vec<String>> {
         let mut stmt = self.conn.prepare(
@@ -567,6 +633,27 @@ fn clamp(ms: u64) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn claims_are_saved_replaced_and_marked_edited_once() {
+        let s = Store::open_in_memory().unwrap();
+        let mut c = ClaimRow {
+            sentence_hash: "h1".into(),
+            sentence: "주장.".into(),
+            hesitation: 1.5,
+            centrality: 0.5,
+            ..Default::default()
+        };
+        s.save_claim(&c).unwrap();
+        c.critique = Some("{}".into());
+        c.survived = Some(true);
+        s.save_claim(&c).unwrap();
+        let got = s.claims().unwrap();
+        assert_eq!(got, vec![c]);
+        assert!(s.mark_claim_edited("h1", 10).unwrap());
+        assert!(!s.mark_claim_edited("h1", 20).unwrap());
+        assert_eq!(s.claims().unwrap()[0].edited_after, Some(10));
+    }
 
     #[test]
     fn cards_are_listed_newest_first_with_their_locators() {

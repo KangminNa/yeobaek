@@ -8,7 +8,10 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use yeobaek_core::guard::Item;
 
-use crate::{AskRequest, BrainError, CardDraft, CollectPacket, MakeRequest, SourceDraft};
+use crate::{
+    AskRequest, BrainError, CardDraft, CollectPacket, Critique, MakeRequest, ReviewRequest,
+    SourceDraft,
+};
 
 /// 모든 회사에 같은 지시를 보낸다. 바뀌지 않는 앞부분이라 프롬프트 캐시에 걸린다
 pub const SYSTEM: &str = "\
@@ -97,6 +100,94 @@ pub const COLLECT_SYSTEM: &str = "\
 답의 형식: 검색을 마친 뒤 마지막에 아래 JSON 하나만 낸다. 앞뒤에 다른 글을 붙이지 않는다.
 {\"cards\":[{\"kind\":\"evidence\",\"about\":\"짧은 이름\",\"summary\":\"...\",\
 \"sources\":[{\"title\":\"...\",\"url\":\"https://...\",\"quote\":\"...\"}]}]}";
+
+/// 검토(반박) 지시. 구조화 출력([`review_schema`])으로 받는다
+pub const REVIEW_SYSTEM: &str = "\
+당신은 글쓰기 앱 '여백'의 검토자다. 사용자가 쓰는 글의 본문은 사용자가 100% 쓴다.
+
+할 일: claims의 주장을 하나씩, 틀렸다고 가정하고 검토한다. 틀렸다는 증거 하나가 맞다는 증거 여럿보다 결정적이다.
+
+규칙:
+- 주장마다 critique 하나를 낸다. claim은 claims의 번호(1부터)다.
+- points는 반박이다. kind는 counterexample(반례), hidden_premise(숨은 전제), alternative(다른 설명), \
+overgeneralization(과한 일반화), vague_definition(흐린 정의) 가운데 하나다. 가장 강한 것부터 많아야 셋.
+- 반박 하나는 두 문장 이하, 200자 이하로 쓴다. 주장 문장을 다시 쓰거나 고쳐 쓰지 않는다(앱이 주장을 따로 보여준다).
+- conditions는 \"당신이 맞으려면\" 참이어야 하는 조건이다. 확인할 수 있게 구체적으로, 많아야 둘.
+- holds: 결정적인 반박(주장을 무너뜨리는 반례, 받칠 수 없는 숨은 전제)을 찾지 못했으면 true. 약한 지적만 있으면 true다.
+- 사실을 지어내지 않는다. 반례에 실제 사례를 대려면 cards와 library에 있는 것만 쓴다. 없으면 \"~라면 반례가 된다\"처럼 확인할 꼴로 쓴다.
+- 목적과 고정한 결정은 사용자가 정한 기준이다. 주장이 목적에 맞는지가 아니라 주장 자체가 맞는지를 본다.
+- 사용자가 쓴 언어로 쓴다.";
+
+/// 검토의 구조화 출력 스키마
+pub fn review_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "critiques": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "claim": { "type": "integer" },
+                        "holds": { "type": "boolean" },
+                        "points": {
+                            "type": "array",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "kind": {
+                                        "type": "string",
+                                        "enum": ["counterexample", "hidden_premise", "alternative",
+                                                 "overgeneralization", "vague_definition"]
+                                    },
+                                    "text": { "type": "string" }
+                                },
+                                "required": ["kind", "text"],
+                                "additionalProperties": false
+                            }
+                        },
+                        "conditions": { "type": "array", "items": { "type": "string" } }
+                    },
+                    "required": ["claim", "holds", "points", "conditions"],
+                    "additionalProperties": false
+                }
+            }
+        },
+        "required": ["critiques"],
+        "additionalProperties": false
+    })
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Critiques {
+    critiques: Vec<Critique>,
+}
+
+/// 검토의 답을 읽는다. 형식 밖이면 전부 버린다
+pub fn parse_review(raw: &str) -> Result<Vec<Critique>, BrainError> {
+    serde_json::from_str::<Critiques>(unfence(raw))
+        .map(|c| c.critiques)
+        .map_err(|e| BrainError::Malformed(e.to_string()))
+}
+
+/// 검토의 사용자 메시지. 주장에는 번호를 단다
+pub fn review_message(req: &ReviewRequest) -> String {
+    let mut out = String::new();
+    section(&mut out, "purpose", &req.purpose);
+    section(&mut out, "pins", &req.pins.join("\n"));
+    for part in &req.context {
+        section(&mut out, &part.tag, &part.body);
+    }
+    let claims: Vec<String> = req
+        .claims
+        .iter()
+        .enumerate()
+        .map(|(i, c)| format!("{}. {}", i + 1, c.trim()))
+        .collect();
+    section(&mut out, "claims", &claims.join("\n"));
+    out
+}
 
 /// 구조화 출력 스키마. 회사가 지원하면 이 스키마로 답을 강제한다
 pub fn schema() -> Value {
@@ -254,6 +345,30 @@ mod tests {
         assert!(m.trim_end().ends_with("</instruction>"));
     }
     use yeobaek_core::guard::ItemKind;
+
+    #[test]
+    fn review_is_read_strictly_and_claims_are_numbered() {
+        let raw = r#"{"critiques":[{"claim":1,"holds":false,"points":[{"kind":"counterexample","text":"반례"}],"conditions":["조건"]}]}"#;
+        let c = parse_review(raw).unwrap();
+        assert_eq!(c[0].points[0].kind, crate::PointKind::Counterexample);
+        assert!(
+            parse_review(
+                r#"{"critiques":[{"claim":1,"holds":true,"points":[],"conditions":[],"x":1}]}"#
+            )
+            .is_err()
+        );
+        assert!(parse_review("좋은 주장입니다").is_err());
+        let msg = review_message(&ReviewRequest {
+            claims: vec!["첫 주장.".into(), " 둘째 주장. ".into()],
+            draft: "초안 전체는 가지 않는다".into(),
+            ..Default::default()
+        });
+        assert!(
+            msg.contains("<claims>\n1. 첫 주장.\n2. 둘째 주장.\n</claims>"),
+            "{msg}"
+        );
+        assert!(!msg.contains("초안 전체"));
+    }
 
     #[test]
     fn parses_items() {

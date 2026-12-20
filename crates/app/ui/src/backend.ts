@@ -61,6 +61,33 @@ export interface Status {
   now: Now | null;
   /** "지금"과 같이 멈췄을 때만 온다 */
   cards: Card[] | null;
+  /** 검토 보기. 켰을 때, 멈췄을 때만 온다 */
+  review: ReviewView | null;
+}
+
+// 검토 보기(review.rs)
+
+export type PointKind = "counterexample" | "hidden_premise" | "alternative" | "overgeneralization" | "vague_definition";
+
+/** 검토한 주장 하나. 반박은 차단 함수를 지났다 */
+export interface ClaimView {
+  hash: string;
+  sentence: string;
+  /** 편집기 위치 [from, to) */
+  range: [number, number];
+  /** 견딘 주장(결정적인 반박을 찾지 못함) */
+  holds: boolean;
+  points: { kind: PointKind; text: string }[];
+  /** 당신이 맞으려면 */
+  conditions: string[];
+}
+
+export interface ReviewView {
+  on: boolean;
+  /** 본문에 지금 있는, 검토를 마친 주장. 본문 차례대로 */
+  claims: ClaimView[];
+  /** 아직 검토하지 않은 후보 수 */
+  waiting: number;
 }
 
 export interface PurposeView {
@@ -123,6 +150,7 @@ export interface Opened {
   now: Now;
   cards: Card[];
   chat: ChatView;
+  review: ReviewView;
 }
 
 /** `from`이 있으면 그 폴더(서재의 글/)에서 연다 */
@@ -192,6 +220,12 @@ export const initialPath = () => invoke<string | null>("initial_path");
 export const listCards = () => invoke<Card[]>("list_cards");
 export const onCollected = (f: (note: CollectedNote) => void) =>
   listen<CollectedNote>("collected", (e) => f(e.payload));
+/** 검토 보기를 켜고 끈다. 켜면 앱이 바로 한 번 검토한다 */
+export const setReview = (on: boolean) => invoke<ReviewView>("set_review", { on });
+export const reviewView = () => invoke<ReviewView>("review_view");
+/** 검토가 끝났다는 알림(added: 반박이나 견딤을 받은 주장 수) */
+export const onReviewed = (f: (note: CollectedNote) => void) =>
+  listen<CollectedNote>("reviewed", (e) => f(e.payload));
 /** AI 쓰기 칸의 미리보기(write.rs Preview) */
 export interface Preview {
   /** 요청 번호. 넣기, 이어서 고치기에 쓴다 */
