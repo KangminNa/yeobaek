@@ -125,14 +125,61 @@ export interface Opened {
   chat: ChatView;
 }
 
-export async function pickDoc(): Promise<string | null> {
+/** `from`이 있으면 그 폴더(서재의 글/)에서 연다 */
+export async function pickDoc(from?: string | null): Promise<string | null> {
   const picked = await open({
     multiple: false,
     directory: false,
+    defaultPath: from ?? undefined,
     filters: [{ name: "글", extensions: ["txt", "md"] }],
   });
   return typeof picked === "string" ? picked : null;
 }
+
+/** 폴더 하나를 고른다(서재) */
+export async function pickFolder(from?: string | null): Promise<string | null> {
+  const picked = await open({ multiple: false, directory: true, defaultPath: from ?? undefined });
+  return typeof picked === "string" ? picked : null;
+}
+
+// 첫 실행과 설정(setup.rs)
+
+/** 키가 어디서 오나. 키 자체는 화면으로 돌아오지 않는다 */
+export type KeySource = "keychain" | "environment" | "missing";
+
+export interface Models {
+  chat: string;
+  auto: string;
+  make: string;
+}
+
+export interface SetupView {
+  first_run: boolean;
+  key: KeySource;
+  keychain_error: string | null;
+  models: Models;
+  choices: { id: string; label: string }[];
+  library: string | null;
+  default_library: string | null;
+  sessions: { found: number; projects: number; enabled: boolean; imported_turns: number };
+}
+
+export interface Imported {
+  sessions: number;
+  unchanged: number;
+  turns: number;
+  redacted: number;
+  failed: string[];
+}
+
+export const setupView = () => invoke<SetupView>("setup_view");
+/** 키는 이 호출로 한 번 건너가 키체인에만 들어간다 */
+export const saveKey = (key: string) => invoke<{ key: KeySource; note: string | null }>("save_key", { key });
+export const deleteKey = () => invoke<SetupView>("delete_key");
+export const saveModels = (models: Models) => invoke<SetupView>("save_models", { models });
+export const chooseLibrary = (path: string) => invoke<SetupView>("choose_library", { path });
+export const importSessions = () => invoke<Imported>("import_sessions");
+export const newDoc = (title: string) => invoke<string>("new_doc", { title });
 
 export const openDoc = (path: string) => invoke<Opened>("open_doc", { path });
 export const recordEdits = (edits: Edit[], idle: boolean) =>

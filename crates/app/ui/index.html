@@ -9,9 +9,15 @@
   <body>
     <header class="bar">
       <button id="open" type="button">열기</button>
+      <button id="new" type="button">새 글</button>
+      <form id="new-form" class="new-form" hidden>
+        <input id="new-title" type="text" placeholder="새 글 제목" aria-label="새 글 제목" />
+        <button type="submit">만들기</button>
+      </form>
       <span id="title" class="title">글을 여세요</span>
       <span id="notice" class="notice"></span>
       <span id="saved" class="saved"></span>
+      <button id="settings" type="button">설정</button>
     </header>
     <main class="layout">
       <section id="editor" class="editor" aria-label="본문"></section>
@@ -44,6 +50,7 @@
     </main>
     <div id="write" class="write" role="dialog" aria-label="AI에게 쓰기" hidden></div>
     <button id="ask-ai" class="ask-ai" type="button" title="선택한 글을 AI에게 고치게 합니다 (Mod-J)" hidden>AI</button>
+    <div id="setup" class="setup" role="dialog" aria-modal="true" aria-labelledby="setup-title" hidden></div>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

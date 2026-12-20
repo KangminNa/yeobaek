@@ -14,6 +14,7 @@ use serde::Deserialize;
 use yeobaek_core::guard::GuardConfig;
 
 use crate::anthropic::AnthropicBrain;
+use crate::keys::OsKeychain;
 use crate::mock::MockBrain;
 use crate::{
     Answer, AskRequest, Brain, BrainError, CollectPacket, Gathered, Made, MakeRequest, SourceCheck,
@@ -56,7 +57,7 @@ impl ModelRef {
     /// 이 참조로 두뇌를 만든다. 모르는 회사면 실패한다(다른 회사로 바꾸지 않는다)
     pub fn connect(&self) -> Result<Box<dyn Brain>, BrainError> {
         match self.provider.as_str() {
-            "anthropic" => Ok(Box::new(AnthropicBrain::from_env(&self.model)?)),
+            "anthropic" => Ok(Box::new(AnthropicBrain::connect(&self.model, &OsKeychain)?)),
             "mock" => Ok(Box::new(MockBrain::from_model(&self.model))),
             other => Err(BrainError::Unavailable(format!(
                 "아직 연결하지 않은 회사입니다: {other}"
@@ -72,7 +73,7 @@ impl fmt::Display for ModelRef {
 }
 
 /// 설정 파일 `[models]`. 비어 있으면 기본값
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, serde::Serialize)]
 #[serde(default)]
 pub struct Models {
     pub chat: String,

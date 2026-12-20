@@ -1,0 +1,308 @@
+// 첫 실행(과 설정) 화면: 모델 연결 → 서재 → 지난 대화 가져오기(선택) → 첫 글.
+//
+// 한 쪽에 네 칸을 차례로 둔다. 칸마다 바로 저장하고 결과를 그 칸 아래 한 줄로 알린다.
+// 키는 저장 버튼을 누를 때 한 번 앱으로 건너가 키체인에 들어가고, 입력칸은 곧바로 비운다. 키는 화면으로 돌아오지 않는다.
+// 서재를 고르기 전에는 닫을 수 없다(글이 쌓일 곳이 없다). 글은 늘 textContent로 넣는다.
+
+import * as backend from "./backend";
+import { el } from "./panel";
+
+export interface SetupDeps {
+  /** 글을 만들었거나 열 글이 있다 */
+  openPath: (path: string) => Promise<void>;
+  /** 화면을 닫았다(서재가 정해졌다) */
+  closed: () => void;
+}
+
+const ROLES: [keyof backend.Models, string, string][] = [
+  ["chat", "대화", "패널에서 묻고 답할 때"],
+  ["auto", "자동 수집", "쓰는 동안 자료를 모을 때(하루 한도 안에서)"],
+  ["make", "써줘", "부를 때만 글을 쓸 때"],
+];
+
+export function createSetup(root: HTMLElement, d: SetupDeps) {
+  let v: backend.SetupView | null = null;
+  let busy = false;
+
+  const heading = el("h1", { id: "setup-title" });
+  const lead = el("p", { class: "muted" });
+
+  // 1. 모델 연결
+  const keyState = el("p", { class: "setup-state" });
+  const keyInput = el("input", {
+    type: "password",
+    autocomplete: "off",
+    spellcheck: "false",
+    placeholder: "sk-ant-…",
+    "aria-label": "Anthropic API 키",
+  }) as HTMLInputElement;
+  const keySave = el("button", { type: "submit", class: "primary" }, "키체인에 저장") as HTMLButtonElement;
+  const keyForm = el("form", { class: "setup-row" }, keyInput, keySave) as HTMLFormElement;
+  const keyDelete = el("button", { type: "button", class: "link" }, "키체인에서 지우기") as HTMLButtonElement;
+  const keyMsg = el("p", { class: "setup-msg", "aria-live": "polite" });
+  const selects = ROLES.map(([role]) => el("select", { "data-role": role }) as HTMLSelectElement);
+  const roles = el(
+    "dl",
+    { class: "setup-roles" },
+    ...ROLES.flatMap(([, name, hint], i) => [
+      el("dt", {}, name),
+      el("dd", {}, selects[i], el("span", { class: "muted" }, hint)),
+    ]),
+  );
+  const modelMsg = el("p", { class: "setup-msg", "aria-live": "polite" });
+
+  // 2. 서재
+  const libPath = el("code", { class: "setup-path" });
+  const libHere = el("button", { type: "button", class: "primary" }, "이 폴더로") as HTMLButtonElement;
+  const libPick = el("button", { type: "button" }, "다른 폴더…") as HTMLButtonElement;
+  const libMsg = el("p", { class: "setup-msg", "aria-live": "polite" });
+  /** 아직 쓰지 않는 후보(지금은 늘 null: 고르면 바로 검사한다) */
+  let libCandidate: string | null = null;
+
+  // 3. 지난 대화
+  const sessState = el("p", { class: "setup-state" });
+  const sessGo = el("button", { type: "button" }, "가져오기") as HTMLButtonElement;
+  const sessMsg = el("p", { class: "setup-msg", "aria-live": "polite" });
+
+  // 4. 첫 글
+  const titleInput = el("input", { type: "text", placeholder: "글 제목", "aria-label": "새 글 제목" }) as HTMLInputElement;
+  const titleGo = el("button", { type: "submit", class: "primary" }, "만들고 쓰기") as HTMLButtonElement;
+  const titleForm = el("form", { class: "setup-row" }, titleInput, titleGo) as HTMLFormElement;
+  const titleMsg = el("p", { class: "setup-msg", "aria-live": "polite" });
+
+  const close = el("button", { type: "button" }, "닫기") as HTMLButtonElement;
+
+  const section = (n: string, title: string, ...body: HTMLElement[]) =>
+    el("section", { class: "setup-step" }, el("h2", {}, el("span", { class: "step" }, n), title), ...body);
+
+  root.replaceChildren(
+    el(
+      "div",
+      { class: "setup-page" },
+      heading,
+      lead,
+      section(
+        "1",
+        "모델 연결",
+        keyState,
+        keyForm,
+        keyDelete,
+        keyMsg,
+        el("p", { class: "muted" }, "역할마다 쓸 모델"),
+        roles,
+        modelMsg,
+      ),
+      section(
+        "2",
+        "서재",
+        el(
+          "p",
+          { class: "muted" },
+          "글과 자료가 쌓일 폴더 하나입니다. 이 컴퓨터의 디스크에 있어야 합니다. 동기화 폴더(iCloud, Dropbox 등)와 네트워크 드라이브는 고를 수 없습니다.",
+        ),
+        el("div", { class: "setup-row" }, libPath, libHere, libPick),
+        libMsg,
+      ),
+      section("3", "지난 대화 가져오기 (선택)", sessState, el("div", { class: "setup-row" }, sessGo), sessMsg),
+      section("4", "첫 글", titleForm, titleMsg),
+      el("div", { class: "setup-foot" }, close),
+    ),
+  );
+  root.hidden = true;
+
+  function draw() {
+    if (!v) return;
+    heading.textContent = v.first_run ? "여백 시작하기" : "설정";
+    lead.textContent = v.first_run
+      ? "처음 한 번만 정합니다. 나중에 위의 \u201c설정\u201d에서 바꿀 수 있습니다."
+      : "모델, 키, 서재, 지난 대화 가져오기를 바꿉니다.";
+
+    keyState.textContent =
+      v.key === "keychain"
+        ? "키체인에 Anthropic API 키가 있습니다. 새 키를 넣으면 바꿉니다."
+        : v.key === "environment"
+          ? "이 컴퓨터의 환경 변수에 있는 키를 씁니다. 여기에 넣으면 키체인의 키를 먼저 씁니다."
+          : "Anthropic API 키를 넣어 주세요. 이 컴퓨터의 키체인에만 저장하고, 설정 파일이나 기록에는 남기지 않습니다.";
+    keyState.classList.toggle("ok", v.key !== "missing");
+    keyDelete.hidden = v.key !== "keychain";
+    if (v.keychain_error) keyMsg.textContent = v.keychain_error;
+    keySave.disabled = busy;
+
+    ROLES.forEach(([role], i) => {
+      const sel = selects[i];
+      sel.replaceChildren(
+        ...v!.choices.map((c) => {
+          const o = el("option", { value: c.id }, c.label) as HTMLOptionElement;
+          o.selected = c.id === v!.models[role];
+          return o;
+        }),
+      );
+      sel.disabled = busy;
+    });
+
+    const lib = v.library ?? libCandidate ?? v.default_library;
+    libPath.textContent = lib ?? "폴더를 골라 주세요";
+    libHere.hidden = !!v.library && libCandidate === null;
+    libHere.disabled = busy || !lib;
+    libPick.disabled = busy;
+    if (v.library && libCandidate === null) libMsg.textContent = "이 폴더를 서재로 씁니다.";
+
+    const s = v.sessions;
+    sessState.textContent = s.enabled
+      ? `가져오기가 켜져 있습니다. 가져온 말 ${s.imported_turns.toLocaleString("ko-KR")}개. 앱을 열 때 새 대화를 더 가져옵니다.`
+      : s.found === 0
+        ? "이 컴퓨터에서 Claude Code 대화를 찾지 못했습니다. 건너뛰어도 됩니다."
+        : `Claude Code 대화 ${s.found}개(프로젝트 ${s.projects}개)를 찾았습니다. 가져오면 예전 대화 맥락을 여백에서 쓸 수 있습니다. 내 말과 모델의 말을 나눠 서재의 세션 폴더에 사본을 두고, 키·토큰·비밀번호처럼 보이는 글은 지웁니다. 원래 파일은 읽기만 합니다.`;
+    sessGo.textContent = s.enabled ? "새 대화 가져오기" : "가져오기";
+    sessGo.disabled = busy || !v.library || s.found === 0;
+    if (!v.library && s.found > 0) sessMsg.textContent = "서재를 먼저 골라 주세요.";
+
+    titleInput.disabled = titleGo.disabled = busy || !v.library;
+    close.disabled = !v.library;
+  }
+
+  async function run(f: () => Promise<void>) {
+    if (busy) return;
+    busy = true;
+    draw();
+    try {
+      await f();
+    } finally {
+      busy = false;
+      draw();
+    }
+  }
+
+  keyForm.addEventListener("submit", (e) => {
+    e.preventDefault();
+    const key = keyInput.value;
+    keyInput.value = ""; // 화면에 남기지 않는다
+    if (!key.trim()) {
+      keyMsg.textContent = "키를 넣어 주세요";
+      return;
+    }
+    keyMsg.textContent = "Anthropic에 확인하는 중…";
+    void run(async () => {
+      try {
+        const r = await backend.saveKey(key);
+        keyMsg.textContent = r.note ?? "확인했습니다. 키체인에 저장했습니다.";
+        v = await backend.setupView();
+      } catch (err) {
+        keyMsg.textContent = String(err);
+      }
+    });
+  });
+
+  keyDelete.addEventListener("click", () =>
+    run(async () => {
+      try {
+        v = await backend.deleteKey();
+        keyMsg.textContent = "키체인에서 지웠습니다.";
+      } catch (err) {
+        keyMsg.textContent = String(err);
+      }
+    }),
+  );
+
+  for (const sel of selects)
+    sel.addEventListener("change", () => {
+      if (!v) return;
+      // run이 먼저 다시 그리면 고른 값이 지워진다. 그 전에 읽는다
+      const models = { ...v.models, [sel.dataset.role as keyof backend.Models]: sel.value };
+      void run(async () => {
+        try {
+          v = await backend.saveModels(models);
+          modelMsg.textContent = "저장했습니다.";
+        } catch (err) {
+          modelMsg.textContent = String(err);
+        }
+      });
+    });
+
+  async function chooseLibrary(path: string) {
+    libMsg.textContent = "";
+    try {
+      v = await backend.chooseLibrary(path);
+      libCandidate = null;
+      libMsg.textContent = "이 폴더를 서재로 씁니다.";
+      sessMsg.textContent = "";
+    } catch (err) {
+      // 거부한 폴더는 다시 고르지 않게 기본값으로 돌아간다
+      libCandidate = null;
+      libMsg.textContent = `${path}: ${err}`;
+    }
+  }
+
+  libHere.addEventListener("click", () =>
+    run(async () => {
+      const p = libCandidate ?? v?.default_library;
+      if (p) await chooseLibrary(p);
+    }),
+  );
+  libPick.addEventListener("click", () =>
+    run(async () => {
+      const p = await backend.pickFolder(v?.library ?? null);
+      if (p) await chooseLibrary(p);
+    }),
+  );
+
+  sessGo.addEventListener("click", () =>
+    run(async () => {
+      sessMsg.textContent = "가져오는 중…";
+      try {
+        const r = await backend.importSessions();
+        const parts = [`대화 ${r.sessions}개에서 말 ${r.turns.toLocaleString("ko-KR")}개를 가져왔습니다`];
+        if (r.unchanged) parts.push(`${r.unchanged}개는 그대로라 건너뜀`);
+        if (r.redacted) parts.push(`비밀처럼 보이는 글 ${r.redacted}곳을 지움`);
+        if (r.failed.length) parts.push(`${r.failed.length}개는 읽지 못함`);
+        sessMsg.textContent = parts.join(" · ") + ".";
+        v = await backend.setupView();
+      } catch (err) {
+        sessMsg.textContent = String(err);
+      }
+    }),
+  );
+
+  titleForm.addEventListener("submit", (e) => {
+    e.preventDefault();
+    void run(async () => {
+      try {
+        const path = await backend.newDoc(titleInput.value);
+        titleInput.value = "";
+        titleMsg.textContent = "";
+        hide();
+        await d.openPath(path);
+      } catch (err) {
+        titleMsg.textContent = String(err);
+      }
+    });
+  });
+
+  function hide() {
+    root.hidden = true;
+    d.closed();
+  }
+
+  close.addEventListener("click", () => {
+    if (v?.library) hide();
+  });
+  root.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && v?.library) hide();
+  });
+
+  return {
+    async show() {
+      v = await backend.setupView();
+      libCandidate = null;
+      for (const m of [keyMsg, modelMsg, libMsg, sessMsg, titleMsg]) m.textContent = "";
+      root.hidden = false;
+      draw();
+      (v.key === "missing" ? keyInput : close).focus();
+      return v;
+    },
+    isOpen: () => !root.hidden,
+    /** 서재 폴더(열기 대화상자를 거기서 연다) */
+    library: () => v?.library ?? null,
+    hide,
+  };
+}

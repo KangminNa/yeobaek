@@ -16,3 +16,5 @@ reqwest.workspace = true
 url.workspace = true
 toml.workspace = true
 dirs.workspace = true
+keyring.workspace = true
+toml_edit.workspace = true

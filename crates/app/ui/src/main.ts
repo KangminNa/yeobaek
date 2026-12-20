@@ -17,6 +17,7 @@ import { contextMarks, setContextMarks } from "./context-mark";
 import type { Edit } from "./input";
 import { purposeForm, renderCards, renderContext, renderNow, renderPrevious, renderPurpose, renderTurns } from "./panel";
 import { recorder } from "./recorder";
+import { createSetup } from "./setup";
 import { createWriter } from "./write";
 
 const FLUSH_MS = 1_000;
@@ -162,8 +163,11 @@ setInterval(() => {
   }
 }, FLUSH_MS);
 
+/** 서재 폴더. 열기 대화상자를 서재의 글/에서 연다 */
+let library: string | null = null;
+
 async function openPicked() {
-  const path = await backend.pickDoc();
+  const path = await backend.pickDoc(library ? `${library}/글` : null);
   if (path) await openPath(path);
 }
 
@@ -387,11 +391,57 @@ window.addEventListener("beforeunload", (e) => {
   if (dirty) e.preventDefault();
 });
 
-// 실행할 때 글 경로를 줬으면 바로 연다
-void backend
-  .initialPath()
-  .then((p) => (p ? openPath(p) : undefined))
-  .catch(() => undefined);
+const setup = createSetup($("setup"), {
+  openPath,
+  closed: () => {
+    if (opened) view.focus();
+  },
+});
+
+$("settings").addEventListener("click", () => void showSetup());
+async function showSetup() {
+  try {
+    library = (await setup.show()).library;
+  } catch (e) {
+    notice(`설정을 읽지 못했습니다: ${e}`);
+  }
+}
+
+// 새 글: 막대 안의 작은 칸에 제목을 적는다
+const newForm = $("new-form") as HTMLFormElement;
+const newTitle = $("new-title") as HTMLInputElement;
+$("new").addEventListener("click", () => {
+  if (!library) return void showSetup();
+  newForm.hidden = !newForm.hidden;
+  if (!newForm.hidden) newTitle.focus();
+});
+newForm.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  try {
+    const path = await backend.newDoc(newTitle.value);
+    newTitle.value = "";
+    newForm.hidden = true;
+    await openPath(path);
+  } catch (err) {
+    notice(String(err));
+  }
+});
+newTitle.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") newForm.hidden = true;
+});
+
+// 서재를 아직 고르지 않았으면 첫 실행 화면. 아니면 실행할 때 준 글, 없으면 서재에서 가장 최근 글을 연다
+void (async () => {
+  try {
+    const v = await backend.setupView();
+    library = v.library;
+    if (v.first_run) return void (await setup.show());
+  } catch {
+    // 설정을 못 읽어도 글은 열 수 있다
+  }
+  const p = await backend.initialPath().catch(() => null);
+  if (p) await openPath(p);
+})();
 
 // 시험에서 화면을 다루려고 연다(배포판에서도 해가 없다: 같은 창 안의 함수일 뿐이다)
-Object.assign(window, { yeobaek: { view, openPath, save, flush, writer } });
+Object.assign(window, { yeobaek: { view, openPath, save, flush, writer, setup } });

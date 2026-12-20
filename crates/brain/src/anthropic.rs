@@ -1,6 +1,6 @@
 //! Anthropic 연결. 공식 SDK(`anthropic` 크레이트)로 Messages API를 부른다.
 //!
-//! - 키: SDK가 찾는 순서 그대로(`ANTHROPIC_API_KEY`, `ant auth login` 프로필 등). 여백은 키를 읽거나 저장하지 않는다.
+//! - 키: 여백이 OS 키체인에 넣은 키가 먼저다([`crate::keys`]). 없으면 SDK가 찾는 순서 그대로(`ANTHROPIC_API_KEY`, `ant auth login` 프로필 등).
 //!   OS 키체인은 9단계(첫 실행)에서 붙인다.
 //! - 형식(묻기): 구조화 출력(`output_config.format`)으로 [`wire::schema`]를 강제하고, 받은 글은 [`wire::parse_items`]로 다시 확인한다.
 //! - 형식(차면 보내기): 웹 검색 서버 도구(`web_search_20260318`)를 쓴다. 검색 결과에는 인용이 붙는데
@@ -17,8 +17,10 @@ use anthropic::types::messages::{
     MessageCreateParamsContainer, MessageParam, OutputConfig, StopReason, WebSearchTool20260318,
     WebSearchToolResultBlockContent,
 };
+use anthropic::types::models::ModelListParams;
 use anthropic::{ApiErrorKind, CallError, Client};
 
+use crate::keys::{KeyStore, Secret};
 use crate::{
     AskRequest, Brain, BrainError, CollectPacket, Collected, Made, MakeRequest, Reply, Usage, wire,
 };
@@ -38,10 +40,10 @@ pub struct AnthropicBrain {
 }
 
 impl AnthropicBrain {
-    /// 키는 SDK가 환경에서 찾는다
-    pub fn from_env(model: impl Into<String>) -> Result<Self, BrainError> {
-        let client = Client::from_env().map_err(|e| BrainError::Unavailable(e.to_string()))?;
-        Self::with_client(client, model)
+    /// 키체인에 여백이 넣은 키가 있으면 그것을, 없으면 SDK가 환경에서 찾은 것을 쓴다.
+    /// 키체인을 열지 못해도 환경으로 간다(터미널, 개발용)
+    pub fn connect(model: impl Into<String>, keys: &dyn KeyStore) -> Result<Self, BrainError> {
+        Self::with_client(client(keys)?, model)
     }
 
     /// 만든 클라이언트를 쓴다. 시험에서 가짜 서버를 가리킬 때
@@ -56,6 +58,25 @@ impl AnthropicBrain {
             effort: EffortLevel::Medium,
             rt,
         })
+    }
+
+    /// 키가 맞는지 본다(모델 목록 한 쪽. 토큰을 쓰지 않는다).
+    /// 401만 "키가 틀림"이다. 403은 키는 맞는데 권한이 없거나 중간 프록시가 막은 것이라 키 탓으로 보지 않는다
+    pub fn check(&self) -> Result<(), BrainError> {
+        self.rt
+            .block_on(async {
+                self.client
+                    .models()
+                    .list(ModelListParams::new().limit(1))
+                    .await
+            })
+            .map(|_| ())
+            .map_err(|e| match &e {
+                CallError::Api(api) if api.kind() == ApiErrorKind::PermissionDenied => {
+                    BrainError::Unavailable(format!("권한 오류 ({})", api.status()))
+                }
+                _ => map_error(e),
+            })
     }
 
     fn call(&mut self, user: String) -> Result<Reply, BrainError> {
@@ -258,6 +279,25 @@ fn usage(message: &Message) -> Usage {
 }
 
 /// SDK 오류를 두뇌 오류로. 메시지에 키가 섞여 나가지 않도록 SDK 오류 글은 종류만 남긴다
+/// 키체인 키 → 환경. 오류 문구에 키는 들어가지 않는다
+pub fn client(keys: &dyn KeyStore) -> Result<Client, BrainError> {
+    let built = match keys.get("anthropic") {
+        Ok(Some(k)) => Client::builder().api_key(k.expose()).build(),
+        _ => Client::from_env(),
+    };
+    built.map_err(|e| BrainError::Unavailable(e.to_string()))
+}
+
+/// 새 키로 한 번 확인한다. 저장하기 전에 부른다
+pub fn check_key(key: &Secret) -> Result<(), BrainError> {
+    let client = Client::builder()
+        .api_key(key.expose())
+        .max_retries(0)
+        .build()
+        .map_err(|_| BrainError::Unavailable("키를 HTTP 머리에 넣을 수 없습니다".into()))?;
+    AnthropicBrain::with_client(client, "")?.check()
+}
+
 fn map_error(e: CallError) -> BrainError {
     match e {
         CallError::Api(api) => match api.kind() {
@@ -330,8 +370,35 @@ mod tests {
                 body.len()
             );
             reader.get_mut().write_all(resp.as_bytes()).unwrap();
-            serde_json::from_slice(&req).unwrap()
+            // GET(모델 목록)은 본문이 없다
+            if req.is_empty() {
+                Value::Null
+            } else {
+                serde_json::from_slice(&req).unwrap()
+            }
         }
+    }
+
+    /// 키 확인은 모델 목록 한 쪽만 본다(토큰을 쓰지 않는다). 401이면 인증 실패로 알린다
+    #[test]
+    fn check_reads_models_and_maps_unauthorized() {
+        let page = json!({ "data": [], "has_more": false, "first_id": null, "last_id": null });
+        let (url, h) = serve_once(200, page);
+        brain(&url).check().unwrap();
+        assert_eq!(h.join().unwrap(), Value::Null, "본문 없는 GET");
+        let (url, _h) = serve_once(
+            401,
+            json!({ "type": "error", "error": { "type": "authentication_error", "message": "invalid x-api-key" } }),
+        );
+        assert_eq!(brain(&url).check().unwrap_err(), BrainError::Unauthorized);
+        let (url, _h) = serve_once(
+            403,
+            json!({ "type": "error", "error": { "type": "permission_error", "message": "no" } }),
+        );
+        assert!(
+            matches!(brain(&url).check().unwrap_err(), BrainError::Unavailable(_)),
+            "403은 키 탓이 아니다"
+        );
     }
 
     fn brain(url: &str) -> AnthropicBrain {

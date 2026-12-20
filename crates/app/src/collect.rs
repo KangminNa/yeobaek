@@ -6,8 +6,8 @@
 //! - 시험 두뇌(`mock/...`)일 때만 사용자 컴퓨터 안쪽 주소의 출처를 연다.
 
 use std::path::Path;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, RwLock};
 
 use yeobaek_brain::config::Config;
 use yeobaek_brain::proxy::{Proxy, Routed, UsageSink};
@@ -18,7 +18,8 @@ use yeobaek_store::{Store, UsageRow};
 use crate::session::Pending;
 
 pub struct Collector {
-    config: Config,
+    /// 첫 실행·설정에서 모델을 바꾸면 갈아 끼운다([`Collector::reconfigure`])
+    config: RwLock<Config>,
     proxy: Mutex<Option<Proxy>>,
     usage: Mutex<Option<Store>>,
     busy: AtomicBool,
@@ -39,7 +40,7 @@ impl Collector {
             .is_none()
             .then(|| "사용량 기록을 열지 못해 자동 수집을 멈췄습니다".to_string());
         Self {
-            config,
+            config: RwLock::new(config),
             proxy: Mutex::new(None),
             usage: Mutex::new(usage),
             busy: AtomicBool::new(false),
@@ -55,10 +56,26 @@ impl Collector {
         if let Some(why) = self.stopped.lock().ok()?.clone() {
             return Some(format!("stopped: {why}"));
         }
-        if self.config.budget.reached(&self.used_on(day)) {
+        let budget = self.config.read().ok()?.budget;
+        if budget.reached(&self.used_on(day)) {
             return Some("over_budget".into());
         }
         None
+    }
+
+    /// 설정(모델)이나 키가 바뀌었다. 연결을 버리고, 연결 문제로 멈췄던 자동 수집을 다시 연다
+    /// (사용량 기록을 못 열어 멈춘 것은 그대로)
+    pub fn reconfigure(&self, config: Config) {
+        if let Ok(mut c) = self.config.write() {
+            *c = config;
+        }
+        if let Ok(mut p) = self.proxy.lock() {
+            *p = None;
+        }
+        let usage_ok = self.usage.lock().map(|u| u.is_some()).unwrap_or(false);
+        if usage_ok && let Ok(mut s) = self.stopped.lock() {
+            *s = None;
+        }
     }
 
     /// 수집을 맡는다. 이미 하나가 돌고 있으면 `false`
@@ -110,14 +127,19 @@ impl Collector {
             .proxy
             .lock()
             .map_err(|e| BrainError::Unavailable(e.to_string()))?;
+        let models = self
+            .config
+            .read()
+            .map_err(|e| BrainError::Unavailable(e.to_string()))?
+            .models
+            .clone();
         if guard.is_none() {
             // 키가 없거나 모르는 회사면 고칠 때까지 다시 시도해도 같다
-            let proxy =
-                Proxy::connect(&self.config.models).inspect_err(|e| self.stop(e.to_string()))?;
+            let proxy = Proxy::connect(&models).inspect_err(|e| self.stop(e.to_string()))?;
             *guard = Some(proxy);
         }
         let proxy = guard.as_mut().expect("방금 넣었다");
-        let check = if self.config.models.auto.starts_with("mock/") {
+        let check = if models.auto.starts_with("mock/") {
             Verifier::allowing_local()?
         } else {
             Verifier::new()?

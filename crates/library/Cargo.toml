@@ -9,3 +9,12 @@ publish.workspace = true
 [dependencies]
 rusqlite.workspace = true
 blake3.workspace = true
+dirs.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+regex.workspace = true
+jiff.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# 서재가 네트워크 드라이브인지(statfs의 MNT_LOCAL)
+libc = "0.2"

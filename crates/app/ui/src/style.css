@@ -135,3 +135,31 @@ ol.turns { list-style: none; padding: 0; margin: 0 0 12px; }
 .write-actions button:disabled { opacity: 0.4; cursor: default; }
 .write textarea { width: 100%; font: inherit; padding: 6px; border: 1px solid var(--rule); border-radius: 4px; resize: vertical; }
 .write .quick { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
+
+/* 첫 실행·설정: 창 전체를 덮는 한 쪽. 네 칸을 차례로 */
+.setup { position: fixed; inset: 0; z-index: 20; overflow: auto; background: #fff; }
+.setup[hidden] { display: none; }
+.setup-page { max-width: 640px; margin: 0 auto; padding: 40px 24px 64px; font-size: 14px; line-height: 1.7; }
+.setup h1 { margin: 0 0 4px; font-size: 22px; }
+.setup-step { margin-top: 28px; padding-top: 20px; border-top: 1px solid var(--rule); }
+.setup-step h2 { display: flex; align-items: center; gap: 8px; margin: 0 0 8px; font-size: 15px; }
+.setup .step { display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; border: 1px solid var(--ink); border-radius: 50%; font-size: 12px; }
+.setup-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 8px 0; }
+.setup-row input { flex: 1; min-width: 200px; padding: 6px 8px; font: inherit; border: 1px solid var(--rule); border-radius: 4px; }
+.setup button { padding: 5px 12px; border: 1px solid var(--rule); border-radius: 4px; background: #fff; cursor: pointer; }
+.setup button.primary { background: var(--ink); color: #fff; border-color: var(--ink); }
+.setup button.link { padding: 0; border: 0; text-decoration: underline; color: var(--muted); }
+.setup button:disabled { opacity: 0.4; cursor: default; }
+.setup button[hidden] { display: none; }
+.setup-state.ok::before { content: "✓ "; }
+.setup-msg { min-height: 1.7em; margin: 4px 0 0; color: var(--muted); font-size: 13px; }
+.setup-path { padding: 4px 8px; background: #f3f3f3; border-radius: 4px; font-size: 13px; word-break: break-all; }
+.setup-roles { display: grid; grid-template-columns: max-content 1fr; gap: 6px 12px; margin: 4px 0 0; }
+.setup-roles dt { padding-top: 4px; }
+.setup-roles dd { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0; }
+.setup-roles select { padding: 4px; font: inherit; }
+.setup-foot { display: flex; justify-content: flex-end; margin-top: 32px; }
+.new-form { display: flex; gap: 6px; }
+.new-form[hidden] { display: none; }
+.new-form input { padding: 3px 6px; font: inherit; border: 1px solid var(--rule); border-radius: 4px; }
+.bar .saved + button { margin-left: 4px; }

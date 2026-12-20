@@ -21,6 +21,8 @@ tauri-build = { version = "2", features = [] }
 yeobaek-core.workspace = true
 yeobaek-store.workspace = true
 yeobaek-brain.workspace = true
+yeobaek-library.workspace = true
+dirs.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 blake3.workspace = true

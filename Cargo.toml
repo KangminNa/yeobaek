@@ -30,3 +30,8 @@ jiff = "0.2"
 # 출처 확인(링크가 열리는가). SDK가 이미 쓰는 판이라 새로 받는 것이 적다
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "blocking"] }
 url = "2"
+# OS 키체인(macOS 키체인, Windows 자격 증명 관리자, Linux Secret Service. Linux는 순수 Rust D-Bus)
+keyring = "4.2"
+# 설정 파일을 고칠 때 사용자가 단 주석과 순서를 지킨다
+toml_edit = "0.23"
+regex = "1"

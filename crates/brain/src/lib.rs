@@ -13,6 +13,7 @@ use yeobaek_core::guard::{self, BlockReason, GuardConfig, Item, ItemKind, Verdic
 
 pub mod anthropic;
 pub mod config;
+pub mod keys;
 pub mod mock;
 pub mod proxy;
 pub mod verify;

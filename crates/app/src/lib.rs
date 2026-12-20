@@ -3,6 +3,7 @@
 
 pub mod collect;
 pub mod session;
+pub mod setup;
 pub mod talk;
 pub mod write;
 
@@ -11,7 +12,8 @@ use std::sync::{Arc, Mutex};
 
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, RunEvent, State};
-use yeobaek_brain::config;
+use yeobaek_brain::config::{self, Config};
+use yeobaek_brain::keys::{KeyStore, OsKeychain};
 use yeobaek_brain::proxy::{Models, NoUsage, Proxy, Role, Routed};
 use yeobaek_brain::verify::Verifier;
 use yeobaek_brain::{AskRequest, BrainError, Made, MakeRequest};
@@ -19,9 +21,12 @@ use yeobaek_core::card::Card;
 use yeobaek_core::edit::Edit;
 use yeobaek_core::now::Now;
 use yeobaek_core::purpose::PurposeKind;
+use yeobaek_library::root::RealProbe;
+use yeobaek_library::{Imported, Index, Library, claude_code};
 
 use crate::collect::Collector;
 use crate::session::{Clock, Pending, PurposeView, Session, Status, now_ms};
+use crate::setup::{KeySaved, SetupView};
 use crate::talk::{ChatView, ContextItem, Turn};
 use crate::write::{MakeAsk, Preview};
 
@@ -32,13 +37,36 @@ struct AppState {
     collector: Arc<Collector>,
     chat: Lane,
     writer: Lane,
+    /// 지금 설정(첫 실행·설정 화면에서 바뀐다)
+    config: Mutex<Config>,
+    keys: Arc<dyn KeyStore>,
+    /// 고른 서재. 첫 실행 전에는 없다
+    library: Mutex<Option<Library>>,
+    /// 서재 색인(앱 데이터 폴더). 처음 쓸 때 연다
+    index: Mutex<Option<Index>>,
+}
+
+impl AppState {
+    /// 모델이나 키가 바뀌었다: 모든 두뇌 연결을 버린다(다음 부를 때 새로 연결)
+    fn reconnect(&self, config: &Config) {
+        self.chat.reconfigure(&config.models);
+        self.writer.reconfigure(&config.models);
+        self.collector.reconfigure(config.clone());
+    }
+
+    fn set_config(&self, config: Config) {
+        self.reconnect(&config);
+        if let Ok(mut c) = self.config.lock() {
+            *c = config;
+        }
+    }
 }
 
 /// 역할 하나의 두뇌(대화, 써줘). 역할마다 따로 둔다(수집이나 써줘가 오래 걸려도 대화는 기다리지 않게).
 /// 처음 부를 때 연결한다. 사용량은 답과 함께 글별 기록에 남기므로(`finish_ask`, `finish_make`) 여기서는 버린다
 struct Lane {
     role: Role,
-    models: Models,
+    models: Mutex<Models>,
     proxy: Mutex<Option<Proxy>>,
 }
 
@@ -46,9 +74,25 @@ impl Lane {
     fn new(role: Role, models: &Models) -> Self {
         Self {
             role,
-            models: models.clone(),
+            models: Mutex::new(models.clone()),
             proxy: Mutex::new(None),
         }
+    }
+
+    fn reconfigure(&self, models: &Models) {
+        if let Ok(mut m) = self.models.lock() {
+            *m = models.clone();
+        }
+        if let Ok(mut p) = self.proxy.lock() {
+            *p = None;
+        }
+    }
+
+    fn models(&self) -> Result<Models, BrainError> {
+        self.models
+            .lock()
+            .map(|m| m.clone())
+            .map_err(|e| BrainError::Unavailable(e.to_string()))
     }
 
     fn with<T>(
@@ -60,7 +104,7 @@ impl Lane {
             .lock()
             .map_err(|e| BrainError::Unavailable(e.to_string()))?;
         if guard.is_none() {
-            *guard = Some(Proxy::connect_role(&self.models, self.role)?);
+            *guard = Some(Proxy::connect_role(&self.models()?, self.role)?);
         }
         f(guard.as_mut().expect("방금 넣었다"))
     }
@@ -71,7 +115,7 @@ impl Lane {
 
     /// 찾아 쓰기의 출처는 링크를 열어 구절을 확인한다. 시험 두뇌(`mock/`)일 때만 이 컴퓨터 안쪽 주소를 연다
     fn make(&self, req: &MakeRequest) -> Result<Routed<Made>, BrainError> {
-        let check = if self.models.make.starts_with("mock/") {
+        let check = if self.models()?.make.starts_with("mock/") {
             Verifier::allowing_local()?
         } else {
             Verifier::new()?
@@ -88,9 +132,119 @@ struct CollectedNote {
     error: Option<String>,
 }
 
+/// 처음 열 글: 실행할 때 준 경로, 없으면 서재에서 가장 최근에 고친 글
 #[tauri::command]
 fn initial_path(state: State<'_, AppState>) -> Option<String> {
-    state.initial.as_ref().map(|p| p.display().to_string())
+    if let Some(p) = &state.initial {
+        return Some(p.display().to_string());
+    }
+    let lib = state.library.lock().ok()?;
+    lib.as_ref()?
+        .docs()
+        .into_iter()
+        .next()
+        .map(|p| p.display().to_string())
+}
+
+fn config_path() -> Result<PathBuf, String> {
+    config::path().ok_or_else(|| "설정 폴더를 찾지 못했습니다".to_string())
+}
+
+/// 색인을 (처음이면 열어서) 빌린다
+fn with_index<T>(
+    state: &AppState,
+    f: impl FnOnce(&mut Index) -> Result<T, String>,
+) -> Result<T, String> {
+    let mut guard = state.index.lock().map_err(|e| e.to_string())?;
+    if guard.is_none() {
+        let path = setup::index_path()?;
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        }
+        *guard = Some(Index::open(&path).map_err(|e| format!("서재 색인을 열지 못했습니다: {e}"))?);
+    }
+    f(guard.as_mut().expect("방금 넣었다"))
+}
+
+/// 첫 실행·설정 화면
+#[tauri::command]
+fn setup_view(state: State<'_, AppState>) -> Result<SetupView, String> {
+    let config = state.config.lock().map_err(|e| e.to_string())?.clone();
+    let index = state.index.lock().map_err(|e| e.to_string())?;
+    Ok(setup::view(&config, state.keys.as_ref(), index.as_ref()))
+}
+
+/// 키를 키체인에 넣는다. 넣기 전에 Anthropic에 한 번 확인한다(몇 초 걸릴 수 있어 따로 돈다).
+/// 키는 여기서 키체인으로만 간다. 기록, 설정, 로그에 쓰지 않는다
+#[tauri::command]
+async fn save_key(key: String, app: AppHandle) -> Result<KeySaved, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let saved = setup::save_key(state.keys.as_ref(), &key, |k| {
+            yeobaek_brain::anthropic::check_key(k)
+        })?;
+        drop(key);
+        let config = state.config.lock().map_err(|e| e.to_string())?.clone();
+        state.reconnect(&config);
+        Ok(saved)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// 키체인에서 키를 지운다
+#[tauri::command]
+fn delete_key(state: State<'_, AppState>) -> Result<SetupView, String> {
+    state.keys.delete("anthropic").map_err(|e| e.to_string())?;
+    let config = state.config.lock().map_err(|e| e.to_string())?.clone();
+    state.reconnect(&config);
+    setup_view(state)
+}
+
+#[tauri::command]
+fn save_models(models: Models, state: State<'_, AppState>) -> Result<SetupView, String> {
+    let config = setup::save_models(&config_path()?, models)?;
+    state.set_config(config);
+    setup_view(state)
+}
+
+/// 서재를 고른다. 동기화 폴더와 네트워크 드라이브는 까닭을 돌려준다
+#[tauri::command]
+fn choose_library(path: PathBuf, state: State<'_, AppState>) -> Result<SetupView, String> {
+    let (lib, config) = setup::choose_library(&config_path()?, &path, &RealProbe)?;
+    *state.library.lock().map_err(|e| e.to_string())? = Some(lib);
+    state.set_config(config);
+    setup_view(state)
+}
+
+/// Claude Code 지난 대화를 가져온다(가져오기를 켠다)
+#[tauri::command]
+async fn import_sessions(app: AppHandle) -> Result<Imported, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let dir = claude_code::default_dir().ok_or("홈 폴더를 찾지 못했습니다")?;
+        // 가져오기는 오래 걸릴 수 있다. 서재 잠금은 바로 놓는다(서재는 경로뿐)
+        let lib = current_library(&state).ok_or("서재를 먼저 골라 주세요")?;
+        let (r, config) = with_index(&state, |idx| {
+            setup::import_sessions(&config_path()?, &lib, idx, &dir, now_ms())
+        })?;
+        state.set_config(config);
+        Ok(r)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+fn current_library(state: &AppState) -> Option<Library> {
+    state.library.lock().ok()?.clone()
+}
+
+/// 서재에 새 글을 만든다. 경로를 돌려주면 화면이 연다
+#[tauri::command]
+fn new_doc(title: String, state: State<'_, AppState>) -> Result<String, String> {
+    let lib = state.library.lock().map_err(|e| e.to_string())?;
+    let lib = lib.as_ref().ok_or("서재를 먼저 골라 주세요")?;
+    lib.new_doc(&title).map(|p| p.display().to_string())
 }
 
 #[derive(Serialize)]
@@ -352,14 +506,52 @@ pub fn run() {
     let usage_db = config::data_dir().ok().map(|d| d.join("auto-usage.db"));
     let chat = Lane::new(Role::Chat, &config.models);
     let writer = Lane::new(Role::Make, &config.models);
+    // 서재는 설정에 적힌 것을 다시 검사하지 않고 연다(고를 때 검사했다). 폴더가 사라졌으면 첫 실행으로 돌아간다
+    let library = config
+        .library
+        .root
+        .as_ref()
+        .and_then(|r| r.is_dir().then(|| Library::init(r).ok()).flatten());
+    let import_on_start = config.import.claude_code && library.is_some();
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(AppState {
             session: Mutex::new(None),
             initial: std::env::args_os().nth(1).map(PathBuf::from),
-            collector: Arc::new(Collector::new(config, usage_db.as_deref())),
+            collector: Arc::new(Collector::new(config.clone(), usage_db.as_deref())),
             chat,
             writer,
+            config: Mutex::new(config),
+            keys: Arc::new(OsKeychain),
+            library: Mutex::new(library),
+            index: Mutex::new(None),
+        })
+        .setup(move |app| {
+            // 가져오기를 켜 두었으면 앱을 열 때 새 대화를 더 가져온다(바뀐 파일만 읽는다)
+            if import_on_start {
+                let handle = app.handle().clone();
+                std::thread::spawn(move || {
+                    let state = handle.state::<AppState>();
+                    let Some(dir) = claude_code::default_dir() else {
+                        return;
+                    };
+                    let Some(lib) = current_library(&state) else {
+                        return;
+                    };
+                    let found = claude_code::scan(&dir);
+                    let r = with_index(&state, |idx| {
+                        Ok(idx.import_claude_code(&lib, &found, now_ms()))
+                    });
+                    match r {
+                        Ok(r) if !r.failed.is_empty() => {
+                            eprintln!("지난 대화 {}개를 가져오지 못했습니다", r.failed.len())
+                        }
+                        Err(e) => eprintln!("{e}"),
+                        _ => {}
+                    }
+                });
+            }
+            Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             open_doc,
@@ -372,7 +564,14 @@ pub fn run() {
             ask,
             write_context,
             make,
-            initial_path
+            initial_path,
+            setup_view,
+            save_key,
+            delete_key,
+            save_models,
+            choose_library,
+            import_sessions,
+            new_doc
         ])
         .build(tauri::generate_context!())
         .expect("여백을 시작하지 못했습니다")
