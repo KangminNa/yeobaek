@@ -3,6 +3,7 @@
 
 pub mod collect;
 pub mod library;
+pub mod predict;
 pub mod review;
 pub mod session;
 pub mod setup;
@@ -30,6 +31,7 @@ use yeobaek_library::search::{Added, Hit, Reindexed};
 use yeobaek_library::{Imported, Index, Library, claude_code};
 
 use crate::collect::Collector;
+use crate::predict::PredictView;
 use crate::review::{PendingReview, ReviewView};
 use crate::session::{Clock, Pending, PurposeView, Session, Status, now_ms};
 use crate::setup::{KeySaved, SetupView};
@@ -391,6 +393,7 @@ struct Opened {
     cards: Vec<Card>,
     chat: ChatView,
     review: ReviewView,
+    predictions: PredictView,
 }
 
 #[derive(Serialize)]
@@ -426,6 +429,7 @@ fn open_doc(path: PathBuf, app: AppHandle, state: State<'_, AppState>) -> Result
         session.set_reviewing(state.reviewing.load(Ordering::SeqCst));
         let opened = Opened {
             review: session.review_view()?,
+            predictions: session.predictions_view()?,
             path: path.display().to_string(),
             text,
             purpose: session.purpose_view()?,
@@ -665,25 +669,58 @@ fn spawn_collect(app: AppHandle, collector: Arc<Collector>, p: Pending) {
     std::thread::spawn(move || {
         let result = collector.run(&p, &today());
         let state = app.state::<AppState>();
-        let added = state.session.lock().ok().and_then(|mut guard| {
-            let s = guard.as_mut().filter(|s| s.path() == p.path)?;
-            s.add_gathered(&p, &result, now_ms())
-                .inspect_err(|e| eprintln!("{e}"))
-                .ok()
-        });
+        let (added, due) = state
+            .session
+            .lock()
+            .ok()
+            .and_then(|mut guard| {
+                let s = guard.as_mut().filter(|s| s.path() == p.path)?;
+                let added = s
+                    .add_gathered(&p, &result, now_ms())
+                    .inspect_err(|e| eprintln!("{e}"))
+                    .ok()?;
+                Some((added, s.take_predicted_due()))
+            })
+            .unwrap_or_default();
         collector.finish();
+        // 새로 예측한 주제는 서재에서도 모델 없이 찾아 그 예측에 묶는다(색인이 바쁘면 건너뛴다)
+        let mut added = added;
+        if !due.is_empty()
+            && let Some(lib) = current_library(&state)
+        {
+            let exclude = current_locator(&lib, &state);
+            for ask in due {
+                let Some(hits) = try_search(
+                    &state,
+                    &ask.terms.join(" "),
+                    library::CARD_HITS,
+                    exclude.as_deref(),
+                ) else {
+                    continue;
+                };
+                added += state
+                    .session
+                    .lock()
+                    .ok()
+                    .and_then(|mut g| {
+                        let s = g.as_mut().filter(|s| s.path() == p.path)?;
+                        s.add_library_cards(&ask, &hits, now_ms()).ok()
+                    })
+                    .unwrap_or(0);
+            }
+        }
         let error = match &result {
             Err(e) => Some(format!("자동 수집: {e}")),
             Ok(_) => None,
         };
-        let _ = app.emit(
-            "collected",
-            CollectedNote {
-                added: added.unwrap_or(0),
-                error,
-            },
-        );
+        let _ = app.emit("collected", CollectedNote { added, error });
     });
+}
+
+/// 패널 "곧 필요할 것"
+#[tauri::command]
+fn predictions_view(state: State<'_, AppState>) -> Result<PredictView, String> {
+    with_session(&state, |s| s.predictions_view())
 }
 
 #[tauri::command]
@@ -896,7 +933,8 @@ pub fn run() {
             close_now,
             close_cancel,
             set_review,
-            review_view
+            review_view,
+            predictions_view
         ])
         .build(tauri::generate_context!())
         .expect("여백을 시작하지 못했습니다")

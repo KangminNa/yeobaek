@@ -11,6 +11,7 @@ import type {
   ItemKind,
   Now,
   PointKind,
+  PredictView,
   PurposeKind,
   PurposeView,
   Recap,
@@ -166,25 +167,60 @@ export function renderCards(target: HTMLElement, cards: Card[]) {
     );
     return;
   }
+  target.replaceChildren(el("ul", { class: "cards" }, ...cards.map(cardEl)));
+}
+
+function cardEl(c: Card): HTMLElement {
+  return el(
+    "li",
+    { class: "card", "data-kind": c.kind },
+    el("p", {}, el("span", { class: "kind" }, KIND_TEXT[c.kind] ?? c.kind), " ", el("strong", {}, c.about)),
+    el("p", {}, c.summary),
+    ...c.sources.map((s) =>
+      el(
+        "div",
+        { class: "source" },
+        s.quote ? el("blockquote", {}, s.quote) : null,
+        el("p", { class: "muted" }, s.title),
+        el("p", { class: "url" }, s.locator),
+      ),
+    ),
+  );
+}
+
+/** 곧 필요할 자료: 예측한 주제와 미리 찾아 접어 둔 카드. 그 주제를 쓰기 시작하면 카드가 "모은 것"으로 옮겨 간다 */
+export function renderPredictions(target: HTMLElement, status: HTMLElement, v: PredictView) {
+  const judged = v.hits + v.missed;
+  const parts: string[] = [];
+  if (judged) parts.push(`지난 예측 적중 ${v.hits}/${judged}`);
+  const last = v.recent[0];
+  if (last) parts.push(`최근: ${last.topic} ${last.hit ? "적중" : "빗나감"}`);
+  status.textContent = parts.join(" · ");
+  if (v.open.length === 0) {
+    target.replaceChildren(
+      el("p", { class: "muted" }, "자료를 모을 때 다음에 다룰 주제를 짐작해 미리 찾아 둡니다. 그 주제를 쓰기 시작하면 펼칩니다."),
+    );
+    return;
+  }
   target.replaceChildren(
     el(
       "ul",
-      { class: "cards" },
-      ...cards.map((c) =>
+      { class: "predictions" },
+      ...v.open.map((p) =>
         el(
           "li",
-          { class: "card", "data-kind": c.kind },
-          el("p", {}, el("span", { class: "kind" }, KIND_TEXT[c.kind] ?? c.kind), " ", el("strong", {}, c.about)),
-          el("p", {}, c.summary),
-          ...c.sources.map((s) =>
-            el(
-              "div",
-              { class: "source" },
-              s.quote ? el("blockquote", {}, s.quote) : null,
-              el("p", { class: "muted" }, s.title),
-              el("p", { class: "url" }, s.locator),
-            ),
-          ),
+          { class: "prediction", "data-id": String(p.id) },
+          el("p", {}, el("strong", {}, p.topic)),
+          el("p", { class: "muted" }, p.why),
+          el("p", { class: "terms" }, ...p.terms.map((t) => el("span", { class: "kind" }, t))),
+          p.cards.length
+            ? el(
+                "details",
+                {},
+                el("summary", {}, `미리 찾은 자료 ${p.cards.length}`),
+                el("ul", { class: "cards" }, ...p.cards.map(cardEl)),
+              )
+            : el("p", { class: "muted" }, "아직 찾은 자료가 없습니다."),
         ),
       ),
     ),

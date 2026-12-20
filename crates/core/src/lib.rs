@@ -7,6 +7,7 @@ pub mod edit;
 pub mod guard;
 pub mod keyword;
 pub mod now;
+pub mod predict;
 pub mod provenance;
 pub mod purpose;
 pub mod signal;

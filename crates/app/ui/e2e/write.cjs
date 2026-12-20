@@ -29,7 +29,7 @@ const DOC = '첫 문단.\n\n둘째 문단.';
         if (cmd === 'initial_path') return null;
         if (cmd === 'plugin:event|listen') return 1;
         if (cmd === 'open_doc')
-          return { review: { on: false, claims: [], waiting: 0 }, path: args.path, text: doc, now, cards: [], chat: { turns: [], previous: null, context: [] }, purpose: { kind: 'paper', fields: [], version: 0, layouts: { paper: [], essay: [] } } };
+          return { review: { on: false, claims: [], waiting: 0 }, predictions: { open: [], hits: 0, missed: 0, recent: [] }, path: args.path, text: doc, now, cards: [], chat: { turns: [], previous: null, context: [] }, purpose: { kind: 'paper', fields: [], version: 0, layouts: { paper: [], essay: [] } } };
         if (cmd === 'write_context') {
           const items = [{ key: 'purpose', label: '목적', fixed: true }];
           if (args.selection) items.push({ key: 'selection', label: '선택한 글', fixed: true, ranges: [args.selection] });

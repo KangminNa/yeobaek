@@ -35,7 +35,7 @@ const assert = require('assert');
         if (cmd === 'initial_path') return null;
         if (cmd === 'plugin:event|listen') return 1;
         if (cmd === 'open_doc')
-          return { review: { on: false, claims: [], waiting: 0 }, path: args.path, text: '첫 문단.\n\n둘째 문단.\n\n셋째 문단.', now, cards: [], chat: { turns: [old], previous, context }, purpose: { kind: 'paper', fields: [], version: 0, layouts: { paper: [], essay: [] } } };
+          return { review: { on: false, claims: [], waiting: 0 }, predictions: { open: [], hits: 0, missed: 0, recent: [] }, path: args.path, text: '첫 문단.\n\n둘째 문단.\n\n셋째 문단.', now, cards: [], chat: { turns: [old], previous, context }, purpose: { kind: 'paper', fields: [], version: 0, layouts: { paper: [], essay: [] } } };
         if (cmd === 'chat_view') return { turns: [old], previous, context };
         if (cmd === 'ask') {
           await new Promise((r) => (window.__release = r));

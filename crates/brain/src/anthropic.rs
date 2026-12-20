@@ -191,8 +191,10 @@ impl AnthropicBrain {
                 .output_config(OutputConfig::new().effort(self.effort.clone())),
         );
         let found = self.search(params)?;
+        let (cards, next) = wire::parse_cards(&final_text(&found.message))?;
         Ok(Collected {
-            cards: wire::parse_cards(&final_text(&found.message))?,
+            cards,
+            next,
             seen: found.seen,
             papers: found.papers,
             usage: found.usage,

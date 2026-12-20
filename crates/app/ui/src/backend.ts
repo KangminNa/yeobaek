@@ -63,6 +63,29 @@ export interface Status {
   cards: Card[] | null;
   /** 검토 보기. 켰을 때, 멈췄을 때만 온다 */
   review: ReviewView | null;
+  /** 곧 필요할 자료. 멈췄을 때만 온다 */
+  predictions: PredictView | null;
+}
+
+// 곧 필요할 자료(predict.rs)
+
+/** 두뇌가 예측한 다음 주제. 카드는 미리 찾아 접어 둔 것이다 */
+export interface PredictionView {
+  id: number;
+  topic: string;
+  why: string;
+  terms: string[];
+  at: number;
+  cards: Card[];
+}
+
+export interface PredictView {
+  /** 아직 열린 예측, 최근 것부터 */
+  open: PredictionView[];
+  hits: number;
+  missed: number;
+  /** 최근에 닫힌 예측, 최근 것부터 */
+  recent: { topic: string; hit: boolean; at: number }[];
 }
 
 // 검토 보기(review.rs)
@@ -151,6 +174,7 @@ export interface Opened {
   cards: Card[];
   chat: ChatView;
   review: ReviewView;
+  predictions: PredictView;
 }
 
 /** `from`이 있으면 그 폴더(서재의 글/)에서 연다 */
@@ -223,6 +247,7 @@ export const onCollected = (f: (note: CollectedNote) => void) =>
 /** 검토 보기를 켜고 끈다. 켜면 앱이 바로 한 번 검토한다 */
 export const setReview = (on: boolean) => invoke<ReviewView>("set_review", { on });
 export const reviewView = () => invoke<ReviewView>("review_view");
+export const predictionsView = () => invoke<PredictView>("predictions_view");
 /** 검토가 끝났다는 알림(added: 반박이나 견딤을 받은 주장 수) */
 export const onReviewed = (f: (note: CollectedNote) => void) =>
   listen<CollectedNote>("reviewed", (e) => f(e.payload));

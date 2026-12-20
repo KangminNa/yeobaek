@@ -45,6 +45,8 @@ pub struct Status {
     pub cards: Option<Vec<Card>>,
     /// 검토 보기. 켰을 때, 멈췄을 때만 채운다
     pub review: Option<crate::review::ReviewView>,
+    /// 곧 필요할 것(예측과 접어 둔 자료). 멈췄을 때만 채운다
+    pub predictions: Option<crate::predict::PredictView>,
 }
 
 /// 차면 보내기 한 번에 두뇌로 갈 것과, 돌아왔을 때 쓸 것
@@ -115,6 +117,8 @@ pub struct Session {
     pub(crate) reviewing: bool,
     /// 마지막으로 검토를 보낸 때
     pub(crate) last_review: Option<u64>,
+    /// 새로 예측한 주제: 서재에서 찾아 묶을 것. 앱이 가져간다([`Session::take_predicted_due`])
+    pub(crate) predicted_due: Vec<crate::library::LibraryAsk>,
 }
 
 impl Session {
@@ -177,6 +181,7 @@ impl Session {
             marks: load_marks(&store),
             reviewing: false,
             last_review: None,
+            predicted_due: Vec::new(),
             session: None,
             prov: Provenance::unknown(text),
             previews: HashMap::new(),
@@ -398,10 +403,13 @@ impl Session {
         let mut status = self.status(count);
         if let Some(c) = idle {
             status.now = Some(self.now(c)?);
-            status.cards = Some(self.cards()?);
+            // 판정을 먼저 한다: 적중한 예측의 카드가 같은 멈춤에 "모은 것"으로 나온다
             if !self.out_of_sync {
                 self.note_edited_claims(c.now_ms)?;
+                self.judge_predictions(c.now_ms)?;
             }
+            status.cards = Some(self.cards()?);
+            status.predictions = Some(self.predictions_view()?);
             if self.reviewing {
                 status.review = Some(self.review_view()?);
             }
@@ -564,6 +572,8 @@ impl Session {
             }
         };
         let who = format!("{}/{}", routed.brain, routed.model);
+        // 곧 다룰 주제 예측. 그 주제를 위해 찾은 카드는 예측에 묶여 접힌다
+        let predicted = self.add_predictions(&routed.answer, &who, &p.anchor, at_ms)?;
         let mut known = self.store.card_locators().map_err(err)?;
         let mut rows: Vec<(u64, &str, String)> = Vec::new();
         let mut added = 0;
@@ -596,7 +606,15 @@ impl Session {
                     .unwrap_or_else(|_| "[]".into()),
                 anchor_text: p.anchor.clone(),
                 status: enum_name(&CardStatus::New),
-                trigger_reason: p.reason.to_string(),
+                trigger_reason: {
+                    let mut r = p.reason.clone();
+                    if let Some(id) = c.next.and_then(|k| predicted.get(k - 1).copied().flatten())
+                        && let Some(o) = r.as_object_mut()
+                    {
+                        o.insert("predict".into(), json!(id));
+                    }
+                    r.to_string()
+                },
                 created_at: at_ms,
             };
             self.store.add_card(&row).map_err(err)?;
@@ -611,12 +629,29 @@ impl Session {
             let data = json!({ "model": who, "card": c, "why": why });
             rows.push((at_ms, kind::BLOCKED, data.to_string()));
         }
+        for (n, why) in &routed.answer.next_dropped {
+            let data = json!({ "model": who, "next": n, "why": why });
+            rows.push((at_ms, kind::BLOCKED, data.to_string()));
+        }
         self.store.append_events(rows).map_err(err)?;
         Ok(added)
     }
 
-    /// 쌓인 카드, 최근 것부터
+    /// "모은 것"의 카드, 최근 것부터. 맞지 않은 예측에 묶인 카드(접어 둔 것)는 빠진다
     pub fn cards(&self) -> Result<Vec<Card>, String> {
+        let folded = self.folded()?;
+        Ok(self
+            .all_cards()?
+            .into_iter()
+            .filter(|c| {
+                !crate::predict::predict_of(&c.trigger_reason)
+                    .is_some_and(|id| folded.contains(&id))
+            })
+            .collect())
+    }
+
+    /// 쌓인 카드 모두(접어 둔 것 포함), 최근 것부터
+    pub(crate) fn all_cards(&self) -> Result<Vec<Card>, String> {
         let rows = self
             .store
             .cards()
@@ -686,6 +721,7 @@ impl Session {
             now: None,
             cards: None,
             review: None,
+            predictions: None,
         }
     }
 
@@ -1025,7 +1061,7 @@ pub(crate) mod tests {
                         break;
                     }
                 }
-                let ok = first.contains(" /mock ");
+                let ok = first.contains(" /mock ") || first.contains(" /mock-next ");
                 let (status, body) = if ok { (200, body.as_str()) } else { (404, "") };
                 let resp = format!(
                     "HTTP/1.1 {status} X\r\ncontent-type: text/html\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
@@ -1124,21 +1160,45 @@ pub(crate) mod tests {
             Some(&dir.join("auto-usage.db")),
         );
         let result = collector.run(&p, "2026-12-19");
-        assert_eq!(s.add_gathered(&p, &result, 11_000).unwrap(), 1);
+        assert_eq!(s.add_gathered(&p, &result, 11_000).unwrap(), 2);
 
+        // 곧 다룰 주제를 위해 찾은 카드는 예측 아래에 접혀 "모은 것"에 없다
         let cards = s.cards().unwrap();
         assert_eq!(cards.len(), 1);
+        let pv = s.predictions_view().unwrap();
+        assert_eq!(pv.open.len(), 1);
+        assert_eq!(pv.open[0].topic, "위치 인코딩");
+        assert_eq!(
+            pv.open[0].cards[0].sources[0].locator,
+            format!("{base}/mock-next")
+        );
+        let due = s.take_predicted_due();
+        assert_eq!(due.len(), 1, "서재에서도 찾을 것");
+        assert_eq!(due[0].reason["predict"], pv.open[0].id);
         assert_eq!(cards[0].sources[0].locator, format!("{base}/mock"));
         assert!(cards[0].trigger_reason.contains("\"signals\""));
-        assert_eq!(s.store().event_count(kind::CARD_ADDED).unwrap(), 1);
+        assert_eq!(s.store().event_count(kind::CARD_ADDED).unwrap(), 2);
         // 되풀이 카드(차단 함수)와 지어낸 주소(출처 확인)
         assert_eq!(s.store().event_count(kind::BLOCKED).unwrap(), 2);
         assert_eq!(s.store().event_count(kind::SAVE).unwrap(), 0);
         assert_eq!(collector.used_on("2026-12-19").searches, 1);
 
-        // 같은 자료는 다시 쌓지 않는다
+        // 같은 자료는 다시 쌓지 않는다. 같은 주제는 다시 예측하지 않는다
         assert_eq!(s.add_gathered(&p, &result, 12_000).unwrap(), 0);
         assert_eq!(s.cards().unwrap().len(), 1);
+        assert_eq!(s.store().predictions().unwrap().len(), 1);
+        assert!(s.take_predicted_due().is_empty());
+
+        // 예측한 때 있던 문단("위치 인코딩이 원인이다")은 세지 않고, 새 문단에서 그 주제를 쓰면 적중.
+        // 접어 둔 카드가 "모은 것"으로 나온다
+        type_at_end(&mut s, 20_000, "\n\n다음은 위치 인코딩의 거리 감쇠를 본다.");
+        let st = s.record(&[], Some(clock(30_000))).unwrap();
+        assert_eq!(st.cards.unwrap().len(), 2);
+        let pv = st.predictions.unwrap();
+        assert!(pv.open.is_empty());
+        assert_eq!((pv.hits, pv.missed), (1, 0));
+        assert!(pv.recent[0].hit);
+        assert_eq!(s.store().event_count(kind::PREDICTION_HIT).unwrap(), 1);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

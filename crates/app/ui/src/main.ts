@@ -20,6 +20,7 @@ import type { Edit } from "./input";
 import {
   purposeForm,
   renderCards,
+  renderPredictions,
   renderContext,
   renderNow,
   renderPrevious,
@@ -165,6 +166,7 @@ async function flush(idleAt: number | null) {
     if (st.out_of_sync) await backend.resync(view.state.doc.toString());
     if (st.now) renderNow($("now"), st.now);
     if (st.cards) renderCards($("cards"), st.cards);
+    if (st.predictions) renderPredictions($("predictions"), $("predict-status"), st.predictions);
     if (st.review) showReview(st.review);
     notice(idleAt !== null ? takeNotice() : "");
   } catch (e) {
@@ -204,6 +206,7 @@ async function openPath(path: string) {
     setDirty(false);
     renderNow($("now"), doc.now);
     renderCards($("cards"), doc.cards);
+    renderPredictions($("predictions"), $("predict-status"), doc.predictions);
     showPurpose(doc.purpose);
     $("purpose-edit").hidden = false;
     openSeq += 1;
@@ -407,6 +410,7 @@ void backend
     if (!opened || !isIdle()) return; // 다음 멈춤에 record_edits가 카드를 함께 돌려준다
     try {
       renderCards($("cards"), await backend.listCards());
+      renderPredictions($("predictions"), $("predict-status"), await backend.predictionsView());
     } catch {
       // 다음 멈춤에 다시 그린다
     }

@@ -180,7 +180,25 @@ pub struct CardDraft {
     pub about: String,
     pub summary: String,
     pub sources: Vec<SourceDraft>,
+    /// 곧 다룰 주제를 위해 미리 찾은 자료면 그 예측 번호(`next`의 1번부터)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next: Option<usize>,
 }
+
+/// 두뇌가 예측한, 이 글이 곧 다룰 주제(다음 문장이 아니라 다음 주제)
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NextDraft {
+    /// 짧은 이름
+    pub topic: String,
+    /// 왜 곧 다룰 것으로 보나(한두 문장)
+    pub why: String,
+    /// 그 주제를 쓸 때 본문에 나올 낱말(사용자가 쓰는 언어로). 적중을 이 낱말로 센다
+    pub terms: Vec<String>,
+}
+
+/// 한 번에 받는 예측 수
+pub const MAX_NEXT: usize = 2;
 
 /// 차면 보내기의 날것 답
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -190,6 +208,8 @@ pub struct Collected {
     pub seen: Vec<String>,
     /// 학술 색인에서 찾은 논문(확인할 때 다시 묻지 않게)
     pub papers: Vec<scholar::Paper>,
+    /// 곧 다룰 주제 예측
+    pub next: Vec<NextDraft>,
     pub usage: Usage,
 }
 
@@ -330,6 +350,10 @@ pub struct Gathered {
     /// 남은 카드. 출처는 확인을 통과한 것만 남는다
     pub kept: Vec<CardDraft>,
     pub dropped: Vec<(CardDraft, Dropped)>,
+    /// 차단 함수를 지난 예측. 남은 카드의 `next`는 이 목록의 번호(1부터)로 다시 매겼다
+    pub next: Vec<NextDraft>,
+    /// 버린 예측(차단 함수에 걸림)
+    pub next_dropped: Vec<(NextDraft, BlockReason)>,
     pub usage: Usage,
 }
 
@@ -352,7 +376,33 @@ pub fn collect(
         usage: reply.usage,
         ..Default::default()
     };
+    // 예측도 패널에 보이는 글이라 차단 함수를 지난다. 두뇌 번호(1부터) → 남은 번호
+    let mut next_map: Vec<Option<usize>> = Vec::new();
+    for n in reply.next {
+        if out.next.len() >= MAX_NEXT || n.topic.trim().is_empty() || n.terms.is_empty() {
+            next_map.push(None);
+            continue;
+        }
+        let item = Item {
+            kind: ItemKind::Info,
+            text: format!("{} {}", n.topic.trim(), n.why.trim()),
+        };
+        match guard::filter(draft, vec![item], cfg).blocked.pop() {
+            Some((_, block)) => {
+                out.next_dropped.push((n, block));
+                next_map.push(None);
+            }
+            None => {
+                out.next.push(n);
+                next_map.push(Some(out.next.len()));
+            }
+        }
+    }
     for mut card in reply.cards {
+        card.next = card
+            .next
+            .and_then(|i| i.checked_sub(1))
+            .and_then(|i| next_map.get(i).copied().flatten());
         let item = Item {
             kind: item_kind(card.kind),
             text: card.summary.clone(),
@@ -809,6 +859,7 @@ mod tests {
                 url: url.into(),
                 quote: quote.into(),
             }],
+            next: None,
         }
     }
 
@@ -889,7 +940,10 @@ mod tests {
     }
 
     fn mock_collect(page: &str) -> Gathered {
-        let base = crate::verify::tests::serve(vec![("/mock", 200, "text/html", page.into())]);
+        let base = crate::verify::tests::serve(vec![
+            ("/mock", 200, "text/html", page.into()),
+            ("/mock-next", 200, "text/html", page.into()),
+        ]);
         let mut b = MockBrain::from_model(&base);
         let packet = CollectPacket {
             recent: vec![DRAFT.into()],
@@ -903,8 +957,11 @@ mod tests {
     #[test]
     fn collect_keeps_only_cards_with_checked_sources() {
         let g = mock_collect(&format!("<p>{}.</p>", mock::MOCK_QUOTE));
-        assert_eq!(g.kept.len(), 1);
+        assert_eq!(g.kept.len(), 2);
         assert_eq!(g.kept[0].kind, CardKind::Evidence);
+        // 예측한 주제의 카드는 남은 예측 번호를 단다
+        assert_eq!(g.next.len(), 1);
+        assert_eq!(g.kept[1].next, Some(1));
         assert_eq!(g.dropped.len(), 2);
         assert!(matches!(g.dropped[0].1, Dropped::Guard { .. }));
         match &g.dropped[1].1 {
@@ -929,6 +986,58 @@ mod tests {
             panic!("{:?}", g.dropped[0].1)
         };
         assert!(failures[0].why.contains("원문에 없습니다"), "{failures:?}");
+    }
+
+    #[test]
+    fn predictions_pass_the_guard_and_cards_follow_their_numbers() {
+        let n = |topic: &str, terms: &[&str]| NextDraft {
+            topic: topic.into(),
+            why: "목적에 있는데 아직 안 다뤘습니다.".into(),
+            terms: terms.iter().map(|t| t.to_string()).collect(),
+        };
+        let mut c = card(
+            "다음 주제의 자료입니다.",
+            "https://a.example/next",
+            "구절이 여기 있다",
+        );
+        c.next = Some(3);
+        let mut lost = card(
+            "지워진 예측의 자료입니다.",
+            "https://a.example/lost",
+            "구절이 여기 있다",
+        );
+        lost.next = Some(1);
+        let mut b = Canned(Collected {
+            cards: vec![c, lost],
+            seen: vec![
+                "https://a.example/next".into(),
+                "https://a.example/lost".into(),
+            ],
+            next: vec![
+                n(DRAFT, &["주제"]), // 초안을 되풀이 → 버림
+                n("빈 낱말", &[]),   // 낱말 없음 → 버림
+                n("위치 인코딩", &["위치", "인코딩"]),
+                n("셋째", &["넘침"]),
+                n("넷째", &["넘침"]),
+            ],
+            ..Default::default()
+        });
+        let g = collect(
+            &mut b,
+            &CollectPacket::default(),
+            DRAFT,
+            &GuardConfig::default(),
+            &Pass,
+        )
+        .unwrap();
+        let topics: Vec<_> = g.next.iter().map(|n| n.topic.as_str()).collect();
+        assert_eq!(topics, vec!["위치 인코딩", "셋째"], "많아야 둘");
+        assert_eq!(g.next_dropped.len(), 1);
+        assert_eq!(g.kept[0].next, Some(1), "3번 → 남은 목록의 1번");
+        assert_eq!(
+            g.kept[1].next, None,
+            "버린 예측을 가리키던 카드는 그냥 카드"
+        );
     }
 
     #[test]

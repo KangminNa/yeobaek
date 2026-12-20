@@ -64,7 +64,7 @@ const KEY = 'sk-ant-api03-SECRETSECRET0123456789';
           return `${v.library}/글/${args.title}/본문.txt`;
         }
         if (cmd === 'open_doc')
-          return { review: { on: false, claims: [], waiting: 0 }, path: args.path, text: '', now, cards: [], chat: { turns: [], previous: null, context: [] }, purpose: { kind: 'paper', fields: [], version: 0, layouts: { paper: [], essay: [] } } };
+          return { review: { on: false, claims: [], waiting: 0 }, predictions: { open: [], hits: 0, missed: 0, recent: [] }, path: args.path, text: '', now, cards: [], chat: { turns: [], previous: null, context: [] }, purpose: { kind: 'paper', fields: [], version: 0, layouts: { paper: [], essay: [] } } };
         return { weight: 0, signals: 0, out_of_sync: false, now: null, cards: null };
       },
     };

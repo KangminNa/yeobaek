@@ -42,6 +42,12 @@ pub mod kind {
     pub const REVIEW: &str = "review";
     /// 검토 답 또는 실패. `review`에 요청 번호
     pub const REVIEWED: &str = "reviewed";
+    /// 곧 다룰 주제를 예측함(번호, 주제, 낱말)
+    pub const PREDICTED: &str = "predicted";
+    /// 예측이 맞음: 그 주제를 쓰기 시작함
+    pub const PREDICTION_HIT: &str = "prediction_hit";
+    /// 예측이 빗나감: 새 문단이 여럿 지나도록 그 주제가 나오지 않음
+    pub const PREDICTION_MISSED: &str = "prediction_missed";
 }
 
 const SCHEMA: &str = r#"
@@ -128,6 +134,19 @@ CREATE TABLE IF NOT EXISTS usage (
     searches   INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (day, brain, model)
 );
+
+-- 곧 필요할 자료: 두뇌가 예측한 다음 주제. 예측한 때의 문단 열쇠(baseline)로 뒤에 새로 쓴 문단을 가린다
+CREATE TABLE IF NOT EXISTS predictions (
+    id          INTEGER PRIMARY KEY,
+    at          INTEGER NOT NULL,
+    topic       TEXT    NOT NULL,
+    why         TEXT    NOT NULL DEFAULT '',
+    terms       TEXT    NOT NULL DEFAULT '[]',
+    baseline    TEXT    NOT NULL DEFAULT '[]',
+    model       TEXT    NOT NULL DEFAULT '',
+    status      TEXT    NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'hit', 'missed')),
+    resolved_at INTEGER
+);
 "#;
 
 /// usage 표의 한 줄. `brain` 크레이트를 모르도록 숫자만 받는다
@@ -168,6 +187,21 @@ pub struct ClaimRow {
     pub survived: Option<bool>,
     /// 검토 뒤 사용자가 문장을 고친 때
     pub edited_after: Option<u64>,
+}
+
+/// predictions 표의 한 줄. 목록 칸은 JSON 글
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PredictionRow {
+    pub id: i64,
+    pub at: u64,
+    pub topic: String,
+    pub why: String,
+    pub terms: String,
+    pub baseline: String,
+    pub model: String,
+    /// open, hit, missed
+    pub status: String,
+    pub resolved_at: Option<u64>,
 }
 
 /// events 표의 한 줄
@@ -444,6 +478,45 @@ impl Store {
         Ok(n > 0)
     }
 
+    /// 예측을 넣는다(`id`는 무시하고 새로 매긴다). 번호를 돌려준다
+    pub fn add_prediction(&self, p: &PredictionRow) -> Result<i64> {
+        self.conn.execute(
+            "INSERT INTO predictions (at, topic, why, terms, baseline, model) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![p.at as i64, p.topic, p.why, p.terms, p.baseline, p.model],
+        )?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    /// 예측 모두, 넣은 차례대로
+    pub fn predictions(&self) -> Result<Vec<PredictionRow>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, at, topic, why, terms, baseline, model, status, resolved_at FROM predictions ORDER BY id",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(PredictionRow {
+                id: r.get(0)?,
+                at: r.get::<_, i64>(1)?.max(0) as u64,
+                topic: r.get(2)?,
+                why: r.get(3)?,
+                terms: r.get(4)?,
+                baseline: r.get(5)?,
+                model: r.get(6)?,
+                status: r.get(7)?,
+                resolved_at: r.get::<_, Option<i64>>(8)?.map(|t| t.max(0) as u64),
+            })
+        })?;
+        rows.collect()
+    }
+
+    /// 열린 예측을 맞음(hit)이나 빗나감(missed)으로 닫는다. 이미 닫혔으면 그대로 두고 `false`
+    pub fn resolve_prediction(&self, id: i64, status: &str, at_ms: u64) -> Result<bool> {
+        let n = self.conn.execute(
+            "UPDATE predictions SET status = ?1, resolved_at = ?2 WHERE id = ?3 AND status = 'open'",
+            params![status, at_ms as i64, id],
+        )?;
+        Ok(n > 0)
+    }
+
     /// 이미 카드에 있는 출처 주소들. 같은 자료를 두 번 쌓지 않으려고
     pub fn card_locators(&self) -> Result<Vec<String>> {
         let mut stmt = self.conn.prepare(
@@ -633,6 +706,40 @@ fn clamp(ms: u64) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn predictions_are_added_listed_and_resolved_once() {
+        let s = Store::open_in_memory().unwrap();
+        let id = s
+            .add_prediction(&PredictionRow {
+                at: 5,
+                topic: "위치 인코딩".into(),
+                terms: "[\"위치\"]".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        let got = s.predictions().unwrap();
+        assert_eq!(
+            (got[0].id, got[0].status.as_str(), got[0].at),
+            (id, "open", 5)
+        );
+        assert!(s.resolve_prediction(id, "hit", 9).unwrap());
+        assert!(!s.resolve_prediction(id, "missed", 10).unwrap());
+        let got = s.predictions().unwrap();
+        assert_eq!(
+            (got[0].status.as_str(), got[0].resolved_at),
+            ("hit", Some(9))
+        );
+        assert!(
+            s.resolve_prediction(id, "maybe", 11).is_ok(),
+            "닫힌 것은 건드리지 않는다"
+        );
+        let id2 = s.add_prediction(&PredictionRow::default()).unwrap();
+        assert!(
+            s.resolve_prediction(id2, "maybe", 11).is_err(),
+            "정해진 값만"
+        );
+    }
 
     #[test]
     fn claims_are_saved_replaced_and_marked_edited_once() {

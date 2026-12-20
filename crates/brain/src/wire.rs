@@ -9,8 +9,8 @@ use serde_json::{Value, json};
 use yeobaek_core::guard::Item;
 
 use crate::{
-    AskRequest, BrainError, CardDraft, CollectPacket, Critique, MakeRequest, ReviewRequest,
-    SourceDraft,
+    AskRequest, BrainError, CardDraft, CollectPacket, Critique, MakeRequest, NextDraft,
+    ReviewRequest, SourceDraft,
 };
 
 /// 모든 회사에 같은 지시를 보낸다. 바뀌지 않는 앞부분이라 프롬프트 캐시에 걸린다
@@ -88,7 +88,7 @@ pub const COLLECT_SYSTEM: &str = "\
 
 규칙:
 - 본문에 넣을 문장, 문단, 고쳐 쓴 문장을 절대 쓰지 않는다. 초안 문장을 다시 말하지도 않는다.
-- 카드 하나는 자료 하나다. 출처 없는 카드는 내지 않는다. 카드는 많아야 4장이다.
+- 카드 하나는 자료 하나다. 출처 없는 카드는 내지 않는다. 카드는 많아야 4장이다(곧 필요할 자료 카드 포함 6장).
 - 출처의 url은 이번 검색 결과에 나온 주소만 쓴다. 논문은 search_papers 결과의 url을 그대로 쓴다. 주소를 짐작해 만들지 않는다.
 - quote는 그 쪽 원문에 실제로 있는 구절을 한 글자도 바꾸지 않고 옮긴다. 20~200자. 번역하거나 줄이지 않는다. 논문은 초록에서 옮긴다.
 - summary는 그 자료가 이 글에 왜 쓸모 있는지 세 문장 이하, 300자 이하로 쓴다. 사용자가 쓴 언어로 쓴다.
@@ -97,9 +97,16 @@ pub const COLLECT_SYSTEM: &str = "\
 - 찾은 것이 없으면 빈 목록을 낸다. 지어내지 않는다.
 - 목적과 고정한 결정은 사용자가 정한 기준이다. 거기에 맞춰 고른다.
 
+곧 필요할 자료:
+- 목적과 지금까지의 흐름으로 보아 이 글이 곧 다룰 주제(다음 문장이 아니라 다음 주제)를 많아야 둘 예측해 next에 낸다. \
+목적에 있는데 아직 안 다룬 것, 지금 주장이 끝나면 받쳐야 할 것을 본다. 이미 쓴 주제는 내지 않는다. 짐작할 근거가 없으면 빈 목록이다.
+- topic은 짧은 이름, why는 왜 곧 다룰 것으로 보는지 한 문장, terms는 그 주제를 쓸 때 본문에 나올 낱말 2~4개(사용자가 쓰는 언어로).
+- 예측한 주제마다 쓸 자료를 찾았으면 카드로 내고 그 카드의 next에 예측 번호(1부터)를 단다. 이 카드도 위 규칙(출처, quote, 숫자)을 모두 지킨다. 지금 초점의 카드에는 next를 달지 않는다.
+
 답의 형식: 검색을 마친 뒤 마지막에 아래 JSON 하나만 낸다. 앞뒤에 다른 글을 붙이지 않는다.
 {\"cards\":[{\"kind\":\"evidence\",\"about\":\"짧은 이름\",\"summary\":\"...\",\
-\"sources\":[{\"title\":\"...\",\"url\":\"https://...\",\"quote\":\"...\"}]}]}";
+\"sources\":[{\"title\":\"...\",\"url\":\"https://...\",\"quote\":\"...\"}],\"next\":1}],\
+\"next\":[{\"topic\":\"...\",\"why\":\"...\",\"terms\":[\"...\"]}]}";
 
 /// 검토(반박) 지시. 구조화 출력([`review_schema`])으로 받는다
 pub const REVIEW_SYSTEM: &str = "\
@@ -232,13 +239,15 @@ pub fn parse_items(raw: &str) -> Result<Vec<Item>, BrainError> {
 #[serde(deny_unknown_fields)]
 struct Cards {
     cards: Vec<CardDraft>,
+    #[serde(default)]
+    next: Vec<NextDraft>,
 }
 
-/// 차면 보내기의 답을 카드 초안으로 읽는다. 형식 밖이면 전부 버린다.
+/// 차면 보내기의 답을 카드 초안과 다음 주제 예측으로 읽는다. 형식 밖이면 전부 버린다.
 /// 봐주는 것은 앞뒤 공백과 ```json 울타리뿐이다
-pub fn parse_cards(raw: &str) -> Result<Vec<CardDraft>, BrainError> {
+pub fn parse_cards(raw: &str) -> Result<(Vec<CardDraft>, Vec<NextDraft>), BrainError> {
     serde_json::from_str::<Cards>(unfence(raw))
-        .map(|c| c.cards)
+        .map(|c| (c.cards, c.next))
         .map_err(|e| BrainError::Malformed(e.to_string()))
 }
 
@@ -394,8 +403,18 @@ mod tests {
 {"cards":[{"kind":"counter","about":"반론","summary":"요약",
   "sources":[{"title":"t","url":"https://a.example/x","quote":"원문 구절"}]}]}
 ```"#;
-        let cards = parse_cards(raw).unwrap();
+        let (cards, next) = parse_cards(raw).unwrap();
         assert_eq!(cards[0].sources[0].url, "https://a.example/x");
+        assert!(next.is_empty() && cards[0].next.is_none());
+        let with_next = r#"{"cards":[{"kind":"related","about":"a","summary":"s","sources":[],"next":1}],
+            "next":[{"topic":"위치 인코딩","why":"목적에 있는데 아직 안 다뤘다","terms":["위치","인코딩"]}]}"#;
+        let (cards, next) = parse_cards(with_next).unwrap();
+        assert_eq!(cards[0].next, Some(1));
+        assert_eq!(next[0].terms, vec!["위치", "인코딩"]);
+        assert!(
+            parse_cards(r#"{"cards":[],"next":[{"topic":"t","why":"w","terms":[],"x":1}]}"#)
+                .is_err()
+        );
         assert!(parse_cards("자료를 찾았습니다: {\"cards\":[]}").is_err());
         assert!(parse_cards(r#"{"cards":[],"paragraph":"본문"}"#).is_err());
         assert!(

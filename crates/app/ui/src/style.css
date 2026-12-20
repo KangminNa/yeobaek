@@ -192,3 +192,14 @@ ul.claims { list-style: none; padding: 0; margin: 0; }
 .claim .kind { color: var(--muted); }
 .claim .condition { margin-top: 4px !important; }
 .claim.picked { outline: 1px solid var(--ink); outline-offset: 4px; }
+
+/* 곧 필요할 것: 예측한 주제와 접어 둔 카드 */
+ul.predictions { list-style: none; padding: 0; margin: 0; }
+.prediction { padding: 10px 0; border-top: 1px solid var(--rule); }
+.prediction:first-child { border-top: 0; }
+.prediction p + p { margin-top: 4px; }
+.prediction .terms { display: flex; flex-wrap: wrap; gap: 6px; font-size: 11px; color: var(--muted); }
+.prediction details { margin-top: 6px; }
+.prediction summary { cursor: pointer; color: var(--muted); }
+.prediction .card:first-child { border-top: 0; }
+#predict-status:empty { display: none; }

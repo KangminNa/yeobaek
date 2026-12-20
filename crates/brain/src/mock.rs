@@ -1,10 +1,11 @@
 //! 시험용 두뇌. 모델 없이 흐름을 시험한다.
 //! 일부러 초안에서 가장 긴 문장을 되풀이하는 항목을 하나 섞는다. 차단 함수가 그것을 막는지 매번 확인한다.
 //!
-//! 차면 보내기에서는 카드 세 장을 낸다:
+//! 차면 보내기에서는 카드 넉 장과 곧 다룰 주제 예측 하나("위치 인코딩")를 낸다:
 //! 1. `sources_at`의 `/mock` 쪽을 출처로 댄 카드. 그 쪽에 [`MOCK_QUOTE`]가 있으면 남는다
 //! 2. 초안을 되풀이한 카드. 차단 함수가 막는다
 //! 3. 검색 결과에 없던 주소를 댄 카드. 출처 확인이 막는다
+//! 4. 예측한 주제를 위해 `/mock-next` 쪽을 댄 카드(`next: 1`). 1과 같이 남는다
 //!
 //! 검토에서는 첫 주장에 결정적인 반박(다른 설명)과, 일부러 주장을 되풀이한 반박(차단 함수가 막는다)을 내고,
 //! 나머지 주장은 약한 지적만 있는 "견딘 주장"으로 낸다.
@@ -17,7 +18,7 @@ use yeobaek_core::text::{char_len, sentences};
 
 use crate::{
     AskRequest, Brain, BrainError, CardDraft, CollectPacket, Collected, Critique, Made,
-    MakeRequest, Point, PointKind, Reply, ReviewRequest, Reviewed, SourceDraft, Usage,
+    MakeRequest, NextDraft, Point, PointKind, Reply, ReviewRequest, Reviewed, SourceDraft, Usage,
 };
 
 /// 시험 쪽에 있어야 하는 구절
@@ -71,6 +72,7 @@ impl Brain for MockBrain {
                 "긴 문맥에서 가운데 정보가 덜 쓰인다는 자료입니다. 이 글의 첫 주장을 받칩니다."
                     .into(),
             sources: vec![source(&page)],
+            next: None,
         }];
         let draft = packet.recent.join("\n\n");
         if let Some(longest) = sentences(&draft).into_iter().max_by_key(|s| char_len(s)) {
@@ -79,6 +81,7 @@ impl Brain for MockBrain {
                 about: "되풀이".into(),
                 summary: format!("{longest} 이렇게 정리할 수 있습니다."),
                 sources: vec![source(&page)],
+                next: None,
             });
         }
         cards.push(CardDraft {
@@ -86,11 +89,25 @@ impl Brain for MockBrain {
             about: "지어낸 출처".into(),
             summary: "검색 결과에 없던 주소를 댄 카드입니다.".into(),
             sources: vec![source(&format!("{base}/made-up"))],
+            next: None,
+        });
+        let ahead = format!("{base}/mock-next");
+        cards.push(CardDraft {
+            kind: CardKind::Evidence,
+            about: "위치 인코딩".into(),
+            summary: "곧 다룰 원인 설명에 쓸 자료입니다.".into(),
+            sources: vec![source(&ahead)],
+            next: Some(1),
         });
         Ok(Collected {
             cards,
-            seen: vec![page],
+            seen: vec![page, ahead],
             papers: Vec::new(),
+            next: vec![NextDraft {
+                topic: "위치 인코딩".into(),
+                why: "목적에 있는데 아직 다루지 않았습니다.".into(),
+                terms: vec!["위치".into(), "인코딩".into()],
+            }],
             usage: Usage {
                 searches: 1,
                 ..reply(vec![]).usage
