@@ -11,7 +11,7 @@ use std::sync::{Mutex, RwLock};
 
 use yeobaek_brain::config::Config;
 use yeobaek_brain::proxy::{Proxy, Routed, UsageSink};
-use yeobaek_brain::verify::Verifier;
+use yeobaek_brain::scholar::Checker;
 use yeobaek_brain::{BrainError, Gathered, Usage};
 use yeobaek_store::{Store, UsageRow};
 
@@ -139,11 +139,7 @@ impl Collector {
             *guard = Some(proxy);
         }
         let proxy = guard.as_mut().expect("방금 넣었다");
-        let check = if models.auto.starts_with("mock/") {
-            Verifier::allowing_local()?
-        } else {
-            Verifier::new()?
-        };
+        let check = Checker::standard(models.auto.starts_with("mock/"))?;
         let mut sink = DaySink {
             usage: &self.usage,
             day,

@@ -18,7 +18,7 @@ use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WindowEvent};
 use yeobaek_brain::config::{self, Config};
 use yeobaek_brain::keys::{KeyStore, OsKeychain};
 use yeobaek_brain::proxy::{Models, NoUsage, Proxy, Role, Routed};
-use yeobaek_brain::verify::Verifier;
+use yeobaek_brain::scholar::Checker;
 use yeobaek_brain::{AskRequest, BrainError, Made, MakeRequest};
 use yeobaek_core::card::Card;
 use yeobaek_core::edit::Edit;
@@ -127,11 +127,7 @@ impl Lane {
 
     /// 찾아 쓰기의 출처는 링크를 열어 구절을 확인한다. 시험 두뇌(`mock/`)일 때만 이 컴퓨터 안쪽 주소를 연다
     fn make(&self, req: &MakeRequest) -> Result<Routed<Made>, BrainError> {
-        let check = if self.models()?.make.starts_with("mock/") {
-            Verifier::allowing_local()?
-        } else {
-            Verifier::new()?
-        };
+        let check = Checker::standard(self.models()?.make.starts_with("mock/"))?;
         self.with(|p| p.make(req, &check, &mut NoUsage))
     }
 }

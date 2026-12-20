@@ -87,6 +87,7 @@ impl Brain for MockBrain {
         Ok(Collected {
             cards,
             seen: vec![page],
+            papers: Vec::new(),
             usage: Usage {
                 searches: 1,
                 ..reply(vec![]).usage

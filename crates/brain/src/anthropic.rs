@@ -12,15 +12,19 @@
 //! SDK는 비동기다. 지금 `Brain` 트레이트는 동기라서 안에 작은 tokio 런타임을 두고 `block_on`으로 부른다.
 //! 그래서 이미 tokio 런타임 안(Tauri 명령 등)에서는 `spawn_blocking`으로 감싸서 불러야 한다.
 
+use std::sync::Arc;
+
 use anthropic::types::messages::{
-    ContentBlock, EffortLevel, JsonOutputFormat, Message, MessageCreateParams,
-    MessageCreateParamsContainer, MessageParam, OutputConfig, StopReason, WebSearchTool20260318,
-    WebSearchToolResultBlockContent,
+    ContentBlock, ContentBlockParam, EffortLevel, JsonOutputFormat, Message, MessageContentParam,
+    MessageCreateParams, MessageCreateParamsContainer, MessageParam, OutputConfig, StopReason,
+    Tool, ToolInputSchema, WebSearchTool20260318, WebSearchToolResultBlockContent,
 };
 use anthropic::types::models::ModelListParams;
 use anthropic::{ApiErrorKind, CallError, Client};
+use serde_json::json;
 
 use crate::keys::{KeyStore, Secret};
+use crate::scholar::{self, Indexes, Paper, Scholar};
 use crate::{
     AskRequest, Brain, BrainError, CollectPacket, Collected, Made, MakeRequest, Reply, Usage, wire,
 };
@@ -31,19 +35,41 @@ const MAX_TOKENS: i64 = 16_000;
 const MAX_SEARCHES: i64 = 5;
 /// `pause_turn`을 이어 보내는 최대 횟수
 pub const MAX_RESUMES: usize = 5;
+/// 한 번의 호출에서 학술 색인을 찾을 수 있는 횟수
+pub const MAX_PAPER_SEARCHES: usize = 4;
+/// 학술 검색 한 번에 돌려주는 논문 수
+const PAPERS_PER_SEARCH: usize = 6;
+/// 학술 검색 도구 이름
+pub const PAPER_TOOL: &str = "search_papers";
 
 pub struct AnthropicBrain {
     client: Client,
     model: String,
     effort: EffortLevel,
     rt: tokio::runtime::Runtime,
+    /// 학술 색인(2등급). 있으면 수집과 찾아 쓰기에 `search_papers` 도구를 준다
+    scholar: Option<Arc<dyn Scholar>>,
 }
 
 impl AnthropicBrain {
     /// 키체인에 여백이 넣은 키가 있으면 그것을, 없으면 SDK가 환경에서 찾은 것을 쓴다.
     /// 키체인을 열지 못해도 환경으로 간다(터미널, 개발용)
     pub fn connect(model: impl Into<String>, keys: &dyn KeyStore) -> Result<Self, BrainError> {
-        Self::with_client(client(keys)?, model)
+        Ok(Self::with_client(client(keys)?, model)?.with_scholar(Arc::new(Indexes::new()?)))
+    }
+
+    pub fn with_scholar(mut self, scholar: Arc<dyn Scholar>) -> Self {
+        self.scholar = Some(scholar);
+        self
+    }
+
+    /// 수집·찾아 쓰기에 줄 도구: 학술 색인(있으면) 먼저, 웹 검색
+    fn tools(&self, params: MessageCreateParams) -> MessageCreateParams {
+        let params = match self.scholar {
+            Some(_) => params.add_tool(paper_tool()),
+            None => params,
+        };
+        params.add_tool(WebSearchTool20260318::new().max_uses(MAX_SEARCHES))
     }
 
     /// 만든 클라이언트를 쓴다. 시험에서 가짜 서버를 가리킬 때
@@ -57,6 +83,7 @@ impl AnthropicBrain {
             model: model.into(),
             effort: EffortLevel::Medium,
             rt,
+            scholar: None,
         })
     }
 
@@ -117,46 +144,51 @@ impl AnthropicBrain {
             });
         }
         let system = format!("{}{}", wire::MAKE_SYSTEM, wire::MAKE_RESEARCH);
-        let params =
+        let params = self.tools(
             MessageCreateParams::new(self.model.clone(), [MessageParam::user(user)], MAX_TOKENS)
                 .system(system)
-                .output_config(OutputConfig::new().effort(self.effort.clone()))
-                .add_tool(WebSearchTool20260318::new().max_uses(MAX_SEARCHES));
-        let (message, seen, used) = self.search(params)?;
-        let (text, sources) = wire::parse_made(&final_text(&message))?;
+                .output_config(OutputConfig::new().effort(self.effort.clone())),
+        );
+        let found = self.search(params)?;
+        let (text, sources) = wire::parse_made(&final_text(&found.message))?;
         Ok(Made {
             text,
             sources,
-            seen,
-            usage: used,
+            seen: found.seen,
+            papers: found.papers,
+            usage: found.usage,
             ..Default::default()
         })
     }
 
     /// 차면 보내기: 웹 검색을 켜고, `pause_turn`이면 이어 보낸다
     fn gather(&mut self, user: String) -> Result<Collected, BrainError> {
-        let params =
+        let params = self.tools(
             MessageCreateParams::new(self.model.clone(), [MessageParam::user(user)], MAX_TOKENS)
                 .system(wire::COLLECT_SYSTEM)
-                .output_config(OutputConfig::new().effort(self.effort.clone()))
-                .add_tool(WebSearchTool20260318::new().max_uses(MAX_SEARCHES));
-        let (message, seen, usage) = self.search(params)?;
+                .output_config(OutputConfig::new().effort(self.effort.clone())),
+        );
+        let found = self.search(params)?;
         Ok(Collected {
-            cards: wire::parse_cards(&final_text(&message))?,
-            seen,
-            usage,
+            cards: wire::parse_cards(&final_text(&found.message))?,
+            seen: found.seen,
+            papers: found.papers,
+            usage: found.usage,
         })
     }
 
-    /// 웹 검색을 켠 호출. 서버 쪽 검색 반복이 한도에 닿아 `pause_turn`으로 멈추면 답을 그대로 붙여 이어 보낸다.
-    /// 마지막 답, 검색 결과에 나온 주소, 모든 차례의 사용량 합을 돌려준다
-    fn search(
-        &mut self,
-        mut params: MessageCreateParams,
-    ) -> Result<(Message, Vec<String>, Usage), BrainError> {
+    /// 검색 도구를 켠 호출.
+    /// - 서버 쪽 웹 검색이 한도에 닿아 `pause_turn`으로 멈추면 답을 그대로 붙여 이어 보낸다.
+    /// - 학술 검색(`search_papers`)을 부르면(`tool_use`) 여기서 색인을 찾아 결과를 돌려주고 이어 보낸다.
+    ///
+    /// 마지막 답, 검색 결과에 나온 주소(웹, 논문), 찾은 논문, 모든 차례의 사용량 합을 돌려준다
+    fn search(&mut self, mut params: MessageCreateParams) -> Result<Searched, BrainError> {
         let mut seen = Vec::new();
+        let mut papers: Vec<Paper> = Vec::new();
         let mut total = Usage::default();
         let mut resumes = 0;
+        let mut paper_searches = 0;
+        let mut tool_rounds = 0;
         loop {
             let message = self
                 .rt
@@ -164,25 +196,116 @@ impl AnthropicBrain {
                 .map_err(map_error)?;
             total.add(&usage(&message));
             seen_urls(&message, &mut seen);
-            if message.stop_reason == Some(StopReason::PauseTurn) {
-                if resumes >= MAX_RESUMES {
-                    return Err(BrainError::Malformed(
-                        "검색이 끝나지 않아 멈췄습니다".into(),
-                    ));
-                }
-                resumes += 1;
-                // 검색 도구가 쓰는 실행 칸을 이어 쓴다. 없으면 이어진 차례가 새 칸에서 돈다
-                if let Some(c) = &message.container {
-                    params = params.container(MessageCreateParamsContainer::String(c.id.clone()));
-                }
-                // 받은 답을 그대로 붙인다. "계속"같은 글을 더하지 않는다
-                params = params.add_message(message);
-                continue;
+            let more = matches!(
+                message.stop_reason,
+                Some(StopReason::PauseTurn | StopReason::ToolUse)
+            );
+            if !more {
+                stopped(&message)?;
+                return Ok(Searched {
+                    message,
+                    seen,
+                    papers,
+                    usage: total,
+                });
             }
-            stopped(&message)?;
-            return Ok((message, seen, total));
+            // 웹 검색 멈춤(pause_turn)과 학술 검색 차례를 따로 센다. 학술 검색은 한도 뒤에도 한 번은 "한도" 답을 준다
+            let (count, limit) = if message.stop_reason == Some(StopReason::PauseTurn) {
+                (&mut resumes, MAX_RESUMES)
+            } else {
+                (&mut tool_rounds, MAX_PAPER_SEARCHES + 1)
+            };
+            if *count >= limit {
+                return Err(BrainError::Malformed(
+                    "검색이 끝나지 않아 멈췄습니다".into(),
+                ));
+            }
+            *count += 1;
+            // 학술 검색 부탁에 답한다(이 컴퓨터에서 색인을 찾는다)
+            let mut results: Vec<ContentBlockParam> = Vec::new();
+            if message.stop_reason == Some(StopReason::ToolUse) {
+                for block in &message.content {
+                    let ContentBlock::ToolUse(t) = block else {
+                        continue;
+                    };
+                    let reply = if t.name != PAPER_TOOL {
+                        Err(format!("모르는 도구입니다: {}", t.name))
+                    } else if paper_searches >= MAX_PAPER_SEARCHES {
+                        Err("학술 검색 한도에 닿았습니다. 찾은 것으로 답하세요".to_string())
+                    } else {
+                        paper_searches += 1;
+                        self.find_papers(t.input["query"].as_str().unwrap_or(""))
+                    };
+                    let block = match reply {
+                        Ok(found) => {
+                            for p in &found {
+                                let url = p.url();
+                                if !seen.contains(&url) {
+                                    seen.push(url);
+                                }
+                                if !papers.iter().any(|k| k.id == p.id) {
+                                    papers.push(p.clone());
+                                }
+                            }
+                            ContentBlockParam::tool_result(
+                                t.id.clone(),
+                                scholar::results_for_brain(&found),
+                            )
+                        }
+                        Err(why) => {
+                            let mut r = ContentBlockParam::tool_result(t.id.clone(), why);
+                            if let ContentBlockParam::ToolResult(tr) = &mut r {
+                                tr.is_error = Some(true);
+                            }
+                            r
+                        }
+                    };
+                    results.push(block);
+                }
+            }
+            // 검색 도구가 쓰는 실행 칸을 이어 쓴다. 없으면 이어진 차례가 새 칸에서 돈다
+            if let Some(c) = &message.container {
+                params = params.container(MessageCreateParamsContainer::String(c.id.clone()));
+            }
+            // 받은 답을 그대로 붙인다. "계속"같은 글을 더하지 않는다
+            params = params.add_message(message);
+            if !results.is_empty() {
+                params =
+                    params.add_message(MessageParam::user(MessageContentParam::Blocks(results)));
+            }
         }
     }
+
+    fn find_papers(&self, query: &str) -> Result<Vec<Paper>, String> {
+        let scholar = self.scholar.as_ref().ok_or("학술 색인을 쓸 수 없습니다")?;
+        scholar.search(query, PAPERS_PER_SEARCH)
+    }
+}
+
+struct Searched {
+    message: Message,
+    seen: Vec<String>,
+    papers: Vec<Paper>,
+    usage: Usage,
+}
+
+/// 학술 검색 도구. 검색어만 받는다(사용자의 글은 색인으로 가지 않는다)
+fn paper_tool() -> Tool {
+    let schema = ToolInputSchema::from_raw(json!({
+        "type": "object",
+        "properties": {
+            "query": {
+                "type": "string",
+                "description": "찾을 말. 논문 제목이나 초록에 나올 영어 낱말이 가장 잘 찾힌다(예: lost in the middle long context)"
+            }
+        },
+        "required": ["query"]
+    }));
+    Tool::new(PAPER_TOOL, schema).description(
+        "학술 색인(Crossref, arXiv)에서 논문을 찾는다. 결과의 url, 제목, 연도, 학술지, 초록을 준다. \
+         철회된 논문은 빠져 있다. 논문을 출처로 쓸 때는 결과의 url을 그대로 쓰고, quote는 초록에서 그대로 옮긴다."
+            .to_string(),
+    )
 }
 
 /// 거절과 길이 한도는 답으로 쓰지 않는다
@@ -610,6 +733,134 @@ mod tests {
         assert_eq!(msgs[1]["role"], "assistant");
         assert_eq!(msgs[1]["content"][1]["type"], "web_search_tool_result");
         assert_eq!(sent[1]["container"], "container_1");
+    }
+
+    /// 가짜 색인: 검색어를 기억하고 논문 하나를 돌려준다
+    struct FakeIndex(std::sync::Mutex<Vec<String>>);
+
+    impl Scholar for FakeIndex {
+        fn lookup(&self, _: &scholar::PaperId) -> Result<Option<Paper>, String> {
+            Ok(None)
+        }
+        fn search(&self, query: &str, _n: usize) -> Result<Vec<Paper>, String> {
+            self.0.lock().unwrap().push(query.into());
+            Ok(vec![Paper {
+                id: scholar::PaperId::Arxiv("2307.03172".into()),
+                title: "Lost in the Middle".into(),
+                year: Some(2023),
+                venue: Some("TACL".into()),
+                authors: vec!["Liu".into()],
+                abstract_text:
+                    "performance is often highest when relevant information occurs at the beginning"
+                        .into(),
+                retracted: None,
+            }])
+        }
+    }
+
+    /// 학술 검색: 두뇌가 search_papers를 부르면(tool_use) 이 컴퓨터에서 색인을 찾아 tool_result로 돌려주고 이어 보낸다.
+    /// 찾은 논문 주소는 seen에 들어간다(지어낸 주소와 구별). 사용자의 글은 색인으로 가지 않는다(검색어만)
+    #[test]
+    fn collect_answers_paper_searches_and_marks_papers_seen() {
+        let ask = turn(
+            vec![
+                json!({ "type": "tool_use", "id": "toolu_1", "name": "search_papers",
+                         "input": { "query": "lost in the middle long context" } }),
+            ],
+            "tool_use",
+            None,
+        );
+        let cards = r#"{"cards":[{"kind":"evidence","about":"가운데","summary":"요약",
+            "sources":[{"title":"x","url":"https://arxiv.org/abs/2307.03172","quote":"q"}]}]}"#;
+        let done = turn(
+            vec![json!({ "type": "text", "text": cards })],
+            "end_turn",
+            None,
+        );
+        let (url, server) = serve_seq(vec![(200, ask), (200, done)]);
+        let index = Arc::new(FakeIndex(Default::default()));
+        let got = brain(&url)
+            .with_scholar(index.clone())
+            .collect(&CollectPacket {
+                recent: vec!["비밀스러운 초안 문단".into()],
+                ..Default::default()
+            })
+            .unwrap();
+        let sent = server.join().unwrap();
+
+        assert_eq!(
+            *index.0.lock().unwrap(),
+            ["lost in the middle long context"]
+        );
+        assert_eq!(got.seen, ["https://arxiv.org/abs/2307.03172"]);
+        assert_eq!(got.papers.len(), 1);
+        // 도구: 학술 검색이 먼저, 웹 검색
+        assert_eq!(sent[0]["tools"][0]["name"], "search_papers");
+        assert_eq!(sent[0]["tools"][1]["type"], "web_search_20260318");
+        // 이어 보낼 때: 받은 답(assistant) + 도구 결과(user)
+        let msgs = sent[1]["messages"].as_array().unwrap();
+        assert_eq!(msgs.len(), 3);
+        assert_eq!(msgs[1]["role"], "assistant");
+        let result = &msgs[2]["content"][0];
+        assert_eq!(result["type"], "tool_result");
+        assert_eq!(result["tool_use_id"], "toolu_1");
+        let papers: Value = serde_json::from_str(result["content"].as_str().unwrap()).unwrap();
+        assert_eq!(
+            papers["papers"][0]["url"],
+            "https://arxiv.org/abs/2307.03172"
+        );
+        assert_eq!(papers["papers"][0]["year"], 2023);
+    }
+
+    /// 학술 검색 한도를 넘으면 오류 결과로 답한다(색인을 더 찾지 않는다)
+    #[test]
+    fn paper_searches_are_limited() {
+        let ask = turn(
+            vec![
+                json!({ "type": "tool_use", "id": "toolu_x", "name": "search_papers",
+                         "input": { "query": "q" } }),
+            ],
+            "tool_use",
+            None,
+        );
+        let done = turn(
+            vec![json!({ "type": "text", "text": "{\"cards\":[]}" })],
+            "end_turn",
+            None,
+        );
+        let mut replies: Vec<(u16, Value)> = (0..=MAX_PAPER_SEARCHES)
+            .map(|_| (200, ask.clone()))
+            .collect();
+        replies.push((200, done));
+        let (url, server) = serve_seq(replies);
+        let index = Arc::new(FakeIndex(Default::default()));
+        let got = brain(&url)
+            .with_scholar(index.clone())
+            .collect(&CollectPacket::default());
+        let sent = server.join().unwrap();
+        assert!(got.unwrap().cards.is_empty());
+        assert_eq!(index.0.lock().unwrap().len(), MAX_PAPER_SEARCHES);
+        let last = sent.last().unwrap()["messages"]
+            .as_array()
+            .unwrap()
+            .last()
+            .unwrap()
+            .clone();
+        assert_eq!(last["content"][0]["is_error"], true);
+    }
+
+    /// 색인이 없으면(시험 기본) 학술 검색 도구를 주지 않는다
+    #[test]
+    fn no_paper_tool_without_an_index() {
+        let done = turn(
+            vec![json!({ "type": "text", "text": "{\"cards\":[]}" })],
+            "end_turn",
+            None,
+        );
+        let (url, server) = serve_seq(vec![(200, done)]);
+        brain(&url).collect(&CollectPacket::default()).unwrap();
+        let sent = server.join().unwrap();
+        assert_eq!(sent[0]["tools"].as_array().unwrap().len(), 1);
     }
 
     #[test]

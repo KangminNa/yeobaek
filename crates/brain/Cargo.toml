@@ -18,3 +18,4 @@ toml.workspace = true
 dirs.workspace = true
 keyring.workspace = true
 toml_edit.workspace = true
+regex.workspace = true

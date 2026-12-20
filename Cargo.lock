@@ -5822,6 +5822,7 @@ dependencies = [
  "anthropic",
  "dirs 6.0.0",
  "keyring",
+ "regex",
  "reqwest",
  "serde",
  "serde_json",

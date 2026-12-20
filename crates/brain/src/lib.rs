@@ -16,6 +16,7 @@ pub mod config;
 pub mod keys;
 pub mod mock;
 pub mod proxy;
+pub mod scholar;
 pub mod verify;
 pub mod wire;
 
@@ -93,6 +94,8 @@ pub struct Made {
     pub seen: Vec<String>,
     /// 확인하지 못해 뺀 출처
     pub failures: Vec<SourceFailure>,
+    /// 학술 색인에서 찾은 논문(확인할 때 다시 묻지 않게)
+    pub papers: Vec<scholar::Paper>,
     pub usage: Usage,
 }
 
@@ -183,8 +186,10 @@ pub struct CardDraft {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Collected {
     pub cards: Vec<CardDraft>,
-    /// 이번 호출에서 실제로 본 주소(웹 검색 결과 등). 여기 없는 주소를 댄 출처는 지어낸 것으로 본다
+    /// 이번 호출에서 실제로 본 주소(웹 검색 결과, 학술 검색 결과). 여기 없는 주소를 댄 출처는 지어낸 것으로 본다
     pub seen: Vec<String>,
+    /// 학술 색인에서 찾은 논문(확인할 때 다시 묻지 않게)
+    pub papers: Vec<scholar::Paper>,
     pub usage: Usage,
 }
 
@@ -209,9 +214,26 @@ pub struct Answer {
     pub usage: Usage,
 }
 
-/// 출처 하나를 확인한다. 진짜는 [`verify::Verifier`](링크가 열리는가, 인용 구절이 원문에 있는가)
+/// 출처 하나를 확인한다. 진짜는 [`scholar::Checker`](논문이면 색인: 있는가, 철회, 구절 / 아니면 [`verify::Verifier`]: 링크, 구절)
 pub trait SourceCheck {
     fn check(&self, url: &str, quote: &str) -> Result<(), String>;
+
+    /// 확인하고, 확인한 것(색인의 제목 등)을 돌려준다
+    fn confirm(&self, url: &str, quote: &str) -> Result<Confirmed, String> {
+        self.check(url, quote).map(|_| Confirmed::default())
+    }
+
+    /// 이번 호출의 학술 검색 결과. 확인할 때 색인에 다시 묻지 않게 기억해 둔다
+    fn known(&self, _papers: &[scholar::Paper]) {}
+}
+
+/// 확인을 통과한 출처에 대해 알게 된 것
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Confirmed {
+    /// 색인이 아는 제목("제목 (2023, 학술지)"). 있으면 두뇌가 댄 제목 대신 쓴다
+    pub title: Option<String>,
+    /// 숫자 확인에 더 쓸 수 있는 글(제목, 출판 연도)
+    pub facts: String,
 }
 
 /// 버린 카드와 그 이유
@@ -222,6 +244,8 @@ pub enum Dropped {
     Guard { block: BlockReason },
     /// 확인을 통과한 출처가 하나도 없다
     NoSource { failures: Vec<SourceFailure> },
+    /// 요약의 숫자가 확인한 인용 구절(과 논문 제목·연도)에 없다
+    Numbers { missing: Vec<String> },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -252,7 +276,8 @@ pub fn collect(
     check: &dyn SourceCheck,
 ) -> Result<Gathered, BrainError> {
     let reply = brain.collect(packet)?;
-    let seen: Vec<String> = reply.seen.iter().map(|u| same_page(u)).collect();
+    check.known(&reply.papers);
+    let seen: Vec<String> = reply.seen.iter().map(|u| seen_key(u)).collect();
     let mut out = Gathered {
         usage: reply.usage,
         ..Default::default()
@@ -267,25 +292,42 @@ pub fn collect(
             continue;
         }
         let mut failures = Vec::new();
-        let mut good = Vec::new();
-        for s in card.sources.clone() {
-            let why = if !seen.contains(&same_page(&s.url)) {
-                Some("이번 검색 결과에 없던 주소".to_string())
+        let mut good: Vec<SourceDraft> = Vec::new();
+        // 숫자 확인에 쓸 글: 확인한 인용 구절과 논문 제목·연도
+        let mut backed = String::new();
+        for mut s in card.sources.clone() {
+            let result = if !seen.contains(&seen_key(&s.url)) {
+                Err("이번 검색 결과에 없던 주소".to_string())
             } else {
-                check.check(&s.url, &s.quote).err()
+                check.confirm(&s.url, &s.quote)
             };
-            match why {
-                None if !good.iter().any(|g: &SourceDraft| g.url == s.url) => good.push(s),
-                None => {}
-                Some(why) => failures.push(SourceFailure { url: s.url, why }),
+            match result {
+                Ok(c) if !good.iter().any(|g| seen_key(&g.url) == seen_key(&s.url)) => {
+                    if let Some(t) = c.title {
+                        s.title = t;
+                    }
+                    backed.push_str(&format!(" {} {}", s.quote, c.facts));
+                    good.push(s);
+                }
+                Ok(_) => {}
+                Err(why) => failures.push(SourceFailure { url: s.url, why }),
             }
         }
         if good.is_empty() {
             out.dropped.push((card, Dropped::NoSource { failures }));
-        } else {
-            card.sources = good;
-            out.kept.push(card);
+            continue;
         }
+        let have = scholar::numbers(&backed);
+        let missing: Vec<String> = scholar::numbers(&card.summary)
+            .into_iter()
+            .filter(|n| !have.contains(n))
+            .collect();
+        if !missing.is_empty() {
+            out.dropped.push((card, Dropped::Numbers { missing }));
+            continue;
+        }
+        card.sources = good;
+        out.kept.push(card);
     }
     Ok(out)
 }
@@ -297,6 +339,13 @@ fn item_kind(k: CardKind) -> ItemKind {
         CardKind::Counter => ItemKind::Counter,
         CardKind::Definition | CardKind::Related => ItemKind::Info,
     }
+}
+
+/// 같은 출처인지 비교할 꼴: 논문이면 번호(`doi:…`, `arxiv:…`, 주소 꼴이 달라도 같다), 아니면 [`same_page`]
+pub fn seen_key(url: &str) -> String {
+    scholar::paper_id(url)
+        .map(|id| id.key())
+        .unwrap_or_else(|| same_page(url))
 }
 
 /// 같은 쪽인지 비교할 꼴: 앞뒤 공백, `#` 뒤, 끝 `/`를 뗀다
@@ -337,28 +386,32 @@ pub fn make(
     if !req.research {
         made.text = made.text.trim().to_string();
     } else {
-        let seen: Vec<String> = made.seen.iter().map(|u| same_page(u)).collect();
+        check.known(&made.papers);
+        let seen: Vec<String> = made.seen.iter().map(|u| seen_key(u)).collect();
         // 두뇌 번호(1부터) → 새 번호(1부터), 버리면 None
         let mut map: Vec<Option<usize>> = Vec::new();
-        for s in raw {
-            let why = if !seen.contains(&same_page(&s.url)) {
-                Some("이번 검색 결과에 없던 주소".to_string())
+        for mut s in raw {
+            let result = if !seen.contains(&seen_key(&s.url)) {
+                Err("이번 검색 결과에 없던 주소".to_string())
             } else {
-                check.check(&s.url, &s.quote).err()
+                check.confirm(&s.url, &s.quote)
             };
-            match why {
-                None => match made
+            match result {
+                Ok(c) => match made
                     .sources
                     .iter()
-                    .position(|k| same_page(&k.url) == same_page(&s.url))
+                    .position(|k| seen_key(&k.url) == seen_key(&s.url))
                 {
                     Some(i) => map.push(Some(i + 1)),
                     None => {
+                        if let Some(t) = c.title {
+                            s.title = t;
+                        }
                         made.sources.push(s);
                         map.push(Some(made.sources.len()));
                     }
                 },
-                Some(why) => {
+                Err(why) => {
                     made.failures.push(SourceFailure { url: s.url, why });
                     map.push(None);
                 }
@@ -530,6 +583,115 @@ mod tests {
         let v = ask(&mut b, &req, &GuardConfig::default()).unwrap().verdict;
         assert_eq!(v.blocked.len(), 1);
         assert_eq!(v.kept.len(), 2);
+    }
+
+    /// 정해 둔 카드를 내는 두뇌
+    struct Canned(Collected);
+    impl Brain for Canned {
+        fn name(&self) -> &str {
+            "canned"
+        }
+        fn model(&self) -> &str {
+            "canned"
+        }
+        fn collect(&mut self, _: &CollectPacket) -> Result<Collected, BrainError> {
+            Ok(self.0.clone())
+        }
+        fn ask(&mut self, _: &AskRequest) -> Result<Reply, BrainError> {
+            unreachable!()
+        }
+        fn make(&mut self, _: &MakeRequest) -> Result<Made, BrainError> {
+            unreachable!()
+        }
+    }
+
+    fn card(summary: &str, url: &str, quote: &str) -> CardDraft {
+        CardDraft {
+            kind: CardKind::Evidence,
+            about: "가운데 정보".into(),
+            summary: summary.into(),
+            sources: vec![SourceDraft {
+                title: "두뇌가 지은 제목".into(),
+                url: url.into(),
+                quote: quote.into(),
+            }],
+        }
+    }
+
+    /// 10-2 기준: 논문 출처는 색인으로 확인(주소 꼴이 달라도 같은 논문), 철회 논문은 버림,
+    /// 요약의 숫자는 인용 구절(과 논문 제목·연도)에 있어야 함, 출처 제목은 색인의 것으로
+    #[test]
+    fn collect_checks_papers_retractions_and_numbers() {
+        let quote =
+            "performance is often highest when relevant information occurs at the beginning";
+        let cards = vec![
+            // 검색 결과는 abs 주소, 카드는 pdf 주소: 같은 논문
+            card(
+                "2023년 연구에서 처음에 둔 정보가 가장 잘 쓰였다.",
+                "https://arxiv.org/pdf/2307.03172v2",
+                quote,
+            ),
+            card(
+                "정확도가 35% 떨어졌다.",
+                "https://arxiv.org/abs/2307.03172",
+                quote,
+            ),
+            card(
+                "철회된 결과를 근거로 든다.",
+                "https://doi.org/10.1234/bad",
+                "this result was later retracted by the journal",
+            ),
+            card(
+                "검색하지 않은 논문.",
+                "https://doi.org/10.1162/tacl_a_00638",
+                "performance can degrade significantly",
+            ),
+        ];
+        let mut b = Canned(Collected {
+            cards,
+            seen: vec![
+                "https://arxiv.org/abs/2307.03172".into(),
+                "https://doi.org/10.1234/bad".into(),
+            ],
+            ..Default::default()
+        });
+        let check = scholar::Checker::new(
+            verify::Verifier::allowing_local().unwrap(),
+            scholar::tests::known(),
+        );
+        let g = collect(
+            &mut b,
+            &CollectPacket::default(),
+            DRAFT,
+            &GuardConfig::default(),
+            &check,
+        )
+        .unwrap();
+
+        assert_eq!(g.kept.len(), 1, "{:?}", g.dropped);
+        assert_eq!(
+            g.kept[0].sources[0].title,
+            "Lost in the Middle: How Language Models Use Long Contexts (2023, TACL 2024)"
+        );
+        let reasons: Vec<&Dropped> = g.dropped.iter().map(|(_, d)| d).collect();
+        assert_eq!(
+            reasons[0],
+            &Dropped::Numbers {
+                missing: vec!["35".into()]
+            }
+        );
+        match reasons[1] {
+            Dropped::NoSource { failures } => {
+                assert!(failures[0].why.starts_with("철회된 논문"), "{failures:?}")
+            }
+            d => panic!("{d:?}"),
+        }
+        match reasons[2] {
+            Dropped::NoSource { failures } => {
+                assert_eq!(failures[0].why, "이번 검색 결과에 없던 주소")
+            }
+            d => panic!("{d:?}"),
+        }
     }
 
     fn mock_collect(page: &str) -> Gathered {

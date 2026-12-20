@@ -22,8 +22,8 @@ const MAX_BYTES: u64 = 4 * 1024 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_REDIRECTS: usize = 5;
 /// 비교 꼴(글자·숫자만)로 이보다 짧은 구절은 아무 데서나 맞으므로 받지 않는다
-const MIN_QUOTE_CHARS: usize = 8;
-const MAX_QUOTE_CHARS: usize = 400;
+pub(crate) const MIN_QUOTE_CHARS: usize = 8;
+pub(crate) const MAX_QUOTE_CHARS: usize = 400;
 
 pub struct Verifier {
     client: Client,
@@ -127,7 +127,7 @@ fn short(e: &reqwest::Error) -> &'static str {
 }
 
 /// 열어도 되는 주소인가
-fn allowed(url: &Url, allow_local: bool) -> Result<(), String> {
+pub(crate) fn allowed(url: &Url, allow_local: bool) -> Result<(), String> {
     if !matches!(url.scheme(), "http" | "https") {
         return Err("http, https 주소만 엽니다".into());
     }
