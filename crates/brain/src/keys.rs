@@ -142,8 +142,18 @@ pub fn source(store: &dyn KeyStore, provider: &str) -> KeySource {
     KeySource::Missing
 }
 
-/// 넣은 글이 Anthropic API 키 꼴인가. 아니면 무엇이 틀렸는지(키는 문구에 넣지 않는다)
-pub fn check_anthropic_shape(raw: &str) -> Result<Secret, String> {
+/// 키를 넣을 수 있는 회사: (키체인 계정 이름, 보여줄 이름, 키 머리)
+pub const PROVIDERS: [(&str, &str, &str); 3] = [
+    ("anthropic", "Anthropic", "sk-ant-"),
+    ("openai", "OpenAI", "sk-"),
+    ("google", "Google", ""),
+];
+
+/// 넣은 글이 그 회사 키 꼴인가. 아니면 무엇이 틀렸는지(키는 문구에 넣지 않는다)
+pub fn check_shape(provider: &str, raw: &str) -> Result<Secret, String> {
+    let Some((_, name, head)) = PROVIDERS.iter().find(|(p, _, _)| *p == provider) else {
+        return Err("키를 넣을 수 없는 회사입니다".into());
+    };
     let k = raw.trim();
     if k.is_empty() {
         return Err("키를 넣어 주세요".into());
@@ -151,13 +161,25 @@ pub fn check_anthropic_shape(raw: &str) -> Result<Secret, String> {
     if k.chars().any(|c| c.is_whitespace() || c.is_control()) {
         return Err("키 가운데에 띄어쓰기나 줄바꿈이 있습니다".into());
     }
-    if !k.starts_with("sk-ant-") {
-        return Err("Anthropic API 키는 sk-ant- 로 시작합니다".into());
+    if !k.is_ascii() {
+        return Err("키에 영문, 숫자, 기호가 아닌 글자가 있습니다".into());
+    }
+    if !k.starts_with(head) {
+        return Err(format!("{name} API 키는 {head} 로 시작합니다"));
+    }
+    // OpenAI 키 머리(sk-)는 Anthropic 키(sk-ant-)도 받으므로 따로 막는다
+    if provider == "openai" && k.starts_with("sk-ant-") {
+        return Err("Anthropic 키입니다. Anthropic 칸에 넣어 주세요".into());
     }
     if k.len() < 24 {
         return Err("키가 너무 짧습니다. 끝까지 복사했는지 봐 주세요".into());
     }
     Ok(Secret(k.to_string()))
+}
+
+/// 넣은 글이 Anthropic API 키 꼴인가
+pub fn check_anthropic_shape(raw: &str) -> Result<Secret, String> {
+    check_shape("anthropic", raw)
 }
 
 #[cfg(test)]
@@ -185,6 +207,20 @@ mod tests {
             let e = check_anthropic_shape(bad).unwrap_err();
             assert!(bad.is_empty() || !e.contains(bad), "{e}");
         }
+    }
+
+    #[test]
+    fn shapes_per_provider() {
+        assert!(check_shape("openai", "sk-proj-abcdefghijklmnopqrstuvwxyz").is_ok());
+        assert!(
+            check_shape("openai", KEY)
+                .unwrap_err()
+                .contains("Anthropic 칸")
+        );
+        assert!(check_shape("google", "AIzaSyabcdefghijklmnopqrstuvwxyz012").is_ok());
+        assert!(check_shape("google", "짧은키").is_err());
+        assert!(check_shape("mock", KEY).is_err());
+        assert!(check_shape("anthropic", "sk-proj-abcdefghijklmnopqrstuvwxyz").is_err());
     }
 
     #[test]

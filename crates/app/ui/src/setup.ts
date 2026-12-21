@@ -27,19 +27,11 @@ export function createSetup(root: HTMLElement, d: SetupDeps) {
   const heading = el("h1", { id: "setup-title" });
   const lead = el("p", { class: "muted" });
 
-  // 1. 모델 연결
-  const keyState = el("p", { class: "setup-state" });
-  const keyInput = el("input", {
-    type: "password",
-    autocomplete: "off",
-    spellcheck: "false",
-    placeholder: "sk-ant-…",
-    "aria-label": "Anthropic API 키",
-  }) as HTMLInputElement;
-  const keySave = el("button", { type: "submit", class: "primary" }, "키체인에 저장") as HTMLButtonElement;
-  const keyForm = el("form", { class: "setup-row" }, keyInput, keySave) as HTMLFormElement;
-  const keyDelete = el("button", { type: "button", class: "link" }, "키체인에서 지우기") as HTMLButtonElement;
-  const keyMsg = el("p", { class: "setup-msg", "aria-live": "polite" });
+  // 1. 모델 연결: 회사마다 키 칸 하나(처음 그릴 때 만든다)
+  const keyBox = el("div", { class: "setup-keys" });
+  const keyRows = new Map<string, KeyRow>();
+  /** 회사에서 받은 목록까지 더한 모델(늦게 온다) */
+  let fetched: backend.Choice[] | null = null;
   const selects = ROLES.map(([role]) => el("select", { "data-role": role }) as HTMLSelectElement);
   const roles = el(
     "dl",
@@ -84,10 +76,12 @@ export function createSetup(root: HTMLElement, d: SetupDeps) {
       section(
         "1",
         "모델 연결",
-        keyState,
-        keyForm,
-        keyDelete,
-        keyMsg,
+        keyBox,
+        el(
+          "p",
+          { class: "muted" },
+          "Claude Code를 설치하고 로그인해 두었다면 키 없이 \u201cClaude Code\u201d 모델을 고를 수 있습니다. 여백은 그 로그인 정보를 읽지 않고, 웹 검색 말고는 아무 도구도 쓰지 못하게 해서 부릅니다.",
+        ),
         el("p", { class: "muted" }, "역할마다 쓸 모델"),
         roles,
         modelMsg,
@@ -117,21 +111,26 @@ export function createSetup(root: HTMLElement, d: SetupDeps) {
       ? "처음 한 번만 정합니다. 나중에 위의 \u201c설정\u201d에서 바꿀 수 있습니다."
       : "모델, 키, 서재, 지난 대화 가져오기를 바꿉니다.";
 
-    keyState.textContent =
-      v.key === "keychain"
-        ? "키체인에 Anthropic API 키가 있습니다. 새 키를 넣으면 바꿉니다."
-        : v.key === "environment"
-          ? "이 컴퓨터의 환경 변수에 있는 키를 씁니다. 여기에 넣으면 키체인의 키를 먼저 씁니다."
-          : "Anthropic API 키를 넣어 주세요. 이 컴퓨터의 키체인에만 저장하고, 설정 파일이나 기록에는 남기지 않습니다.";
-    keyState.classList.toggle("ok", v.key !== "missing");
-    keyDelete.hidden = v.key !== "keychain";
-    if (v.keychain_error) keyMsg.textContent = v.keychain_error;
-    keySave.disabled = busy;
+    for (const k of v.keys) {
+      let row = keyRows.get(k.provider);
+      if (!row) {
+        row = keyRow(k);
+        keyRows.set(k.provider, row);
+        keyBox.append(row.root);
+      }
+      row.state.textContent = keyText(k);
+      row.state.classList.toggle("ok", k.source !== "missing");
+      row.del.hidden = k.source !== "keychain";
+      row.save.disabled = busy;
+    }
+    if (v.keychain_error) keyRows.get("anthropic")!.msg.textContent = v.keychain_error;
 
+    const all = [...(fetched ?? v.choices)];
+    for (const c of v.choices) if (!all.some((a) => a.id === c.id)) all.push(c);
     ROLES.forEach(([role], i) => {
       const sel = selects[i];
       sel.replaceChildren(
-        ...v!.choices.map((c) => {
+        ...all.map((c) => {
           const o = el("option", { value: c.id }, c.label) as HTMLOptionElement;
           o.selected = c.id === v!.models[role];
           return o;
@@ -173,36 +172,85 @@ export function createSetup(root: HTMLElement, d: SetupDeps) {
     }
   }
 
-  keyForm.addEventListener("submit", (e) => {
-    e.preventDefault();
-    const key = keyInput.value;
-    keyInput.value = ""; // 화면에 남기지 않는다
-    if (!key.trim()) {
-      keyMsg.textContent = "키를 넣어 주세요";
-      return;
-    }
-    keyMsg.textContent = "Anthropic에 확인하는 중…";
-    void run(async () => {
-      try {
-        const r = await backend.saveKey(key);
-        keyMsg.textContent = r.note ?? "확인했습니다. 키체인에 저장했습니다.";
-        v = await backend.setupView();
-      } catch (err) {
-        keyMsg.textContent = String(err);
-      }
-    });
-  });
+  interface KeyRow {
+    root: HTMLElement;
+    state: HTMLElement;
+    input: HTMLInputElement;
+    save: HTMLButtonElement;
+    del: HTMLButtonElement;
+    msg: HTMLElement;
+  }
 
-  keyDelete.addEventListener("click", () =>
-    run(async () => {
-      try {
-        v = await backend.deleteKey();
-        keyMsg.textContent = "키체인에서 지웠습니다.";
-      } catch (err) {
-        keyMsg.textContent = String(err);
+  function keyText(k: backend.ProviderKey): string {
+    if (k.source === "keychain") return `키체인에 ${k.name} API 키가 있습니다. 새 키를 넣으면 바꿉니다.`;
+    if (k.source === "environment")
+      return "이 컴퓨터의 환경 변수에 있는 키를 씁니다. 여기에 넣으면 키체인의 키를 먼저 씁니다.";
+    return k.provider === "anthropic"
+      ? "Anthropic API 키를 넣어 주세요. 이 컴퓨터의 키체인에만 저장하고, 설정 파일이나 기록에는 남기지 않습니다."
+      : `${k.name} 모델을 쓰려면 키를 넣어 주세요(선택). 키체인에만 저장합니다.`;
+  }
+
+  function keyRow(k: backend.ProviderKey): KeyRow {
+    const state = el("p", { class: "setup-state" });
+    const input = el("input", {
+      type: "password",
+      autocomplete: "off",
+      spellcheck: "false",
+      placeholder: k.placeholder === "…" ? "API 키" : k.placeholder,
+      "aria-label": `${k.name} API 키`,
+    }) as HTMLInputElement;
+    const save = el("button", { type: "submit", class: "primary" }, "키체인에 저장") as HTMLButtonElement;
+    const form = el("form", { class: "setup-row" }, input, save) as HTMLFormElement;
+    const del = el("button", { type: "button", class: "link" }, "키체인에서 지우기") as HTMLButtonElement;
+    const msg = el("p", { class: "setup-msg", "aria-live": "polite" });
+    const root = el("div", { class: "setup-key", "data-provider": k.provider }, el("h3", {}, k.name), state, form, del, msg);
+
+    form.addEventListener("submit", (e) => {
+      e.preventDefault();
+      const key = input.value;
+      input.value = ""; // 화면에 남기지 않는다
+      if (!key.trim()) {
+        msg.textContent = "키를 넣어 주세요";
+        return;
       }
-    }),
-  );
+      msg.textContent = `${k.name}에 확인하는 중…`;
+      void run(async () => {
+        try {
+          const r = await backend.saveKey(k.provider, key);
+          msg.textContent = r.note ?? "확인했습니다. 키체인에 저장했습니다.";
+          v = await backend.setupView();
+          void loadChoices();
+        } catch (err) {
+          msg.textContent = String(err);
+        }
+      });
+    });
+
+    del.addEventListener("click", () =>
+      run(async () => {
+        try {
+          v = await backend.deleteKey(k.provider);
+          msg.textContent = "키체인에서 지웠습니다.";
+          void loadChoices();
+        } catch (err) {
+          msg.textContent = String(err);
+        }
+      }),
+    );
+    return { root, state, input, save, del, msg };
+  }
+
+  /** 회사 목록을 받아 고르는 칸에 더한다. 화면을 막지 않는다 */
+  async function loadChoices() {
+    try {
+      const r = await backend.modelChoices();
+      fetched = r.choices;
+      modelMsg.textContent = r.notes.join(" ");
+    } catch {
+      fetched = null;
+    }
+    if (!busy) draw();
+  }
 
   for (const sel of selects)
     sel.addEventListener("change", () => {
@@ -294,10 +342,14 @@ export function createSetup(root: HTMLElement, d: SetupDeps) {
     async show() {
       v = await backend.setupView();
       libCandidate = null;
-      for (const m of [keyMsg, modelMsg, libMsg, sessMsg, titleMsg]) m.textContent = "";
+      for (const m of [modelMsg, libMsg, sessMsg, titleMsg]) m.textContent = "";
+      for (const r of keyRows.values()) r.msg.textContent = "";
+      fetched = null;
       root.hidden = false;
       draw();
-      (v.key === "missing" ? keyInput : close).focus();
+      const anthropic = v.keys.find((k) => k.provider === "anthropic");
+      (anthropic?.source === "missing" ? keyRows.get("anthropic")!.input : close).focus();
+      void loadChoices();
       return v;
     },
     isOpen: () => !root.hidden,

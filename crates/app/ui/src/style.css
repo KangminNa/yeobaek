@@ -240,3 +240,8 @@ ul.predictions { list-style: none; padding: 0; margin: 0; }
 #block .blk-caption-form { display: flex; gap: 6px; margin: 8px 0; }
 #block .blk-caption-form input { flex: 1; min-width: 0; }
 #block textarea { width: 100%; }
+
+/* 10-6: 회사마다 키 칸 */
+.setup-key { margin: 0 0 14px; }
+.setup-key h3 { margin: 0 0 4px; font-size: 0.95em; font-weight: 600; }
+.setup-key .setup-row { margin: 4px 0; }

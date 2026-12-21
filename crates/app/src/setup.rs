@@ -13,7 +13,7 @@ use yeobaek_brain::proxy::Models;
 use yeobaek_library::root::Probe;
 use yeobaek_library::{Imported, Index, Library, claude_code};
 
-/// 고를 수 있는 모델(지금은 Anthropic만. 다른 회사는 2묶음)
+/// 늘 고를 수 있는 모델. OpenAI·Google은 키가 있을 때 회사에서 받은 목록을, Claude Code는 명령이 있을 때 더한다
 pub const CHOICES: [(&str, &str); 3] = [
     ("anthropic/claude-opus-5-5", "Claude Opus 5.5 · 가장 깊게"),
     (
@@ -32,13 +32,31 @@ pub struct Choice {
     pub label: String,
 }
 
+/// Claude Code CLI로 고를 수 있는 것: (모델, 설명)
+pub const CLI_CHOICES: [(&str, &str); 4] = [
+    ("default", "로그인한 계정의 기본 모델"),
+    ("opus", "opus"),
+    ("sonnet", "sonnet"),
+    ("haiku", "haiku"),
+];
+
+/// 회사 하나의 키 상태(키 자체는 없다)
+#[derive(Debug, Clone, Serialize)]
+pub struct ProviderKey {
+    pub provider: String,
+    pub name: String,
+    pub source: KeySource,
+    /// 입력칸에 보일 키 머리(예: `sk-ant-…`)
+    pub placeholder: String,
+}
+
 /// 첫 실행 화면이 그릴 것
 #[derive(Debug, Clone, Serialize)]
 pub struct SetupView {
     /// 서재를 아직 고르지 않았다
     pub first_run: bool,
-    /// Anthropic 키가 어디서 오나(키 자체는 보내지 않는다)
-    pub key: KeySource,
+    /// 회사마다 키가 어디서 오나(키 자체는 보내지 않는다)
+    pub keys: Vec<ProviderKey>,
     /// 키체인을 열지 못한 까닭(있으면)
     pub keychain_error: Option<String>,
     pub models: Models,
@@ -61,28 +79,79 @@ pub struct SessionsView {
     pub imported_turns: usize,
 }
 
-pub fn view(config: &Config, store: &dyn KeyStore, index: Option<&Index>) -> SetupView {
-    let keychain_error = store.get("anthropic").err().map(|e| e.to_string());
-    let mut choices: Vec<Choice> = CHOICES
-        .iter()
-        .map(|(id, label)| Choice {
-            id: id.to_string(),
-            label: label.to_string(),
-        })
-        .collect();
-    // 설정 파일에 손으로 적은 모델도 고를 수 있게 남긴다
-    for m in [
-        &config.models.chat,
-        &config.models.auto,
-        &config.models.make,
-    ] {
+fn choice(id: impl Into<String>, label: impl Into<String>) -> Choice {
+    Choice {
+        id: id.into(),
+        label: label.into(),
+    }
+}
+
+/// 네트워크 없이 아는 목록: 고정 모델과 설정 파일에 적힌 모델
+fn base_choices(models: &Models) -> Vec<Choice> {
+    let mut choices: Vec<Choice> = CHOICES.iter().map(|(id, l)| choice(*id, *l)).collect();
+    // 설정 파일에 손으로 적었거나 전에 고른 모델도 남긴다
+    for m in [&models.chat, &models.auto, &models.make] {
         if !choices.iter().any(|c| &c.id == m) {
-            choices.push(Choice {
-                id: m.clone(),
-                label: format!("{m} · 설정 파일"),
-            });
+            choices.push(choice(m.clone(), format!("{m} · 지금 설정")));
         }
     }
+    choices
+}
+
+/// 고를 수 있는 모델 전체. 회사 목록을 받느라 몇 초 걸릴 수 있다(화면을 막지 않게 따로 부른다)
+#[derive(Debug, Clone, Serialize)]
+pub struct ChoicesView {
+    pub choices: Vec<Choice>,
+    /// 목록을 받지 못한 회사와 까닭
+    pub notes: Vec<String>,
+}
+
+pub fn choices(
+    models: &Models,
+    store: &dyn KeyStore,
+    list: impl Fn(&str) -> Result<Vec<String>, BrainError>,
+    cli: bool,
+) -> ChoicesView {
+    let mut out = CHOICES
+        .iter()
+        .map(|(id, l)| choice(*id, *l))
+        .collect::<Vec<_>>();
+    let mut notes = Vec::new();
+    for (provider, name, _) in keys::PROVIDERS.iter().filter(|(p, _, _)| *p != "anthropic") {
+        if !matches!(store.get(provider), Ok(Some(_))) {
+            continue;
+        }
+        match list(provider) {
+            Ok(names) => out.extend(
+                names
+                    .into_iter()
+                    .map(|m| choice(format!("{provider}/{m}"), format!("{name} · {m}"))),
+            ),
+            Err(e) => notes.push(format!("{name} 모델 목록을 받지 못했습니다({e})")),
+        }
+    }
+    if cli {
+        out.extend(CLI_CHOICES.iter().map(|(m, l)| {
+            choice(
+                format!("{}/{m}", yeobaek_brain::cli::PROVIDER),
+                format!("Claude Code · {l}"),
+            )
+        }));
+    }
+    for c in base_choices(models) {
+        if !out.iter().any(|o| o.id == c.id) {
+            out.push(c);
+        }
+    }
+    ChoicesView {
+        choices: out,
+        notes,
+    }
+}
+
+pub fn view(config: &Config, store: &dyn KeyStore, index: Option<&Index>) -> SetupView {
+    let keychain_error = store.get("anthropic").err().map(|e| e.to_string());
+    let choices = base_choices(&config.models);
     let found = claude_code::default_dir()
         .map(|d| claude_code::scan(&d))
         .unwrap_or_default();
@@ -91,7 +160,15 @@ pub fn view(config: &Config, store: &dyn KeyStore, index: Option<&Index>) -> Set
     projects.dedup();
     SetupView {
         first_run: config.library.root.is_none(),
-        key: keys::source(store, "anthropic"),
+        keys: keys::PROVIDERS
+            .iter()
+            .map(|(p, name, head)| ProviderKey {
+                provider: p.to_string(),
+                name: name.to_string(),
+                source: keys::source(store, p),
+                placeholder: format!("{head}…"),
+            })
+            .collect(),
         keychain_error,
         models: config.models.clone(),
         choices,
@@ -120,29 +197,54 @@ pub struct KeySaved {
     pub note: Option<String>,
 }
 
+/// 회사에 키를 한 번 확인한다
+pub fn check_key(provider: &str, key: &Secret) -> Result<(), BrainError> {
+    match provider {
+        "anthropic" => yeobaek_brain::anthropic::check_key(key),
+        "openai" => yeobaek_brain::openai::check_key(key),
+        "google" => yeobaek_brain::google::check_key(key),
+        _ => Err(BrainError::Unavailable(
+            "키를 넣을 수 없는 회사입니다".into(),
+        )),
+    }
+}
+
+/// 키체인 키로 회사의 모델 목록을 받는다
+pub fn list_models(provider: &str, store: &dyn KeyStore) -> Result<Vec<String>, BrainError> {
+    match provider {
+        "openai" => yeobaek_brain::openai::list_models(store),
+        "google" => yeobaek_brain::google::list_models(store),
+        _ => Ok(Vec::new()),
+    }
+}
+
 /// 키 꼴을 보고, 회사에 한 번 확인한 뒤 키체인에 넣는다.
 /// 회사가 거절하면(401) 넣지 않는다. 네트워크 문제로 확인하지 못하면 넣고 알린다
 pub fn save_key(
     store: &dyn KeyStore,
+    provider: &str,
     raw: &str,
     check: impl Fn(&Secret) -> Result<(), BrainError>,
 ) -> Result<KeySaved, String> {
-    let key = keys::check_anthropic_shape(raw)?;
+    let key = keys::check_shape(provider, raw)?;
+    let name = keys::PROVIDERS
+        .iter()
+        .find(|(p, _, _)| *p == provider)
+        .map_or(provider, |(_, n, _)| n);
     let note = match check(&key) {
         Ok(()) => None,
         Err(BrainError::Unauthorized) => {
-            return Err(
-                "Anthropic이 이 키를 받지 않았습니다. 저장하지 않았습니다. 키를 다시 복사해 주세요"
-                    .into(),
-            );
+            return Err(format!(
+                "{name}이(가) 이 키를 받지 않았습니다. 저장하지 않았습니다. 키를 다시 복사해 주세요"
+            ));
         }
         Err(e) => Some(format!(
             "연결을 확인하지 못했습니다({e}). 키는 저장했고, 처음 물을 때 다시 확인합니다"
         )),
     };
-    store.set("anthropic", &key).map_err(|e| e.to_string())?;
+    store.set(provider, &key).map_err(|e| e.to_string())?;
     Ok(KeySaved {
-        key: keys::source(store, "anthropic"),
+        key: keys::source(store, provider),
         note,
     })
 }
@@ -203,14 +305,17 @@ mod tests {
     fn key_goes_only_to_the_keychain() {
         let store = MemoryKeys::default();
         // 회사가 거절하면 넣지 않는다
-        let e = save_key(&store, KEY, |_| Err(BrainError::Unauthorized)).unwrap_err();
+        let e = save_key(&store, "anthropic", KEY, |_| Err(BrainError::Unauthorized)).unwrap_err();
         assert!(!e.contains("ZZZZ"), "{e}");
         assert_eq!(store.get("anthropic").unwrap(), None);
         // 꼴이 틀리면 확인도 하지 않는다
-        let e = save_key(&store, "sk-wrong-ZZZZ", |_| panic!("부르지 않는다")).unwrap_err();
+        let e = save_key(&store, "anthropic", "sk-wrong-ZZZZ", |_| {
+            panic!("부르지 않는다")
+        })
+        .unwrap_err();
         assert!(!e.contains("ZZZZ"), "{e}");
         // 네트워크 문제면 넣고 알린다
-        let saved = save_key(&store, &format!(" {KEY}\n"), |k| {
+        let saved = save_key(&store, "anthropic", &format!(" {KEY}\n"), |k| {
             assert_eq!(k.expose(), KEY, "앞뒤 공백은 뺀다");
             Err(BrainError::Unavailable("연결 실패".into()))
         })
@@ -224,8 +329,54 @@ mod tests {
         let v = view(&Config::default(), &store, None);
         let shown = serde_json::to_string(&v).unwrap();
         assert!(!shown.contains("ZZZZ"), "{shown}");
-        assert_eq!(v.key, KeySource::Keychain);
+        assert_eq!(v.keys[0].source, KeySource::Keychain);
+        assert_eq!(v.keys[1].source, KeySource::Missing);
         assert!(v.first_run);
+    }
+
+    /// 10-6: 다른 회사 키도 그 회사 칸에만 들어가고, 목록은 키가 있는 회사만 받는다
+    #[test]
+    fn other_providers_keys_and_choices() {
+        const OPENAI: &str = "sk-proj-ZZZZsecretZZZZ0123456789";
+        let store = MemoryKeys::default();
+        // Anthropic 키를 OpenAI 칸에 넣으면 막는다
+        assert!(save_key(&store, "openai", KEY, |_| Ok(())).is_err());
+        let saved = save_key(&store, "openai", OPENAI, |_| Ok(())).unwrap();
+        assert_eq!(saved.key, KeySource::Keychain);
+        assert_eq!(store.get("openai").unwrap().unwrap().expose(), OPENAI);
+        assert_eq!(store.get("anthropic").unwrap(), None);
+
+        let asked = std::sync::Mutex::new(Vec::new());
+        let c = choices(
+            &Models::default(),
+            &store,
+            |p| {
+                asked.lock().unwrap().push(p.to_string());
+                Ok(vec!["gpt-x".into()])
+            },
+            true,
+        );
+        assert_eq!(
+            *asked.lock().unwrap(),
+            ["openai"],
+            "키가 없는 Google은 묻지 않는다"
+        );
+        let ids: Vec<&str> = c.choices.iter().map(|c| c.id.as_str()).collect();
+        assert!(ids.contains(&"openai/gpt-x"));
+        assert!(ids.contains(&"claude-code/default"));
+        assert!(ids.contains(&"anthropic/claude-opus-5-5"));
+        let shown = serde_json::to_string(&c).unwrap();
+        assert!(!shown.contains("ZZZZ"), "{shown}");
+
+        // 목록을 못 받으면 까닭만 알리고, CLI가 없으면 넣지 않는다
+        let c = choices(
+            &Models::default(),
+            &store,
+            |_| Err(BrainError::Unauthorized),
+            false,
+        );
+        assert_eq!(c.notes.len(), 1);
+        assert!(!c.choices.iter().any(|c| c.id.starts_with("claude-code/")));
     }
 
     struct Local;

@@ -8,6 +8,7 @@ const { chromium } = require('playwright');
 const assert = require('assert');
 
 const KEY = 'sk-ant-api03-SECRETSECRET0123456789';
+const OPENAI = 'sk-proj-OPENSECRET0123456789abcdef';
 
 (async () => {
   const browser = await chromium.launch();
@@ -21,7 +22,11 @@ const KEY = 'sk-ant-api03-SECRETSECRET0123456789';
     const now = { focus: [], hesitations: [], purpose: { has_topic: false, covered: [], missing: [], avoided: [] }, today: { typed: 0, doc_chars: 0 }, next: { weight: 0, threshold: 5, waiting_on: ['weight'] } };
     const v = {
       first_run: true,
-      key: 'missing',
+      keys: [
+        { provider: 'anthropic', name: 'Anthropic', source: 'missing', placeholder: 'sk-ant-…' },
+        { provider: 'openai', name: 'OpenAI', source: 'missing', placeholder: 'sk-…' },
+        { provider: 'google', name: 'Google', source: 'missing', placeholder: '…' },
+      ],
       keychain_error: null,
       models: { chat: 'anthropic/claude-opus-5-5', auto: 'anthropic/claude-opus-5-5', make: 'anthropic/claude-opus-5-5' },
       choices: [
@@ -40,12 +45,20 @@ const KEY = 'sk-ant-api03-SECRETSECRET0123456789';
         if (cmd === 'plugin:event|listen') return 1;
         if (cmd === 'setup_view') return copy();
         if (cmd === 'initial_path') return null;
+        const key = (p) => v.keys.find((k) => k.provider === p);
         if (cmd === 'save_key') {
-          if (!args.key.startsWith('sk-ant-')) throw 'Anthropic API 키는 sk-ant- 로 시작합니다';
-          v.key = 'keychain';
+          if (args.provider === 'anthropic' && !args.key.startsWith('sk-ant-')) throw 'Anthropic API 키는 sk-ant- 로 시작합니다';
+          key(args.provider).source = 'keychain';
           return { key: 'keychain', note: null };
         }
-        if (cmd === 'delete_key') return ((v.key = 'missing'), copy());
+        if (cmd === 'delete_key') return ((key(args.provider).source = 'missing'), copy());
+        if (cmd === 'model_choices') {
+          const extra = key('openai').source === 'keychain' ? [{ id: 'openai/gpt-x', label: 'OpenAI · gpt-x' }] : [];
+          return {
+            choices: [...v.choices, ...extra, { id: 'claude-code/default', label: 'Claude Code · 로그인한 계정의 기본 모델' }],
+            notes: [],
+          };
+        }
         if (cmd === 'save_models') return ((v.models = args.models), copy());
         if (cmd === 'plugin:dialog|open') return window.__pick;
         if (cmd === 'choose_library') {
@@ -86,16 +99,31 @@ const KEY = 'sk-ant-api03-SECRETSECRET0123456789';
   assert.strictEqual(await page.isDisabled('.setup-step:nth-of-type(4) button'), true, '서재 전에는 글 못 만듦');
 
   // 2) 키: 틀린 꼴은 까닭을 보여준다. 입력칸은 보낼 때마다 비운다
-  await page.fill('input[type=password]', 'sk-proj-wrong');
-  await page.press('input[type=password]', 'Enter');
-  await page.waitForFunction(() => document.querySelector('.setup-step .setup-msg').textContent.includes('sk-ant-'));
-  assert.strictEqual(await page.inputValue('input[type=password]'), '');
-  await page.fill('input[type=password]', KEY);
-  await page.click('text=키체인에 저장');
-  await page.waitForFunction(() => document.querySelector('.setup-state').textContent.includes('키체인에'));
-  assert.strictEqual(await page.inputValue('input[type=password]'), '', '저장하면 칸을 비운다');
-  assert.match(await page.textContent('.setup-step .setup-msg'), /키체인에 저장했습니다/);
-  assert.strictEqual(await page.isVisible('text=키체인에서 지우기'), true);
+  const A = '[data-provider=anthropic]';
+  const O = '[data-provider=openai]';
+  assert.strictEqual(await page.$$eval('.setup-key h3', (h) => h.map((x) => x.textContent).join(',')), 'Anthropic,OpenAI,Google');
+  await page.fill(`${A} input[type=password]`, 'sk-proj-wrong');
+  await page.press(`${A} input[type=password]`, 'Enter');
+  await page.waitForFunction(() => document.querySelector('[data-provider=anthropic] .setup-msg').textContent.includes('sk-ant-'));
+  assert.strictEqual(await page.inputValue(`${A} input[type=password]`), '');
+  await page.fill(`${A} input[type=password]`, KEY);
+  await page.click(`${A} button[type=submit]`);
+  await page.waitForFunction(() => document.querySelector('[data-provider=anthropic] .setup-state').textContent.includes('키체인에'));
+  assert.strictEqual(await page.inputValue(`${A} input[type=password]`), '', '저장하면 칸을 비운다');
+  assert.match(await page.textContent(`${A} .setup-msg`), /키체인에 저장했습니다/);
+  assert.strictEqual(await page.isVisible(`${A} >> text=키체인에서 지우기`), true);
+  assert.strictEqual(await page.isVisible(`${O} >> text=키체인에서 지우기`), false);
+  // Claude Code는 키 없이 고르는 칸에 나온다(목록은 늦게 온다)
+  await page.waitForSelector('select[data-role=chat] option[value="claude-code/default"]', { state: 'attached' });
+  assert.strictEqual(await page.$('select option[value="openai/gpt-x"]'), null, 'OpenAI 키가 없으면 그 목록도 없다');
+
+  // 2-1) OpenAI 키: 그 회사 칸에만 들어가고, 넣으면 그 회사 모델이 고르는 칸에 생긴다
+  await page.fill(`${O} input[type=password]`, OPENAI);
+  await page.click(`${O} button[type=submit]`);
+  await page.waitForSelector('select[data-role=make] option[value="openai/gpt-x"]', { state: 'attached' });
+  assert.strictEqual((await calls('save_key')).at(-1).args.provider, 'openai');
+  assert.match(await page.textContent(`${O} .setup-state`), /키체인에 OpenAI API 키가 있습니다/);
+  assert.strictEqual(await page.inputValue(`${O} input[type=password]`), '');
 
   // 3) 역할별 모델: 바꾸면 바로 저장
   await page.selectOption('select[data-role=auto]', 'anthropic/claude-haiku-5-5');
@@ -123,7 +151,7 @@ const KEY = 'sk-ant-api03-SECRETSECRET0123456789';
   // 5) 지난 대화 가져오기(선택)
   assert.match(await page.textContent('.setup-step:nth-of-type(3) .setup-state'), /대화 3개\(프로젝트 2개\)/);
   await page.click('.setup-step:nth-of-type(3) button');
-  await page.waitForFunction(() => document.querySelectorAll('.setup-msg')[3].textContent.includes('가져왔습니다'));
+  await page.waitForFunction(() => document.querySelector('.setup-step:nth-of-type(3) .setup-msg').textContent.includes('가져왔습니다'));
   assert.strictEqual(
     await page.textContent('.setup-step:nth-of-type(3) .setup-msg'),
     '대화 3개에서 말 120개를 가져왔습니다 · 비밀처럼 보이는 글 2곳을 지움.',
@@ -134,7 +162,7 @@ const KEY = 'sk-ant-api03-SECRETSECRET0123456789';
   // 6) 첫 글: 쓸 수 없는 제목은 까닭, 맞으면 화면이 닫히고 그 글이 열린다
   await page.fill('input[aria-label="새 글 제목"] >> nth=-1', '<b>제목</b>');
   await page.click('text=만들고 쓰기');
-  await page.waitForFunction(() => document.querySelectorAll('.setup-msg')[4].textContent.includes('쓸 수 없는'));
+  await page.waitForFunction(() => document.querySelector('.setup-step:nth-of-type(4) .setup-msg').textContent.includes('쓸 수 없는'));
   assert.strictEqual(await page.$('.setup b'), null, '글은 HTML이 아니다');
   await page.fill('input[aria-label="새 글 제목"] >> nth=-1', '긴 문맥');
   await page.click('text=만들고 쓰기');
@@ -146,7 +174,7 @@ const KEY = 'sk-ant-api03-SECRETSECRET0123456789';
   const all = await page.evaluate(() => window.__calls);
   assert.deepStrictEqual(
     all.filter((c) => JSON.stringify(c.args).includes('SECRET')).map((c) => c.cmd),
-    ['save_key'],
+    ['save_key', 'save_key'],
   );
   assert.ok(!(await page.content()).includes('SECRET'));
 

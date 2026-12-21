@@ -66,6 +66,71 @@ pub fn parse_made(raw: &str) -> Result<(String, Vec<SourceDraft>), BrainError> {
         .map_err(|e| BrainError::Malformed(e.to_string()))
 }
 
+fn source_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "title": { "type": "string" },
+            "url": { "type": "string" },
+            "quote": { "type": "string" }
+        },
+        "required": ["title", "url", "quote"],
+        "additionalProperties": false
+    })
+}
+
+/// 찾아 쓰기 답의 모양. 검색과 구조화 출력을 함께 쓸 수 있는 연결(CLI)만 보낸다
+pub fn made_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "text": { "type": "string" },
+            "sources": { "type": "array", "items": source_schema() }
+        },
+        "required": ["text", "sources"],
+        "additionalProperties": false
+    })
+}
+
+/// 차면 보내기 답의 모양. [`made_schema`]와 같이 CLI만 보낸다
+pub fn cards_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "cards": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "kind": { "type": "string", "enum": ["evidence", "counter", "definition", "related"] },
+                        "about": { "type": "string" },
+                        "summary": { "type": "string" },
+                        "sources": { "type": "array", "items": source_schema() },
+                        "next": { "anyOf": [{ "type": "integer" }, { "type": "null" }] }
+                    },
+                    "required": ["kind", "about", "summary", "sources", "next"],
+                    "additionalProperties": false
+                }
+            },
+            "next": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "topic": { "type": "string" },
+                        "why": { "type": "string" },
+                        "terms": { "type": "array", "items": { "type": "string" } }
+                    },
+                    "required": ["topic", "why", "terms"],
+                    "additionalProperties": false
+                }
+            }
+        },
+        "required": ["cards", "next"],
+        "additionalProperties": false
+    })
+}
+
 pub(crate) fn unfence(raw: &str) -> &str {
     let t = raw.trim();
     t.strip_prefix("```json")
@@ -444,5 +509,24 @@ mod tests {
         assert!(m.contains("<question>") && m.contains("<near>\n쓰는 곳"));
         assert!(!m.contains("<cards>"), "빈 항목은 보내지 않는다");
         assert!(!m.contains("초안 전체"), "초안 전체는 두뇌로 가지 않는다");
+    }
+}
+
+#[cfg(test)]
+mod shape_tests {
+    use super::*;
+
+    /// 스키마대로 낸 답(next가 null인 카드 포함)을 읽는 쪽이 받아들인다
+    #[test]
+    fn schema_shaped_answers_parse() {
+        let cards = r#"{"cards":[{"kind":"counter","about":"a","summary":"s","sources":[{"title":"t","url":"https://x.example","quote":"q"}],"next":null},
+            {"kind":"evidence","about":"b","summary":"s","sources":[],"next":1}],
+            "next":[{"topic":"t","why":"w","terms":["가","나"]}]}"#;
+        let (c, n) = parse_cards(cards).unwrap();
+        assert_eq!(
+            (c.len(), c[0].next, c[1].next, n.len()),
+            (2, None, Some(1), 1)
+        );
+        assert!(parse_made(r#"{"text":"글","sources":[]}"#).is_ok());
     }
 }

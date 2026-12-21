@@ -14,8 +14,12 @@ use serde::Deserialize;
 use yeobaek_core::guard::GuardConfig;
 
 use crate::anthropic::AnthropicBrain;
+use crate::cli::Cli;
+use crate::engine::Engine;
+use crate::google::Google;
 use crate::keys::OsKeychain;
 use crate::mock::MockBrain;
+use crate::openai::OpenAi;
 use crate::{
     Answer, AskRequest, Brain, BrainError, CollectPacket, Gathered, Judged, Made, MakeRequest,
     ReviewRequest, SourceCheck, Usage,
@@ -58,6 +62,9 @@ impl ModelRef {
     pub fn connect(&self) -> Result<Box<dyn Brain>, BrainError> {
         match self.provider.as_str() {
             "anthropic" => Ok(Box::new(AnthropicBrain::connect(&self.model, &OsKeychain)?)),
+            "openai" => Ok(Box::new(Engine(OpenAi::connect(&self.model, &OsKeychain)?))),
+            "google" => Ok(Box::new(Engine(Google::connect(&self.model, &OsKeychain)?))),
+            "claude-code" => Ok(Box::new(Engine(Cli::new(&self.model)))),
             "mock" => Ok(Box::new(MockBrain::from_model(&self.model))),
             other => Err(BrainError::Unavailable(format!(
                 "아직 연결하지 않은 회사입니다: {other}"

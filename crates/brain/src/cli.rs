@@ -1,0 +1,540 @@
+//! Claude Code CLI 연결. 사용자가 이미 로그인해 둔 `claude` 명령을 자식 프로세스로 부른다.
+//!
+//! - 여백은 CLI의 인증 파일을 읽지 않는다. 인증은 CLI가 스스로 한다.
+//! - 도구를 막는다: 검색할 때만 `WebSearch,WebFetch`, 아니면 도구 없음. 파일 쓰기·명령 실행 도구가 없으니 초안을 고칠 수 없다.
+//! - MCP 서버는 붙이지 않는다(`--strict-mcp-config`), 세션을 남기지 않는다(`--no-session-persistence`).
+//! - 작업 폴더는 빈 임시 폴더다. 어느 프로젝트의 지시 파일도 읽히지 않는다.
+//! - 본 주소는 도구 결과에 나온 주소와, 오류 없이 끝난 WebFetch의 주소다.
+//! - CLI가 낸 오류 글은 옮기지 않는다(종류만 남긴다).
+
+use std::io::{BufRead, BufReader, Write};
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
+use std::sync::mpsc;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use serde_json::Value;
+
+use crate::BrainError;
+use crate::engine::{Backend, Call, Raw};
+
+pub const PROVIDER: &str = "claude-code";
+const TIMEOUT: Duration = Duration::from_secs(300);
+
+pub struct Cli {
+    program: PathBuf,
+    model: String,
+    timeout: Duration,
+}
+
+impl Cli {
+    /// `model`이 "default"면 CLI가 정한 모델을 쓴다
+    pub fn new(model: impl Into<String>) -> Self {
+        Self::with(program(), model, TIMEOUT)
+    }
+
+    pub fn with(program: PathBuf, model: impl Into<String>, timeout: Duration) -> Self {
+        Self {
+            program,
+            model: model.into(),
+            timeout,
+        }
+    }
+
+    fn args(&self, call: &Call) -> Vec<String> {
+        let mut a: Vec<String> = [
+            "-p",
+            "--output-format",
+            "stream-json",
+            "--verbose",
+            "--strict-mcp-config",
+            "--no-session-persistence",
+            "--permission-mode",
+            "dontAsk",
+            "--tools",
+            if call.search {
+                "WebSearch,WebFetch"
+            } else {
+                ""
+            },
+        ]
+        .map(String::from)
+        .into();
+        // dontAsk는 미리 허락하지 않은 도구를 거절한다. 켠 도구만 허락한다
+        if call.search {
+            a.push("--allowedTools".into());
+            a.push("WebSearch,WebFetch".into());
+        }
+        a.push("--system-prompt".into());
+        a.push(call.system.clone());
+        if self.model != "default" && !self.model.is_empty() {
+            a.push("--model".into());
+            a.push(self.model.clone());
+        }
+        // CLI의 구조화 출력은 마지막 도구 호출이라 검색과 함께 써도 된다. 검색 도구가 답 끝에
+        // 출처 목록을 붙이라고 시키므로, 검색할 때일수록 스키마가 있어야 JSON만 받는다
+        if let Some((_, schema)) = &call.schema {
+            a.push("--json-schema".into());
+            a.push(schema.to_string());
+        }
+        a
+    }
+}
+
+/// `YEOBAEK_CLAUDE`가 있으면 그것(시험·다른 설치 위치), 없으면 PATH의 `claude`
+fn program() -> PathBuf {
+    std::env::var_os("YEOBAEK_CLAUDE")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("claude"))
+}
+
+/// 글에서 http(s) 주소를 뽑는다
+fn urls(text: &str, out: &mut Vec<String>) {
+    let re = regex::Regex::new(r#"https?://[^\s"'<>)\]}`]+"#).unwrap();
+    for m in re.find_iter(text) {
+        out.push(
+            m.as_str()
+                .trim_end_matches(['.', ',', ';', ':'])
+                .to_string(),
+        );
+    }
+}
+
+fn tool_text(content: &Value) -> String {
+    match content {
+        Value::String(s) => s.clone(),
+        Value::Array(parts) => parts
+            .iter()
+            .filter_map(|p| p["text"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => String::new(),
+    }
+}
+
+/// stream-json 줄들을 읽는다
+#[derive(Default)]
+struct Reader {
+    /// WebFetch 도구 호출 id → 주소
+    fetches: Vec<(String, String)>,
+    seen: Vec<String>,
+    done: Option<Result<Raw, BrainError>>,
+}
+
+impl Reader {
+    fn line(&mut self, line: &str, structured: bool) {
+        let Ok(v) = serde_json::from_str::<Value>(line) else {
+            return;
+        };
+        match v["type"].as_str() {
+            Some("assistant") => {
+                for c in v["message"]["content"].as_array().into_iter().flatten() {
+                    if c["type"] == "tool_use"
+                        && c["name"] == "WebFetch"
+                        && let (Some(id), Some(url)) =
+                            (c["id"].as_str(), c["input"]["url"].as_str())
+                    {
+                        self.fetches.push((id.into(), url.into()));
+                    }
+                }
+            }
+            Some("user") => {
+                for c in v["message"]["content"].as_array().into_iter().flatten() {
+                    if c["type"] != "tool_result" || c["is_error"] == true {
+                        continue;
+                    }
+                    let id = c["tool_use_id"].as_str().unwrap_or("");
+                    if let Some((_, u)) = self.fetches.iter().find(|(i, _)| i == id) {
+                        self.seen.push(u.clone());
+                    }
+                    urls(&tool_text(&c["content"]), &mut self.seen);
+                }
+            }
+            Some("result") => {
+                if v["is_error"] == true || v["subtype"] != "success" {
+                    let kind: String = v["subtype"]
+                        .as_str()
+                        .unwrap_or("error")
+                        .chars()
+                        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                        .take(40)
+                        .collect();
+                    self.done = Some(Err(BrainError::Unavailable(format!("CLI 오류 {kind}"))));
+                    return;
+                }
+                let text = if structured {
+                    match &v["structured_output"] {
+                        Value::Null => {
+                            self.done = Some(Err(BrainError::Malformed(
+                                "정해진 형식의 답이 없습니다".into(),
+                            )));
+                            return;
+                        }
+                        o => o.to_string(),
+                    }
+                } else {
+                    v["result"].as_str().unwrap_or("").to_string()
+                };
+                let u = &v["usage"];
+                let n = |x: &Value| x.as_u64().unwrap_or(0);
+                let mut seen = std::mem::take(&mut self.seen);
+                seen.sort();
+                seen.dedup();
+                self.done = Some(Ok(Raw {
+                    text,
+                    seen,
+                    usage: crate::Usage {
+                        input: n(&u["input_tokens"]) + n(&u["cache_creation_input_tokens"]),
+                        output: n(&u["output_tokens"]),
+                        cache_read: n(&u["cache_read_input_tokens"]),
+                        searches: n(&u["server_tool_use"]["web_search_requests"]),
+                    },
+                }));
+            }
+            _ => {}
+        }
+    }
+}
+
+impl Backend for Cli {
+    fn name(&self) -> &str {
+        PROVIDER
+    }
+
+    fn model(&self) -> &str {
+        &self.model
+    }
+
+    fn run(&mut self, call: &Call) -> Result<Raw, BrainError> {
+        let dir = TempDir::new("cli")
+            .map_err(|_| BrainError::Unavailable("임시 폴더를 만들지 못했습니다".into()))?;
+        let mut child = Command::new(&self.program)
+            .args(self.args(call))
+            .current_dir(dir.path())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| {
+                BrainError::Unavailable(if e.kind() == std::io::ErrorKind::NotFound {
+                    "claude 명령을 찾지 못했습니다. Claude Code를 설치하고 로그인해 주세요".into()
+                } else {
+                    "claude 명령을 실행하지 못했습니다".into()
+                })
+            })?;
+        // 사용자 메시지는 인자가 아니라 표준 입력으로 넘긴다(프로세스 목록에 보이지 않게)
+        if let Some(mut stdin) = child.stdin.take() {
+            let user = call.user.clone();
+            thread::spawn(move || {
+                let _ = stdin.write_all(user.as_bytes());
+            });
+        }
+        let stdout = child.stdout.take().expect("stdout");
+        let (tx, rx) = mpsc::channel();
+        thread::spawn(move || {
+            for line in BufReader::new(stdout).lines() {
+                let Ok(line) = line else { break };
+                if tx.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+        let deadline = Instant::now() + self.timeout;
+        let mut reader = Reader::default();
+        let structured = call.schema.is_some();
+        let out = loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match rx.recv_timeout(left) {
+                Ok(line) => {
+                    reader.line(&line, structured);
+                    if let Some(done) = reader.done.take() {
+                        break done;
+                    }
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    break Err(BrainError::Unavailable("시간 초과".into()));
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    break Err(BrainError::Unavailable(
+                        "claude 명령이 답 없이 끝났습니다. 로그인했는지 봐 주세요".into(),
+                    ));
+                }
+            }
+        };
+        let _ = child.kill();
+        let _ = child.wait();
+        out
+    }
+}
+
+/// 빈 임시 폴더. 끝나면 지운다
+pub(crate) struct TempDir(PathBuf);
+
+impl TempDir {
+    pub(crate) fn new(tag: &str) -> std::io::Result<Self> {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static N: AtomicU64 = AtomicU64::new(0);
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let p = std::env::temp_dir().join(format!(
+            "yeobaek-{tag}-{}-{nanos}-{}",
+            std::process::id(),
+            N.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir(&p)?;
+        Ok(Self(p))
+    }
+
+    pub(crate) fn path(&self) -> &std::path::Path {
+        &self.0
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// 명령이 있고 실행되는지(로그인은 보지 않는다)
+pub fn available() -> bool {
+    Command::new(program())
+        .arg("--version")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::os::unix::fs::PermissionsExt;
+
+    use serde_json::json;
+
+    use super::*;
+    use crate::engine::Engine;
+    use crate::{AskRequest, Brain, CollectPacket};
+
+    /// 받은 인자와 표준 입력을 파일에 적고, 정해 둔 줄들을 내는 가짜 claude
+    fn fake(dir: &std::path::Path, lines: &[Value]) -> PathBuf {
+        let out = dir.join("out.jsonl");
+        std::fs::write(
+            &out,
+            lines
+                .iter()
+                .map(|l| l.to_string() + "\n")
+                .collect::<String>(),
+        )
+        .unwrap();
+        let p = dir.join("claude");
+        std::fs::write(
+            &p,
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{d}/args'\npwd > '{d}/cwd'\ncat > '{d}/stdin'\ncat '{o}'\n",
+                d = dir.display(),
+                o = out.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        p
+    }
+
+    fn result(extra: Value) -> Value {
+        let mut r = json!({"type": "result", "subtype": "success", "is_error": false,
+            "usage": {"input_tokens": 5, "output_tokens": 3, "cache_read_input_tokens": 2,
+                      "server_tool_use": {"web_search_requests": 1}}});
+        for (k, v) in extra.as_object().unwrap() {
+            r[k] = v.clone();
+        }
+        r
+    }
+
+    #[test]
+    fn structured_call_has_no_tools_and_reads_structured_output() {
+        let d = TempDir::new("test").unwrap();
+        let items = json!({"items": [{"kind": "gap", "text": "반례가 빠졌다"}]});
+        let p = fake(
+            d.path(),
+            &[
+                json!({"type": "system", "subtype": "init"}),
+                result(json!({"result": "무시", "structured_output": items})),
+            ],
+        );
+        let mut b = Engine(Cli::with(p, "default", Duration::from_secs(10)));
+        let r = b
+            .ask(&AskRequest {
+                purpose: "고래의 이동 경로".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(r.items.len(), 1);
+        assert_eq!(
+            (r.usage.input, r.usage.output, r.usage.cache_read),
+            (5, 3, 2)
+        );
+        let args = std::fs::read_to_string(d.path().join("args")).unwrap();
+        let args: Vec<&str> = args.lines().collect();
+        let tools = args.iter().position(|a| *a == "--tools").unwrap();
+        assert_eq!(args[tools + 1], "");
+        assert!(!args.contains(&"--allowedTools"));
+        for must in [
+            "--strict-mcp-config",
+            "--no-session-persistence",
+            "--json-schema",
+        ] {
+            assert!(args.contains(&must), "{must}");
+        }
+        assert!(!args.contains(&"--model"));
+        // 사용자 메시지는 인자에 없고 표준 입력으로 갔다
+        assert!(!args.iter().any(|a| a.contains("고래의 이동")));
+        assert!(
+            std::fs::read_to_string(d.path().join("stdin"))
+                .unwrap()
+                .contains("고래의 이동")
+        );
+        // 작업 폴더는 빈 임시 폴더
+        let cwd = std::fs::read_to_string(d.path().join("cwd")).unwrap();
+        assert!(!cwd.trim().starts_with(&*d.path().to_string_lossy()));
+    }
+
+    #[test]
+    fn search_allows_only_web_tools_and_collects_seen() {
+        let d = TempDir::new("test").unwrap();
+        let p = fake(
+            d.path(),
+            &[
+                json!({"type": "assistant", "message": {"content": [
+                    {"type": "tool_use", "id": "t1", "name": "WebSearch", "input": {"query": "q"}},
+                    {"type": "tool_use", "id": "t2", "name": "WebFetch", "input": {"url": "https://fetched.example/a"}},
+                    {"type": "tool_use", "id": "t3", "name": "WebFetch", "input": {"url": "https://failed.example/b"}},
+                ]}}),
+                json!({"type": "user", "message": {"content": [
+                    {"type": "tool_result", "tool_use_id": "t1", "content": [{"type": "text", "text": "Links: [{\"url\":\"https://found.example/x\"}]."}]},
+                    {"type": "tool_result", "tool_use_id": "t2", "content": "본문"},
+                    {"type": "tool_result", "tool_use_id": "t3", "content": "https://inside-error.example", "is_error": true},
+                ]}}),
+                result(
+                    json!({"result": "글\n\nSources: ...", "structured_output": {"cards": [], "next": []}}),
+                ),
+            ],
+        );
+        let mut b = Engine(Cli::with(p, "sonnet", Duration::from_secs(10)));
+        let c = b.collect(&CollectPacket::default()).unwrap();
+        assert_eq!(
+            c.seen,
+            vec!["https://fetched.example/a", "https://found.example/x"]
+        );
+        assert_eq!(c.usage.searches, 1);
+        let args = std::fs::read_to_string(d.path().join("args")).unwrap();
+        let args: Vec<&str> = args.lines().collect();
+        let tools = args.iter().position(|a| *a == "--tools").unwrap();
+        assert_eq!(args[tools + 1], "WebSearch,WebFetch");
+        let allowed = args.iter().position(|a| *a == "--allowedTools").unwrap();
+        assert_eq!(args[allowed + 1], "WebSearch,WebFetch");
+        assert!(args.contains(&"--json-schema"));
+        let m = args.iter().position(|a| *a == "--model").unwrap();
+        assert_eq!(args[m + 1], "sonnet");
+    }
+
+    #[test]
+    fn errors_missing_program_and_timeout() {
+        let d = TempDir::new("test").unwrap();
+        let p = fake(
+            d.path(),
+            &[
+                json!({"type": "result", "subtype": "error_during_execution",
+            "is_error": true, "result": "secret detail"}),
+            ],
+        );
+        let call = Call {
+            system: "s".into(),
+            user: "u".into(),
+            schema: None,
+            search: false,
+        };
+        let e = Cli::with(p, "default", Duration::from_secs(10))
+            .run(&call)
+            .unwrap_err();
+        assert_eq!(
+            e,
+            BrainError::Unavailable("CLI 오류 error_during_execution".into())
+        );
+
+        let missing =
+            Cli::with(d.path().join("nope"), "default", Duration::from_secs(1)).run(&call);
+        assert!(matches!(missing, Err(BrainError::Unavailable(m)) if m.contains("찾지 못했")));
+
+        let slow = d.path().join("slow");
+        std::fs::write(&slow, "#!/bin/sh\ncat > /dev/null\nsleep 5\n").unwrap();
+        std::fs::set_permissions(&slow, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let t = Instant::now();
+        let e = Cli::with(slow, "default", Duration::from_millis(300))
+            .run(&call)
+            .unwrap_err();
+        assert_eq!(e, BrainError::Unavailable("시간 초과".into()));
+        assert!(t.elapsed() < Duration::from_secs(3));
+    }
+
+    /// 진짜 `claude` 명령으로 한 바퀴. 로그인한 CLI가 있어야 하므로 평소에는 돌지 않는다:
+    /// `cargo test -p yeobaek-brain real_cli -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn real_cli_round_trip() {
+        use crate::ReviewRequest;
+        use crate::block::{BlockKind, BlockRequest, Evidence};
+        let model = std::env::var("YEOBAEK_CLI_MODEL").unwrap_or_else(|_| "haiku".into());
+        let mut b = Engine(Cli::new(model));
+        let purpose = "도시 숲이 여름 기온을 낮추는지 따져 보는 글".to_string();
+        let r = b
+            .ask(&AskRequest {
+                purpose: purpose.clone(),
+                ..Default::default()
+            })
+            .unwrap();
+        println!("ask {:?}", r.items);
+        let r = b
+            .review(&ReviewRequest {
+                purpose: purpose.clone(),
+                claims: vec!["나무를 심으면 도시는 반드시 시원해진다.".into()],
+                ..Default::default()
+            })
+            .unwrap();
+        println!("review {:?}", r.critiques);
+        let r = b
+            .block(&BlockRequest {
+                kind: BlockKind::Table,
+                instruction: "세 도시의 기온 차를 표로".into(),
+                purpose: purpose.clone(),
+                evidence: vec![Evidence {
+                    title: "조사".into(),
+                    locator: "본문".into(),
+                    text: "가 도시는 2.1도, 나 도시는 1.4도, 다 도시는 0.8도 낮았다.".into(),
+                }],
+                ..Default::default()
+            })
+            .unwrap();
+        println!("block {:?}", r.draft);
+        let packet = CollectPacket {
+            purpose,
+            recent: vec!["가로수 그늘이 보행자 체감 온도를 낮춘다는 연구가 있다.".into()],
+            search_terms: vec!["urban tree canopy cooling".into()],
+            ..Default::default()
+        };
+        for _ in 0..3 {
+            let raw = b.0.run(&Call {
+                system: crate::wire::COLLECT_SYSTEM.into(),
+                user: crate::wire::collect_message(&packet),
+                schema: None,
+                search: true,
+            });
+            println!("raw collect {raw:?}");
+        }
+        let c = b.collect(&packet).unwrap();
+        println!("collect {} cards, seen {:?}", c.cards.len(), c.seen);
+    }
+}

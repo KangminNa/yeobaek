@@ -253,12 +253,24 @@ export interface Models {
   make: string;
 }
 
+export interface ProviderKey {
+  provider: string;
+  name: string;
+  source: KeySource;
+  placeholder: string;
+}
+
+export interface Choice {
+  id: string;
+  label: string;
+}
+
 export interface SetupView {
   first_run: boolean;
-  key: KeySource;
+  keys: ProviderKey[];
   keychain_error: string | null;
   models: Models;
-  choices: { id: string; label: string }[];
+  choices: Choice[];
   library: string | null;
   default_library: string | null;
   sessions: { found: number; projects: number; enabled: boolean; imported_turns: number };
@@ -274,8 +286,11 @@ export interface Imported {
 
 export const setupView = () => invoke<SetupView>("setup_view");
 /** 키는 이 호출로 한 번 건너가 키체인에만 들어간다 */
-export const saveKey = (key: string) => invoke<{ key: KeySource; note: string | null }>("save_key", { key });
-export const deleteKey = () => invoke<SetupView>("delete_key");
+export const saveKey = (provider: string, key: string) =>
+  invoke<{ key: KeySource; note: string | null }>("save_key", { provider, key });
+export const deleteKey = (provider: string) => invoke<SetupView>("delete_key", { provider });
+/** 키가 있는 회사의 모델 목록과 Claude Code. 회사에 물으므로 늦게 온다 */
+export const modelChoices = () => invoke<{ choices: Choice[]; notes: string[] }>("model_choices");
 export const saveModels = (models: Models) => invoke<SetupView>("save_models", { models });
 export const chooseLibrary = (path: string) => invoke<SetupView>("choose_library", { path });
 export const importSessions = () => invoke<Imported>("import_sessions");

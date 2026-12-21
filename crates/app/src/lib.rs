@@ -198,14 +198,37 @@ fn setup_view(state: State<'_, AppState>) -> Result<SetupView, String> {
     Ok(setup::view(&config, state.keys.as_ref(), index.as_ref()))
 }
 
-/// 키를 키체인에 넣는다. 넣기 전에 Anthropic에 한 번 확인한다(몇 초 걸릴 수 있어 따로 돈다).
-/// 키는 여기서 키체인으로만 간다. 기록, 설정, 로그에 쓰지 않는다
+/// 고를 수 있는 모델 전체(키가 있는 회사의 목록, Claude Code 명령). 회사에 물으므로 따로 돈다
 #[tauri::command]
-async fn save_key(key: String, app: AppHandle) -> Result<KeySaved, String> {
+async fn model_choices(app: AppHandle) -> Result<setup::ChoicesView, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
-        let saved = setup::save_key(state.keys.as_ref(), &key, |k| {
-            yeobaek_brain::anthropic::check_key(k)
+        let models = state
+            .config
+            .lock()
+            .map_err(|e| e.to_string())?
+            .models
+            .clone();
+        let store = state.keys.as_ref();
+        Ok(setup::choices(
+            &models,
+            store,
+            |p| setup::list_models(p, store),
+            yeobaek_brain::cli::available(),
+        ))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// 키를 키체인에 넣는다. 넣기 전에 그 회사에 한 번 확인한다(몇 초 걸릴 수 있어 따로 돈다).
+/// 키는 여기서 키체인으로만 간다. 기록, 설정, 로그에 쓰지 않는다
+#[tauri::command]
+async fn save_key(provider: String, key: String, app: AppHandle) -> Result<KeySaved, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let saved = setup::save_key(state.keys.as_ref(), &provider, &key, |k| {
+            setup::check_key(&provider, k)
         })?;
         drop(key);
         let config = state.config.lock().map_err(|e| e.to_string())?.clone();
@@ -218,8 +241,14 @@ async fn save_key(key: String, app: AppHandle) -> Result<KeySaved, String> {
 
 /// 키체인에서 키를 지운다
 #[tauri::command]
-fn delete_key(state: State<'_, AppState>) -> Result<SetupView, String> {
-    state.keys.delete("anthropic").map_err(|e| e.to_string())?;
+fn delete_key(provider: String, state: State<'_, AppState>) -> Result<SetupView, String> {
+    if !yeobaek_brain::keys::PROVIDERS
+        .iter()
+        .any(|(p, _, _)| *p == provider)
+    {
+        return Err("키를 넣을 수 없는 회사입니다".into());
+    }
+    state.keys.delete(&provider).map_err(|e| e.to_string())?;
     let config = state.config.lock().map_err(|e| e.to_string())?.clone();
     state.reconnect(&config);
     setup_view(state)
@@ -995,6 +1024,7 @@ pub fn run() {
             make,
             initial_path,
             setup_view,
+            model_choices,
             save_key,
             delete_key,
             save_models,
