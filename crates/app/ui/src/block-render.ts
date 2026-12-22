@@ -10,8 +10,16 @@ export const KIND_NAME: Record<BlockKind, string> = KIND_TEXT;
 
 /** 칸의 값: 숫자가 꼭 하나 있으면 그 값("23.5%", "1,234명"). 앱(`block::value_of`)과 같은 규칙 */
 export function valueOf(cell: string): number | null {
-  const found = cell.match(/\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?/g) ?? [];
-  const uniq = [...new Set(found.map((n) => n.replace(/,/g, "")))];
+  const re = /[-\u2212\u2013]?(?:\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)/g;
+  const found: string[] = [];
+  for (const m of cell.matchAll(re)) {
+    const prev = cell.slice(0, m.index).slice(-1);
+    // 앞이 글자·숫자면 부호가 아니라 이음표(2019-2023)
+    const joined = /[\p{L}\p{N}]/u.test(prev);
+    const digits = m[0].replace(/^[-\u2212\u2013]/, "").replace(/,/g, "");
+    found.push(/^[-\u2212\u2013]/.test(m[0]) && !joined ? `-${digits}` : digits);
+  }
+  const uniq = [...new Set(found)];
   return uniq.length === 1 ? Number(uniq[0]) : null;
 }
 

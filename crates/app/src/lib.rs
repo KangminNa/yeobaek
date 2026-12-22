@@ -624,7 +624,7 @@ async fn make_block(
         refresh_library(&state, cursor);
         let (blocking, path) = with_session(&state, |s| {
             Ok((
-                s.begin_block(id, &instruction, cursor, &exclude, clock())?,
+                s.begin_block(id, &instruction, cursor, &exclude, compare, clock())?,
                 s.path().to_path_buf(),
             ))
         })?;

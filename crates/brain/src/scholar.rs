@@ -377,7 +377,8 @@ impl Scholar for Indexes {
     }
 
     fn search(&self, query: &str, n: usize) -> Result<Vec<Paper>, String> {
-        let q = query.trim();
+        let q = search_terms(query);
+        let q = q.as_str();
         if q.is_empty() {
             return Err("검색어가 비었습니다".into());
         }
@@ -628,8 +629,7 @@ impl SourceCheck for Checker {
 
     fn confirm(&self, url: &str, quote: &str) -> Result<Confirmed, String> {
         let Some(id) = paper_id(url) else {
-            self.web.check(url, quote)?;
-            return Ok(Confirmed::default());
+            return self.web.confirm(url, quote);
         };
         let wanted = comparable(quote);
         if yeobaek_core::text::char_len(&wanted) < crate::verify::MIN_QUOTE_CHARS {
@@ -652,6 +652,8 @@ impl SourceCheck for Checker {
             })?;
         }
         Ok(Confirmed {
+            // 두뇌가 댄 주소(`다른곳/doi/…`)가 아니라 색인이 아는 주소
+            url: Some(paper.url()),
             title: Some(paper.label()),
             facts: format!(
                 "{} {}",
@@ -671,13 +673,52 @@ impl SourceCheck for Checker {
 }
 
 /// 숫자 낱말들(쉼표 천 단위는 붙인다): "1,234명, 23.5%" → ["1234", "23.5"]
+/// 색인에 보낼 검색어: 낱말 12개, 120자까지. 이메일·주소처럼 보이는 낱말은 뺀다.
+/// 두뇌가 본문 문장을 통째로 검색어에 넣어도 사용자의 글이 색인으로 그대로 가지 않게 한다
+pub const MAX_QUERY_WORDS: usize = 12;
+pub const MAX_QUERY_CHARS: usize = 120;
+
+pub fn search_terms(query: &str) -> String {
+    let mut out = String::new();
+    for w in query
+        .split_whitespace()
+        .filter(|w| !w.contains('@') && !w.contains("://") && !w.starts_with("www."))
+        .take(MAX_QUERY_WORDS)
+    {
+        if out.chars().count() + 1 + w.chars().count() > MAX_QUERY_CHARS {
+            break;
+        }
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(w);
+    }
+    out
+}
+
 pub fn numbers(s: &str) -> Vec<String> {
     static RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
-    let re = RE
-        .get_or_init(|| Regex::new(r"\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?").expect("정규식"));
+    let re = RE.get_or_init(|| {
+        Regex::new(r"[-\x{2212}\x{2013}]?(?:\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)")
+            .expect("정규식")
+    });
     let mut out: Vec<String> = Vec::new();
     for m in re.find_iter(s) {
-        let n = m.as_str().replace(',', "");
+        let raw = m.as_str();
+        let signed = raw.starts_with(['-', '\u{2212}', '\u{2013}']);
+        let digits = raw
+            .trim_start_matches(['-', '\u{2212}', '\u{2013}'])
+            .replace(',', "");
+        // 앞이 글자·숫자면 부호가 아니라 이음표다(2019-2023, A-3)
+        let joined = s[..m.start()]
+            .chars()
+            .last()
+            .is_some_and(char::is_alphanumeric);
+        let n = if signed && !joined {
+            format!("-{digits}")
+        } else {
+            digits
+        };
         if !out.contains(&n) {
             out.push(n);
         }
@@ -843,12 +884,32 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn search_terms_are_short_and_drop_addresses() {
+        assert_eq!(
+            search_terms("lost in the middle  me@mail.example https://x.example/a"),
+            "lost in the middle"
+        );
+        let long = "word ".repeat(40);
+        assert_eq!(search_terms(&long).split(' ').count(), MAX_QUERY_WORDS);
+        assert!(
+            search_terms(&"가나다라마바사아자차 ".repeat(20))
+                .chars()
+                .count()
+                <= MAX_QUERY_CHARS
+        );
+    }
+
+    #[test]
     fn numbers_are_normalized() {
         assert_eq!(
             numbers("1,234명 중 23.5%가 2023년에"),
             ["1234", "23.5", "2023"]
         );
         assert_eq!(numbers("20 documents, 20%"), ["20"]);
+        // 부호는 숫자의 일부다. 이음표는 아니다
+        assert_eq!(numbers("−3.2% 감소, -5"), ["-3.2", "-5"]);
+        assert_eq!(numbers("2019-2023년, 3–4개"), ["2019", "2023", "3", "4"]);
+        assert_ne!(numbers("−3.2%"), numbers("3.2% 증가"));
         assert!(numbers("숫자 없음").is_empty());
     }
 
@@ -1029,9 +1090,13 @@ pub(crate) mod tests {
         let page = "<p>In the full text we also report a striking U-shaped curve.</p>".to_string();
         let base = serve(vec![("/doi/10.1162/tacl_a_00638", 200, "text/html", page)]);
         let full = format!("{base}/doi/10.1162/tacl_a_00638");
-        assert!(
+        // 다른 곳의 /doi/ 주소로 댔어도 보여주는 주소는 색인이 아는 주소
+        assert_eq!(
             c.confirm(&full, "we also report a striking U-shaped curve")
-                .is_ok()
+                .unwrap()
+                .url
+                .as_deref(),
+            Some("https://doi.org/10.1162/tacl_a_00638")
         );
         let e = c
             .confirm(&full, "a sentence that appears nowhere at all")
@@ -1043,12 +1108,17 @@ pub(crate) mod tests {
             "/page",
             200,
             "text/html",
-            "<p>공식 통계 자료의 구절입니다.</p>".into(),
+            "<title> 통계 &amp; 자료 </title><p>공식 통계 자료의 구절입니다.</p>".into(),
         )]);
+        // 제목은 두뇌가 댄 것이 아니라 그 쪽의 제목
         assert_eq!(
             c.confirm(&format!("{base}/page"), "공식 통계 자료의 구절입니다")
                 .unwrap(),
-            Confirmed::default()
+            Confirmed {
+                title: Some("통계 & 자료".into()),
+                facts: "통계 & 자료".into(),
+                url: None,
+            }
         );
     }
 }

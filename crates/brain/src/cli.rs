@@ -3,6 +3,7 @@
 //! - 여백은 CLI의 인증 파일을 읽지 않는다. 인증은 CLI가 스스로 한다.
 //! - 도구를 막는다: 검색할 때만 `WebSearch,WebFetch`, 아니면 도구 없음. 파일 쓰기·명령 실행 도구가 없으니 초안을 고칠 수 없다.
 //! - MCP 서버는 붙이지 않는다(`--strict-mcp-config`), 세션을 남기지 않는다(`--no-session-persistence`).
+//! - 사용자의 Claude Code 설정(hooks, CLAUDE.md, 권한)을 불러오지 않는다(`--setting-sources ""`). 로그인은 그대로.
 //! - 작업 폴더는 빈 임시 폴더다. 어느 프로젝트의 지시 파일도 읽히지 않는다.
 //! - 본 주소는 도구 결과에 나온 주소와, 오류 없이 끝난 WebFetch의 주소다.
 //! - CLI가 낸 오류 글은 옮기지 않는다(종류만 남긴다).
@@ -49,6 +50,10 @@ impl Cli {
             "stream-json",
             "--verbose",
             "--strict-mcp-config",
+            // 사용자의 Claude Code 설정(hooks, CLAUDE.md, 권한)을 불러오지 않는다.
+            // hooks는 받은 글을 어디로든 보낼 수 있다. 로그인(OAuth)은 그대로 쓴다
+            "--setting-sources",
+            "",
             "--no-session-persistence",
             "--permission-mode",
             "dontAsk",
@@ -389,6 +394,9 @@ mod tests {
         ] {
             assert!(args.contains(&must), "{must}");
         }
+        // 사용자의 Claude Code 설정(hooks 등)은 불러오지 않는다
+        let sources = args.iter().position(|a| *a == "--setting-sources").unwrap();
+        assert_eq!(args[sources + 1], "");
         assert!(!args.contains(&"--model"));
         // 사용자 메시지는 인자에 없고 표준 입력으로 갔다
         assert!(!args.iter().any(|a| a.contains("고래의 이동")));

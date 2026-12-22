@@ -179,9 +179,44 @@ impl<B: Backend> Brain for Engine<B> {
 
 /// HTTP 오류를 두뇌 오류로. 회사가 보낸 오류 글은 옮기지 않는다(키 일부를 되풀이하는 회사가 있다).
 /// 회사가 붙인 오류 종류 이름만 남긴다
+/// 회사 답의 몸통 상한. 그림(base64, 20MB까지)이 들어갈 만큼
+pub(crate) const MAX_RESPONSE_BYTES: u64 = 40 * 1024 * 1024;
+
+/// 답 몸통을 JSON으로(상한까지만 읽는다). 못 읽으면 Null
+pub(crate) fn body_json(r: reqwest::blocking::Response) -> Result<serde_json::Value, BrainError> {
+    use std::io::Read;
+    let mut buf = Vec::new();
+    r.take(MAX_RESPONSE_BYTES + 1)
+        .read_to_end(&mut buf)
+        .map_err(|_| BrainError::Unavailable("답을 끝까지 받지 못했습니다".into()))?;
+    if buf.len() as u64 > MAX_RESPONSE_BYTES {
+        return Err(BrainError::Unavailable("답이 너무 큽니다".into()));
+    }
+    Ok(serde_json::from_slice(&buf).unwrap_or(serde_json::Value::Null))
+}
+
+/// 403: 키는 맞을 수 있다(API를 켜지 않음, 지역, 모델 권한). 키가 틀렸다고 하지 않는다
+pub(crate) fn forbidden(kind: Option<&str>) -> BrainError {
+    let kind: String = kind
+        .unwrap_or("")
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '.')
+        .take(60)
+        .collect();
+    BrainError::Unavailable(format!(
+        "권한이 없습니다(403{}). 키는 맞을 수 있습니다: 그 회사 콘솔에서 API 사용 설정, 지역, 모델 권한을 봐 주세요",
+        if kind.is_empty() {
+            String::new()
+        } else {
+            format!(" {kind}")
+        }
+    ))
+}
+
 pub(crate) fn http_error(status: u16, kind: Option<&str>) -> BrainError {
     match status {
         401 => BrainError::Unauthorized,
+        403 => forbidden(kind),
         429 => BrainError::RateLimited,
         _ => {
             let kind: String = kind
@@ -319,6 +354,12 @@ mod tests {
     fn http_errors_keep_only_the_kind() {
         assert_eq!(http_error(401, None), BrainError::Unauthorized);
         assert_eq!(http_error(429, Some("x")), BrainError::RateLimited);
+        // 403은 틀린 키가 아니다
+        let e = http_error(403, Some("PERMISSION_DENIED")).to_string();
+        assert!(
+            e.contains("권한이 없습니다") && e.contains("PERMISSION_DENIED"),
+            "{e}"
+        );
         let e = http_error(400, Some("invalid_request_error: sk-abc***")).to_string();
         assert!(!e.contains("sk") && !e.contains("abc"), "{e}");
         assert!(e.contains("invalid_request_error"), "{e}");

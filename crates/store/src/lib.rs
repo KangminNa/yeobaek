@@ -619,9 +619,15 @@ impl Store {
 
     /// 블록을 하나 만든다(버전 없이). 번호를 돌려준다
     pub fn add_block(&self, at_ms: u64, kind: &str) -> Result<i64> {
+        self.add_block_from(at_ms, kind, 1)
+    }
+
+    /// 번호가 `floor` 이상인 새 블록. 글 폴더에 이미 있는 블록 폴더 번호를 다시 쓰지 않으려고 쓴다
+    pub fn add_block_from(&self, at_ms: u64, kind: &str, floor: i64) -> Result<i64> {
         self.conn.execute(
-            "INSERT INTO blocks (at, kind) VALUES (?1, ?2)",
-            params![at_ms as i64, kind],
+            "INSERT INTO blocks (id, at, kind) \
+             VALUES (MAX(?3, COALESCE((SELECT MAX(id) FROM blocks), 0) + 1), ?1, ?2)",
+            params![at_ms as i64, kind, floor],
         )?;
         Ok(self.conn.last_insert_rowid())
     }

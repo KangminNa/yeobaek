@@ -84,6 +84,8 @@ let picked: number | null = null;
 let blockStale = false;
 /** 블록마다 고른 모델(""이면 역할의 모델). 이 창에서만 기억한다 */
 let blockModels = new Map<number, string>();
+/** 블록을 처음 만들 때 칸 아래에서 뺀 항목. 패널에서 고치거나 비교할 때도 그대로 뺀다(패널에는 칩이 없다) */
+let blockExclude = new Map<number, string[]>();
 /** 블록 칸에서 고를 모델(글 모델, 그림 모델). 처음 블록을 열 때 받는다 */
 let modelLists: { text: backend.Choice[]; images: backend.Choice[] } | null = null;
 let modelListsLoading = false;
@@ -228,6 +230,7 @@ async function openPath(path: string) {
     $("block-section").hidden = true;
     blockUI = new Map(doc.blocks.map((b) => [b.id, { view: b, making: false, note: null }]));
     blockModels = new Map();
+    blockExclude = new Map();
     view.dispatch({ effects: setBlocks.of({ reset: true, blocks: [...blockUI] }) });
     $("title").textContent = doc.path;
     setDirty(false);
@@ -454,6 +457,7 @@ async function makeBlock(kind: backend.BlockKind, instruction: string, at: numbe
     effects: setBlocks.of({ blocks: [[id, blockUI.get(id)!]] }),
   });
   view.focus();
+  blockExclude.set(id, exclude);
   await runBlock(id, instruction, exclude);
 }
 
@@ -461,16 +465,32 @@ async function makeBlock(kind: backend.BlockKind, instruction: string, at: numbe
  * 블록에 고른 모델이 있으면 그 모델로, `compare`면 지금 버전을 두고 비교 후보를 만든다 */
 async function runBlock(id: number, instruction: string, exclude: string[], compare = false) {
   const seq = openSeq;
+  const path = $("title").textContent;
   const before = blockUI.get(id);
   setBlock(id, { view: before?.view ?? null, making: true, note: null });
   await flush(null); // 자리 줄과 쓴 것까지 앱이 보게
+  // 그사이 같은 글을 다시 열었으면 답은 그 글에 기록됐다: 앱에서 다시 읽는다
+  const reread = () => {
+    if ($("title").textContent !== path) return;
+    const s = openSeq;
+    void backend
+      .blockView(id)
+      .then((v) => s === openSeq && setBlock(id, { view: v, making: false, note: null }))
+      .catch(() => {});
+  };
   try {
     const v = await backend.makeBlock(id, instruction, blockPos(id), exclude, blockModels.get(id) || null, compare);
-    if (seq !== openSeq) return;
+    if (seq !== openSeq) return reread();
     setBlock(id, { view: v, making: false, note: v.declined });
   } catch (e) {
-    if (seq !== openSeq) return;
-    setBlock(id, { view: before?.view ?? null, making: false, note: String(e) });
+    if (seq !== openSeq) return reread();
+    // 기다리는 동안 캡션 등을 바꿨을 수 있다: 요청 전 모습이 아니라 지금 모습(앱에서 읽은 것)으로
+    const note = String(e);
+    setBlock(id, { view: blockUI.get(id)?.view ?? before?.view ?? null, making: false, note });
+    void backend
+      .blockView(id)
+      .then((v) => seq === openSeq && setBlock(id, { view: v, making: false, note }))
+      .catch(() => {});
   }
 }
 
@@ -495,10 +515,14 @@ function pickBlock(id: number) {
   $("block-section").hidden = false;
   showBlock(id);
   $("block-section").scrollIntoView({ block: "nearest" });
+  const seq = openSeq;
   if (!blockUI.get(id)?.view)
     backend
       .blockView(id)
-      .then((v) => setBlock(id, { view: v, making: blockUI.get(id)?.making ?? false, note: blockUI.get(id)?.note ?? null }))
+      .then((v) => {
+        if (seq !== openSeq) return; // 그사이 다른 글을 열었다
+        setBlock(id, { view: v, making: blockUI.get(id)?.making ?? false, note: blockUI.get(id)?.note ?? null });
+      })
       .catch((e) => notice(`블록을 읽지 못했습니다: ${e}`));
 }
 
@@ -522,14 +546,14 @@ function showBlock(id: number) {
         .setBlockCaption(id, text)
         .then((v) => setBlock(id, { ...blockUI.get(id)!, view: { ...v, declined: null, dropped: 0 } }))
         .catch((e) => notice(`캡션을 저장하지 못했습니다: ${e}`)),
-    revise: (text) => void runBlock(id, text, []),
+    revise: (text) => void runBlock(id, text, blockExclude.get(id) ?? []),
     model: (m) => {
       blockModels.set(id, m);
       showBlock(id);
     },
     compare: () => {
       const req = v.versions.find((x) => x.version === v.version)?.request;
-      if (req) void runBlock(id, req, [], true);
+      if (req) void runBlock(id, req, blockExclude.get(id) ?? [], true);
     },
     dismiss: () => setBlock(id, { ...blockUI.get(id)!, view: { ...blockUI.get(id)!.view!, candidate: null } }),
     close: () => {

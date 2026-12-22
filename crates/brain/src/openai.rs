@@ -164,17 +164,10 @@ fn is_image_model(id: &str) -> bool {
 /// 답을 JSON으로. 실패 상태면 오류 종류만 남긴다
 pub(crate) fn read_json(r: reqwest::blocking::Response) -> Result<Value, BrainError> {
     let status = r.status().as_u16();
-    let v: Value = r
-        .bytes()
-        .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok())
-        .unwrap_or(Value::Null);
+    let v: Value = crate::engine::body_json(r)?;
     if !(200..300).contains(&status) {
         let kind = v["error"]["code"].as_str().or(v["error"]["type"].as_str());
-        return Err(match (status, kind) {
-            (403, _) => BrainError::Unauthorized,
-            _ => http_error(status, kind),
-        });
+        return Err(http_error(status, kind));
     }
     Ok(v)
 }

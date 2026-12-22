@@ -347,6 +347,13 @@ pub fn check(kind: BlockKind, draft: &BlockDraft, evidence: &[Evidence]) -> Chec
         );
     }
     let title = draft.title.trim().to_string();
+    // 제목의 숫자(연도, 증감률)도 근거 어딘가에 있어야 한다. 제목은 그림 위에 크게 보인다
+    let all: HashSet<String> = evidence.iter().flat_map(|e| numbers(&e.text)).collect();
+    if kind != BlockKind::Photo
+        && let Some(n) = numbers(&title).into_iter().find(|n| !all.contains(n))
+    {
+        return declined(format!("제목의 숫자 {n}이(가) 근거에 없습니다"), vec![]);
+    }
     let mut sources: Vec<BlockSource> = Vec::new();
     // 근거 번호(1부터) → sources 번호(1부터). 쓴 근거만 차례로 넣는다
     let mut cite = |n: usize| -> usize {
@@ -401,7 +408,6 @@ pub fn check(kind: BlockKind, draft: &BlockDraft, evidence: &[Evidence]) -> Chec
     }
     let mut dropped = Vec::new();
     // 칸 이름의 숫자(연도 등)도 근거 어딘가에 있어야 한다
-    let all: HashSet<String> = evidence.iter().flat_map(|e| numbers(&e.text)).collect();
     if let Some(n) = numbers(&columns.join(" "))
         .into_iter()
         .find(|n| !all.contains(n))
@@ -759,8 +765,15 @@ mod tests {
         // 칸 이름의 숫자도 근거에 있어야 한다
         d.columns[1] = "2024년".into();
         assert!(check(BlockKind::Chart, &d, &evidence).declined.is_some());
-        // 표는 그리기 명세가 없어도 된다
+        // 제목의 숫자도(부호까지)
         d.columns[1] = "2023년".into();
+        d.title = "2023년 정확도 −75.8%".into();
+        assert_eq!(
+            check(BlockKind::Chart, &d, &evidence).declined.as_deref(),
+            Some("제목의 숫자 -75.8이(가) 근거에 없습니다")
+        );
+        d.title = "2023년 정확도".into();
+        // 표는 그리기 명세가 없어도 된다
         d.chart = None;
         assert!(
             check(BlockKind::Table, &d, &evidence)

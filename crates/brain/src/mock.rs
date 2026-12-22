@@ -238,7 +238,7 @@ impl Brain for MockBrain {
             return Ok(BlockMade { draft, usage });
         };
         let nums = crate::scholar::numbers(&req.evidence[k].text);
-        draft.title = format!("근거 {}의 숫자", k + 1);
+        draft.title = format!("{}의 숫자", req.evidence[k].title.trim());
         draft.columns = vec!["항목".into(), "값".into()];
         // 행 이름에 숫자를 쓰면 그 숫자도 근거에 있어야 한다
         for (name, n) in ["첫째", "둘째", "셋째"].iter().zip(nums.iter()) {

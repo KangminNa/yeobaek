@@ -9,6 +9,9 @@ describe("block-render", () => {
     expect(valueOf("23.5%")).toBe(23.5);
     expect(valueOf("3에서 4")).toBeNull();
     expect(valueOf("처음")).toBeNull();
+    expect(valueOf("−3.2%")).toBe(-3.2);
+    expect(valueOf("-5명")).toBe(-5);
+    expect(valueOf("2019-2023")).toBeNull();
   });
 
   it("세로축 눈금은 딱 떨어지는 간격으로 최댓값을 덮는다", () => {

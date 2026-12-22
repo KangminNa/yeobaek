@@ -150,11 +150,7 @@ impl Google {
 /// 답을 JSON으로. 실패 상태면 오류 종류만 남긴다
 fn read(r: reqwest::blocking::Response) -> Result<Value, BrainError> {
     let status = r.status().as_u16();
-    let v: Value = r
-        .bytes()
-        .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok())
-        .unwrap_or(Value::Null);
+    let v: Value = crate::engine::body_json(r)?;
     if (200..300).contains(&status) {
         return Ok(v);
     }
@@ -164,7 +160,8 @@ fn read(r: reqwest::blocking::Response) -> Result<Value, BrainError> {
         .into_iter()
         .flatten()
         .find_map(|d| d["reason"].as_str());
-    if reason == Some("API_KEY_INVALID") || status == 403 {
+    // 틀린 키는 400 API_KEY_INVALID로 온다. 403(API를 켜지 않음 등)은 키가 맞을 수 있다
+    if reason == Some("API_KEY_INVALID") {
         return Err(BrainError::Unauthorized);
     }
     Err(http_error(status, reason.or(err["status"].as_str())))

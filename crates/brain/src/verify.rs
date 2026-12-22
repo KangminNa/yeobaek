@@ -65,6 +65,11 @@ impl Verifier {
 
 impl SourceCheck for Verifier {
     fn check(&self, url: &str, quote: &str) -> Result<(), String> {
+        self.confirm(url, quote).map(|_| ())
+    }
+
+    /// 확인하고, 원문 쪽의 제목(`<title>`)을 돌려준다. 두뇌가 댄 제목은 쓰지 않는다
+    fn confirm(&self, url: &str, quote: &str) -> Result<crate::Confirmed, String> {
         let wanted = comparable(quote);
         let n = char_len(&wanted);
         if n < MIN_QUOTE_CHARS {
@@ -75,6 +80,7 @@ impl SourceCheck for Verifier {
         }
         let url = Url::parse(url).map_err(|_| "주소가 올바르지 않습니다".to_string())?;
         allowed(&url, self.allow_local)?;
+        let host = url.host_str().unwrap_or("").to_string();
 
         let resp = self
             .client
@@ -100,13 +106,19 @@ impl SourceCheck for Verifier {
             .read_to_end(&mut body)
             .map_err(|_| "원문을 끝까지 받지 못했습니다".to_string())?;
         let body = String::from_utf8_lossy(&body);
+        let title = if html { page_title(&body) } else { None };
         let text = if html {
             html_text(&body)
         } else {
             body.into_owned()
         };
         if comparable(&text).contains(&wanted) {
-            Ok(())
+            let title = title.unwrap_or(host);
+            Ok(crate::Confirmed {
+                facts: title.clone(),
+                title: Some(title),
+                url: None,
+            })
         } else {
             Err("인용 구절이 원문에 없습니다".into())
         }
@@ -175,6 +187,18 @@ fn is_local(ip: IpAddr) -> bool {
 }
 
 /// HTML에서 읽을 글만 남긴다. script, style, 주석은 버리고 태그 자리는 띄운다
+/// 쪽의 `<title>` 글(공백 정리, 200자까지). 없으면 None
+pub fn page_title(html: &str) -> Option<String> {
+    let lower = html.to_ascii_lowercase();
+    let open = lower.find("<title")?;
+    let start = open + lower[open..].find('>')? + 1;
+    let end = start + lower[start..].find("</title")?;
+    let t = decode_entities(&html[start..end]);
+    let t: String = t.split_whitespace().collect::<Vec<_>>().join(" ");
+    let t: String = t.chars().take(200).collect();
+    (!t.is_empty()).then_some(t)
+}
+
 pub fn html_text(html: &str) -> String {
     let lower = html.to_ascii_lowercase();
     let mut out = String::with_capacity(html.len() / 2);
@@ -251,11 +275,63 @@ fn decode_entities(s: &str) -> String {
 }
 
 /// 비교 꼴: 글자와 숫자만 소문자로 남긴다
+///
+/// 숫자 둘레는 그대로 둔다: 소수점·자릿점(`4.5`와 `45`는 다르다), 부호(`-5`와 `5`), `%`,
+/// 숫자 사이의 띄어쓰기·태그 경계(`<td>4</td><td>5</td>`는 `45`가 아니다).
+/// 그래서 숫자가 바뀐 구절은 원문에서 찾지 못한다
 pub fn comparable(s: &str) -> String {
-    s.chars()
-        .filter(|c| c.is_alphanumeric())
-        .flat_map(char::to_lowercase)
-        .collect()
+    let chars: Vec<char> = s.chars().collect();
+    let next_is_digit = |i: usize| chars.get(i + 1).is_some_and(|c| c.is_ascii_digit());
+    let mut out = String::with_capacity(s.len());
+    for (i, &c) in chars.iter().enumerate() {
+        let last_digit = out.chars().last().is_some_and(|l| l.is_ascii_digit());
+        if c.is_alphanumeric() {
+            out.extend(c.to_lowercase());
+        } else if matches!(c, '.' | ',') && last_digit && next_is_digit(i) {
+            out.push(c);
+        } else if matches!(c, '-' | '\u{2212}' | '\u{2013}') && next_is_digit(i) {
+            out.push('-');
+        } else if c == '%' && last_digit {
+            out.push('%');
+        } else if c.is_whitespace() && last_digit {
+            // 띄어쓰기 뒤 처음 보이는 글자가 숫자면 둘을 붙이지 않는다
+            let after = chars[i..].iter().find(|c| !c.is_whitespace());
+            if after.is_some_and(|c| c.is_ascii_digit()) && !out.ends_with(' ') {
+                out.push(' ');
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod comparable_tests {
+    use super::*;
+
+    #[test]
+    fn numbers_keep_their_shape() {
+        let page = comparable(&html_text(
+            "<p>Accuracy improved by 4.5%, not -3 or 1,000.</p><td>4</td><td>5%</td>",
+        ));
+        // 띄어쓰기, 대소문자, 쉼표 아닌 문장 부호는 달라도 된다
+        assert!(page.contains(&comparable("accuracy  IMPROVED by 4.5 %")));
+        assert!(page.contains(&comparable("not -3 or 1,000")));
+        // 숫자가 바뀌면 찾지 못한다
+        for bad in [
+            "improved by 45%",
+            "improved by 4,5%",
+            "not 3 or",
+            "or 1000",
+            "accuracy 45%",
+        ] {
+            assert!(!page.contains(&comparable(bad)), "{bad}");
+        }
+        assert!(
+            !page.contains(&comparable("45%")),
+            "태그 경계는 숫자를 붙이지 않는다"
+        );
+        assert_eq!(comparable("−3.2"), comparable("-3.2"));
+    }
 }
 
 #[cfg(test)]

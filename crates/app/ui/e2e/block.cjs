@@ -139,6 +139,8 @@ const DOC = '서론. 처음 75.8%, 가운데 53.8%.\n\n[[블록 1]]\n\n끝.';
   await page.fill('#write textarea', '/표');
   await page.press('#write textarea', 'Enter');
   assert.match(await page.textContent('#notice'), /\/표 뒤에 적어/);
+  // 칸 아래 항목을 빼고 보내면, 패널에서 고치거나 비교할 때도 그 항목은 빠진다
+  await page.click('#write .chip[data-key="near"]');
   await page.fill('#write textarea', '/표 위치별 정확도');
   await page.press('#write textarea', 'Enter');
   await page.waitForSelector('.cm-block[data-id="2"]');
@@ -155,6 +157,7 @@ const DOC = '서론. 처음 75.8%, 가운데 53.8%.\n\n[[블록 1]]\n\n끝.';
   assert.strictEqual(mk.length, 1);
   assert.strictEqual(mk[0].args.instruction, '위치별 정확도');
   assert.strictEqual(mk[0].args.id, 2);
+  assert.deepStrictEqual(mk[0].args.exclude, ['near']);
   assert.strictEqual(typeof mk[0].args.cursor, 'number');
   await release();
   await page.waitForSelector('.cm-block[data-id="2"] table');
@@ -174,6 +177,7 @@ const DOC = '서론. 처음 75.8%, 가운데 53.8%.\n\n[[블록 1]]\n\n끝.';
   await page.waitForFunction(() => document.querySelector('#block').textContent.includes('고치는 중'));
   await release();
   await page.waitForFunction(() => document.querySelector('#block').textContent.includes('만들지 않았습니다: 숫자가 있는 근거가 없습니다'));
+  assert.deepStrictEqual((await calls('make_block')).at(-1).args.exclude, ['near'], '고치기도 처음 뺀 항목을 뺀다');
   assert.ok(await page.$('.cm-block[data-id="2"] table'), '앞 버전은 그대로');
 
   // 6) 블록마다 모델 고르기와 비교: 지금 요청을 고른 모델로 한 번 더, 나란히 보고 고른다
@@ -186,6 +190,7 @@ const DOC = '서론. 처음 75.8%, 가운데 53.8%.\n\n[[블록 1]]\n\n끝.';
   await page.waitForSelector('#block .blk-compare');
   const cmp = (await calls('make_block')).at(-1).args;
   assert.deepStrictEqual([cmp.instruction, cmp.model, cmp.compare], ['위치별 정확도', 'openai/gpt-x', true]);
+  assert.deepStrictEqual(cmp.exclude, ['near'], '비교도 처음 뺀 항목을 뺀다');
   assert.deepStrictEqual(
     await page.$$eval('#block .blk-side > p', (ps) => ps.map((p) => p.textContent)),
     ['지금 v1 · mock/m', '비교 v2 · openai/gpt-x'],

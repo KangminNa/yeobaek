@@ -29,13 +29,14 @@ pub fn marker(id: i64) -> String {
 }
 
 /// 자리 줄이면 블록 번호
+/// 화면(`block-mark.ts`의 `MARKER`)과 같은 규칙: 줄 전체가 정확히 `[[블록 N]]`(N은 0으로 시작하지 않는 숫자).
+/// 앞뒤 공백, `+3`, `03`은 자리 줄이 아니다(화면이 글로 보이는 줄을 앱이 블록으로 세지 않게)
 pub fn marker_id(line: &str) -> Option<i64> {
-    line.trim()
-        .strip_prefix("[[블록 ")?
-        .strip_suffix("]]")?
-        .parse()
-        .ok()
-        .filter(|n: &i64| *n > 0)
+    let n = line.strip_prefix("[[블록 ")?.strip_suffix("]]")?;
+    if n.is_empty() || n.starts_with('0') || !n.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    n.parse().ok()
 }
 
 /// 자리 줄을 뺀 본문(글자 수 등)
@@ -91,7 +92,7 @@ pub struct VersionView {
 fn picture_url(dir: &Path, file: &str) -> Option<String> {
     use base64::Engine as _;
     // 파일 이름은 우리가 쓴 것이지만, 바뀐 block.json이 폴더 밖을 가리키지 못하게 한다
-    if file.contains(['/', '\\']) || file.starts_with('.') {
+    if file.contains(['/', '\\', ':']) || file.starts_with('.') {
         return None;
     }
     let bytes = std::fs::read(dir.join(file)).ok()?;
@@ -142,8 +143,19 @@ impl Session {
     }
 
     /// 빈 블록을 만든다. 화면은 받은 번호로 자리 줄을 넣는다
+    /// 번호는 글 폴더 `블록/`에 이미 있는 폴더보다 크게 잡는다(이 글의 기록 `.yeobaek`이 없어졌거나
+    /// 같은 폴더의 다른 글이 쓴 블록 파일을 덮어쓰지 않게)
     pub fn new_block(&mut self, kind: BlockKind, at_ms: u64) -> Result<i64, String> {
-        self.store.add_block(at_ms, kind_name(kind)).map_err(err)
+        let on_disk = std::fs::read_dir(self.blocks_dir())
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|e| e.file_name().to_str()?.parse::<i64>().ok())
+            .max()
+            .unwrap_or(0);
+        self.store
+            .add_block_from(at_ms, kind_name(kind), on_disk + 1)
+            .map_err(err)
     }
 
     fn block_row(&self, id: i64) -> Result<BlockRow, String> {
@@ -289,6 +301,23 @@ impl Session {
         Ok(out)
     }
 
+    /// 앞선 요청들: 지금 버전까지(되돌려 버린 뒤 버전은 빼고), 이어진 같은 요청은 하나로.
+    /// 비교면 지금 버전의 요청은 뺀다(그것이 이번 요청이다)
+    fn history(&self, row: &BlockRow, compare: bool) -> Result<Vec<String>, String> {
+        let upto = if compare {
+            row.current_version - 1
+        } else {
+            row.current_version
+        };
+        let mut out: Vec<String> = Vec::new();
+        for v in self.store.block_versions(row.id).map_err(err)? {
+            if v.version <= upto && out.last() != Some(&v.request) {
+                out.push(v.request);
+            }
+        }
+        Ok(out)
+    }
+
     /// 요청을 만들고 block 이벤트를 남긴다. 버전이 있으면 그 버전을 고친다
     pub fn begin_block(
         &mut self,
@@ -296,6 +325,7 @@ impl Session {
         instruction: &str,
         cursor: Option<usize>,
         exclude: &[String],
+        compare: bool,
         clock: Clock,
     ) -> Result<Blocking, String> {
         let instruction = instruction.trim();
@@ -322,18 +352,17 @@ impl Session {
             pins: self.store.pins().map_err(err)?,
             context: context.into_iter().collect::<Vec<ContextPart>>(),
             evidence,
-            current: self.version_data(&row)?,
-            history: self
-                .store
-                .block_versions(id)
-                .map_err(err)?
-                .into_iter()
-                .map(|v| v.request)
-                .collect(),
+            // 비교는 지금 버전을 고치지 않고, 지금 버전이 받은 요청을 처음부터 다시 만든다
+            current: if compare {
+                None
+            } else {
+                self.version_data(&row)?
+            },
+            history: self.history(&row, compare)?,
         };
         let data = json!({
             "block": id, "instruction": instruction, "context": used,
-            "evidence": req.evidence.len(), "version": row.current_version,
+            "evidence": req.evidence.len(), "version": row.current_version, "compare": compare,
         });
         self.store
             .append_event(clock.now_ms, kind::BLOCK, &data.to_string())
@@ -400,7 +429,17 @@ impl Session {
             .blocks_dir()
             .join(b.id.to_string())
             .join(format!("v{next}"));
-        std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        if let Some(parent) = dir.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+        }
+        // 있는 버전 폴더는 덮어쓰지 않는다(버전은 지우지 않는다)
+        std::fs::create_dir(&dir).map_err(|e| match e.kind() {
+            std::io::ErrorKind::AlreadyExists => format!(
+                "{}이(가) 이미 있어 덮어쓰지 않았습니다. 이 글의 기록(.yeobaek)이 바뀌었을 수 있습니다",
+                dir.display()
+            ),
+            _ => format!("{}: {e}", dir.display()),
+        })?;
         let json = serde_json::to_string_pretty(data).map_err(|e| e.to_string())?;
         std::fs::write(dir.join("block.json"), json)
             .map_err(|e| format!("블록을 쓰지 못했습니다: {e}"))?;
@@ -508,6 +547,10 @@ mod tests {
         Session::open(&path).unwrap().0
     }
 
+    fn open_again(dir: &Path) -> Session {
+        Session::open(&dir.join("본문.txt")).unwrap().0
+    }
+
     fn insert(s: &mut Session, at: usize, text: &str, via: Via) {
         s.record(
             &[Edit {
@@ -552,7 +595,7 @@ mod tests {
         let mut s = open(&dir, "비밀 문단 숫자 42.\n\n");
         let id = s.new_block(BlockKind::Photo, 1).unwrap();
         let b = s
-            .begin_block(id, "안개 낀 숲길", None, &[], clock(2))
+            .begin_block(id, "안개 낀 숲길", None, &[], false, clock(2))
             .unwrap();
         let v = run(&mut s, &b);
         assert_eq!((v.kind, v.version), (BlockKind::Photo, 1));
@@ -579,7 +622,9 @@ mod tests {
         );
 
         // 그림 꼴이 아니면 버전이 생기지 않는다
-        let b = s.begin_block(id, "깨진 그림", None, &[], clock(3)).unwrap();
+        let b = s
+            .begin_block(id, "깨진 그림", None, &[], false, clock(3))
+            .unwrap();
         let v = run(&mut s, &b);
         assert_eq!(v.version, 1);
         assert!(v.declined.unwrap().contains("그림 파일이 아니"));
@@ -590,6 +635,30 @@ mod tests {
         assert_eq!(picture_url(&dir, "../본문.txt"), None);
     }
 
+    /// 기록(.yeobaek)을 잃어도 있는 블록 파일을 덮어쓰지 않는다
+    #[test]
+    fn lost_records_never_overwrite_block_files() {
+        let dir = temp_dir("block-lost");
+        let mut s = open(&dir, "처음 75.8%, 가운데 53.8%, 끝 70.1%.\n\n");
+        let id = s.new_block(BlockKind::Table, 1).unwrap();
+        let b = s.begin_block(id, "표", None, &[], false, clock(2)).unwrap();
+        run_as(&mut s, &b, "a", false);
+        let first = std::fs::read_to_string(dir.join("블록/1/v1/block.json")).unwrap();
+        drop(s);
+        std::fs::remove_dir_all(dir.join(".yeobaek")).unwrap();
+        let mut s = open_again(&dir);
+        let id = s.new_block(BlockKind::Table, 3).unwrap();
+        assert_eq!(id, 2, "디스크에 있는 번호 다음");
+        let b = s.begin_block(id, "표", None, &[], false, clock(4)).unwrap();
+        run_as(&mut s, &b, "a", false);
+        assert_eq!(
+            std::fs::read_to_string(dir.join("블록/1/v1/block.json")).unwrap(),
+            first
+        );
+        assert!(dir.join("블록/2/v1/block.json").exists());
+        assert_eq!(picture_url(&dir, "C:x.png"), None);
+    }
+
     /// 10-6: 다른 모델로 비교하면 버전은 남지만 지금 버전은 그대로고, 고르면 바뀐다
     #[test]
     fn compare_keeps_the_current_version() {
@@ -597,28 +666,67 @@ mod tests {
         let mut s = open(&dir, "처음 75.8%, 가운데 53.8%, 끝 70.1%.\n\n");
         let id = s.new_block(BlockKind::Table, 1).unwrap();
         let b = s
-            .begin_block(id, "자리별 정확도 표", None, &[], clock(2))
+            .begin_block(id, "자리별 정확도 표", None, &[], false, clock(2))
             .unwrap();
         assert_eq!(run_as(&mut s, &b, "a", false).version, 1);
         let b = s
-            .begin_block(id, "자리별 정확도 표", None, &[], clock(3))
+            .begin_block(id, "자리별 정확도 표", None, &[], true, clock(3))
             .unwrap();
+        // 비교는 지금 버전을 고치지 않고 같은 요청을 처음부터: 지금 버전도, 그 요청도 기록에 없다
+        assert!(b.req.current.is_none());
+        assert!(b.req.history.is_empty());
         let v = run_as(&mut s, &b, "b", true);
         assert_eq!(v.version, 1, "지금 버전은 그대로");
         let c = v.candidate.unwrap();
         assert_eq!((c.version, c.model.as_str()), (2, "mock/b"));
         assert!(c.data.is_some());
         assert_eq!(v.versions.len(), 2);
+        // 고르지 않은 후보(v2)는 고칠 때의 기록에 들어가지 않는다(같은 요청은 하나로)
+        let b = s
+            .begin_block(id, "끝 행 빼기", None, &[], false, clock(4))
+            .unwrap();
+        assert_eq!(b.req.history, ["자리별 정확도 표"]);
+        assert!(b.req.current.is_some());
         assert_eq!(s.set_block_version(id, 2, 4).unwrap().version, 2);
         assert_eq!(s.store().event_count(kind::BLOCK_MADE).unwrap(), 2);
+    }
+
+    /// 되돌려 버린 버전의 요청은 다음 고치기의 기록에 들어가지 않는다
+    #[test]
+    fn history_stops_at_the_current_version() {
+        let dir = temp_dir("block-history");
+        let mut s = open(&dir, "처음 75.8%, 가운데 53.8%, 끝 70.1%.\n\n");
+        let id = s.new_block(BlockKind::Table, 1).unwrap();
+        for (i, req) in ["표", "끝 행 빼기", "가운데 행 빼기"].iter().enumerate() {
+            let b = s
+                .begin_block(id, req, None, &[], false, clock(10 + i as u64))
+                .unwrap();
+            run_as(&mut s, &b, "a", false);
+        }
+        s.set_block_version(id, 1, 20).unwrap();
+        let b = s
+            .begin_block(id, "제목 바꾸기", None, &[], false, clock(21))
+            .unwrap();
+        assert_eq!(b.req.history, ["표"]);
+        // 지금 버전(v1)을 다른 모델로 비교하면 v1이 받은 그대로: 기록 없이 "표"
+        let b = s.begin_block(id, "표", None, &[], true, clock(22)).unwrap();
+        assert!(b.req.history.is_empty());
     }
 
     #[test]
     fn markers_are_read_only_when_exact() {
         assert_eq!(marker(3), "[[블록 3]]");
-        assert_eq!(marker_id(" [[블록 3]] "), Some(3));
+        assert_eq!(marker_id("[[블록 3]]"), Some(3));
         assert_eq!(without_markers("가\n[[블록 3]]\n나"), "가\n나");
-        for bad in ["[[블록 0]]", "[[블록 x]]", "[[블록 3]] 뒤", "[블록 3]"] {
+        for bad in [
+            "[[블록 0]]",
+            "[[블록 x]]",
+            "[[블록 3]] 뒤",
+            "[블록 3]",
+            " [[블록 3]] ",
+            "[[블록 +3]]",
+            "[[블록 03]]",
+        ] {
             assert_eq!(marker_id(bad), None, "{bad}");
         }
     }
@@ -641,7 +749,14 @@ mod tests {
         assert!(s.prov.spans().iter().any(|g| g.origin == Origin::Unknown));
 
         let b = s
-            .begin_block(id, "위치별 정확도를 막대로", Some(0), &[], clock(2_000))
+            .begin_block(
+                id,
+                "위치별 정확도를 막대로",
+                Some(0),
+                &[],
+                false,
+                clock(2_000),
+            )
             .unwrap();
         assert_eq!(b.req.evidence.len(), 1, "쓰는 곳 문단이 근거");
         assert!(!b.req.evidence[0].text.contains("[[블록"));
@@ -661,7 +776,7 @@ mod tests {
 
         // 말로 고치면 새 버전. 요청에는 지금 버전과 앞 요청이 간다
         let b2 = s
-            .begin_block(id, "선으로", Some(0), &[], clock(6_000))
+            .begin_block(id, "선으로", Some(0), &[], false, clock(6_000))
             .unwrap();
         assert_eq!(b2.req.history, ["위치별 정확도를 막대로"]);
         assert!(b2.req.current.is_some());
@@ -690,14 +805,24 @@ mod tests {
         let mut s = open(&dir, "처음 75.8%, 가운데 53.8%.");
         let id = s.new_block(BlockKind::Table, 1).unwrap();
         let b = s
-            .begin_block(id, "표로", Some(0), &["near".to_string()], clock(2_000))
+            .begin_block(
+                id,
+                "표로",
+                Some(0),
+                &["near".to_string()],
+                false,
+                clock(2_000),
+            )
             .unwrap();
         assert!(b.req.evidence.is_empty());
         let v = run(&mut s, &b);
         assert_eq!(v.version, 0);
         assert!(v.declined.unwrap().contains("숫자가 있는 근거가 없습니다"));
         assert_eq!(s.store().event_count(kind::BLOCK_DECLINED).unwrap(), 1);
-        assert!(s.begin_block(id, "  ", None, &[], clock(3_000)).is_err());
+        assert!(
+            s.begin_block(id, "  ", None, &[], false, clock(3_000))
+                .is_err()
+        );
     }
 
     #[test]
@@ -705,7 +830,9 @@ mod tests {
         let dir = temp_dir("block-check");
         let mut s = open(&dir, "숫자 없음");
         let id = s.new_block(BlockKind::Chart, 1).unwrap();
-        let b = s.begin_block(id, "도표", None, &[], clock(2_000)).unwrap();
+        let b = s
+            .begin_block(id, "도표", None, &[], false, clock(2_000))
+            .unwrap();
         let draft = BlockDraft {
             ok: true,
             columns: vec!["a".into(), "b".into()],

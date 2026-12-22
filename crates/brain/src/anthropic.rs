@@ -341,7 +341,8 @@ fn paper_tool() -> Tool {
         "properties": {
             "query": {
                 "type": "string",
-                "description": "찾을 말. 논문 제목이나 초록에 나올 영어 낱말이 가장 잘 찾힌다(예: lost in the middle long context)"
+                "maxLength": 120,
+                "description": "찾을 말: 낱말 몇 개(12개까지). 논문 제목이나 초록에 나올 영어 낱말이 가장 잘 찾힌다(예: lost in the middle long context). 사용자 글의 문장을 그대로 넣지 않는다"
             }
         },
         "required": ["query"]
@@ -460,11 +461,18 @@ fn usage(message: &Message) -> Usage {
 /// SDK 오류를 두뇌 오류로. 메시지에 키가 섞여 나가지 않도록 SDK 오류 글은 종류만 남긴다
 /// 키체인 키 → 환경. 오류 문구에 키는 들어가지 않는다
 pub fn client(keys: &dyn KeyStore) -> Result<Client, BrainError> {
+    // 키체인에 없거나 키체인을 쓸 수 없으면(키체인 서비스가 없는 Linux 등) SDK가 찾는 곳
+    // (환경 변수, `ant auth login` 프로필)을 쓴다. 여백은 그 값을 읽지 않는다
     let built = match keys.get("anthropic") {
         Ok(Some(k)) => Client::builder().api_key(k.expose()).build(),
-        _ => Client::from_env(),
+        Ok(None) | Err(_) => Client::from_env(),
     };
-    built.map_err(|e| BrainError::Unavailable(e.to_string()))
+    built.map_err(|e| {
+        BrainError::Unavailable(format!(
+            "API 클라이언트를 만들지 못했습니다 ({})",
+            kind_name(&e)
+        ))
+    })
 }
 
 /// 새 키로 한 번 확인한다. 저장하기 전에 부른다
@@ -488,8 +496,16 @@ fn map_error(e: CallError) -> BrainError {
         },
         CallError::Timeout(_) => BrainError::Unavailable("시간 초과".into()),
         CallError::Connection(_) => BrainError::Unavailable("연결 실패".into()),
-        other => BrainError::Unavailable(other.to_string()),
+        other => BrainError::Unavailable(format!("API 오류 {}", kind_name(&other))),
     }
+}
+
+/// 오류의 종류 이름만(`Decode(..)` → `Decode`). SDK 오류 글에는 응답 머리 등이 섞일 수 있다
+fn kind_name(e: &impl std::fmt::Debug) -> String {
+    format!("{e:?}")
+        .chars()
+        .take_while(|c| c.is_alphanumeric())
+        .collect()
 }
 
 #[cfg(test)]
