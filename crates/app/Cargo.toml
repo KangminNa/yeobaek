@@ -18,6 +18,7 @@ path = "src/main.rs"
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+base64.workspace = true
 yeobaek-core.workspace = true
 yeobaek-store.workspace = true
 yeobaek-brain.workspace = true

@@ -161,7 +161,7 @@ CREATE TABLE IF NOT EXISTS predictions (
 CREATE TABLE IF NOT EXISTS blocks (
     id              INTEGER PRIMARY KEY,
     at              INTEGER NOT NULL,
-    kind            TEXT    NOT NULL CHECK (kind IN ('chart', 'table', 'quote')),
+    kind            TEXT    NOT NULL CHECK (kind IN ('chart', 'table', 'quote', 'photo')),
     current_version INTEGER NOT NULL DEFAULT 0,
     caption         TEXT    NOT NULL DEFAULT ''
 );
@@ -298,11 +298,58 @@ pub struct Store {
     conn: Connection,
 }
 
+/// 예전 판의 표를 고친다. 열 때마다 부르고, 고칠 것이 없으면 아무것도 하지 않는다
+fn upgrade(conn: &Connection) -> Result<()> {
+    // 10-6: 블록 종류에 사진이 생겼다. SQLite는 CHECK를 바꿀 수 없어 표를 새로 만들어 옮긴다
+    // 옮기는 동안만 외래 키를 끈다(SQLite 문서의 표 고치기 순서). block_versions의 참조는 이름 그대로 새 표를 가리킨다
+    let sql: String = conn.query_row(
+        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'blocks'",
+        [],
+        |r| r.get(0),
+    )?;
+    if !sql.contains("'photo'") {
+        let fk: i64 = conn.query_row("PRAGMA foreign_keys", [], |r| r.get(0))?;
+        conn.execute_batch("PRAGMA foreign_keys = OFF;")?;
+        let moved = conn.execute_batch(
+            "BEGIN;
+             CREATE TABLE blocks_new (
+                 id              INTEGER PRIMARY KEY,
+                 at              INTEGER NOT NULL,
+                 kind            TEXT    NOT NULL CHECK (kind IN ('chart', 'table', 'quote', 'photo')),
+                 current_version INTEGER NOT NULL DEFAULT 0,
+                 caption         TEXT    NOT NULL DEFAULT ''
+             );
+             INSERT INTO blocks_new (id, at, kind, current_version, caption)
+                 SELECT id, at, kind, current_version, caption FROM blocks;
+             DROP TABLE blocks;
+             ALTER TABLE blocks_new RENAME TO blocks;
+             COMMIT;",
+        );
+        if moved.is_err() {
+            let _ = conn.execute_batch("ROLLBACK;");
+        }
+        if fk == 1 {
+            conn.execute_batch("PRAGMA foreign_keys = ON;")?;
+        }
+        moved?;
+        let broken: Option<String> = conn
+            .query_row("PRAGMA foreign_key_check", [], |r| r.get(0))
+            .ok();
+        if let Some(t) = broken {
+            return Err(rusqlite::Error::InvalidParameterName(format!(
+                "블록 표를 옮긴 뒤 참조가 깨졌습니다: {t}"
+            )));
+        }
+    }
+    Ok(())
+}
+
 impl Store {
     pub fn open(path: &Path) -> Result<Self> {
         let conn = Connection::open(path)?;
         conn.query_row("PRAGMA journal_mode = WAL", [], |_| Ok(()))?;
         conn.execute_batch(SCHEMA)?;
+        upgrade(&conn)?;
         Ok(Self { conn })
     }
 
@@ -610,6 +657,11 @@ impl Store {
 
     /// 새 버전을 남기고 지금 버전으로 삼는다. 버전 번호(1부터)를 돌려준다
     pub fn add_block_version(&mut self, v: &BlockVersionRow) -> Result<i64> {
+        self.add_block_version_as(v, true)
+    }
+
+    /// 버전을 더한다. `current`가 거짓이면 지금 버전은 그대로 둔다(다른 모델로 비교할 때)
+    pub fn add_block_version_as(&mut self, v: &BlockVersionRow, current: bool) -> Result<i64> {
         let tx = self.conn.transaction()?;
         let version: i64 = tx.query_row(
             "SELECT COALESCE(MAX(version), 0) + 1 FROM block_versions WHERE block_id = ?1",
@@ -620,10 +672,12 @@ impl Store {
             "INSERT INTO block_versions (block_id, version, at, model, request, path) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             params![v.block_id, version, v.at as i64, v.model, v.request, v.path],
         )?;
-        tx.execute(
-            "UPDATE blocks SET current_version = ?1 WHERE id = ?2",
-            params![version, v.block_id],
-        )?;
+        if current {
+            tx.execute(
+                "UPDATE blocks SET current_version = ?1 WHERE id = ?2",
+                params![version, v.block_id],
+            )?;
+        }
         tx.commit()?;
         Ok(version)
     }
@@ -849,6 +903,60 @@ fn event_row(r: &rusqlite::Row<'_>) -> Result<EventRow> {
 /// u64 시각을 SQLite 정수로. "끝 없음"(u64::MAX)은 i64 최댓값
 fn clamp(ms: u64) -> i64 {
     i64::try_from(ms).unwrap_or(i64::MAX)
+}
+
+#[cfg(test)]
+mod upgrade_tests {
+    use super::*;
+
+    /// 10-5 판의 글 기록을 열면 블록과 버전은 그대로 두고 사진 블록을 넣을 수 있게 고친다
+    #[test]
+    fn old_blocks_table_takes_photos_after_open() {
+        let dir = std::env::temp_dir().join(format!("yeobaek-store-up-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("old.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(&SCHEMA.replace(", 'photo'", ""))
+                .unwrap();
+            conn.execute("INSERT INTO blocks (at, kind) VALUES (1, 'chart')", [])
+                .unwrap();
+            conn.execute(
+                "INSERT INTO block_versions (block_id, version, at, request, path) VALUES (1, 1, 1, 'r', 'p')",
+                [],
+            )
+            .unwrap();
+            assert!(
+                conn.execute("INSERT INTO blocks (at, kind) VALUES (1, 'photo')", [])
+                    .is_err()
+            );
+        }
+        let mut s = Store::open(&path).unwrap();
+        assert_eq!(s.blocks().unwrap().len(), 1);
+        assert_eq!(s.block_versions(1).unwrap().len(), 1);
+        let id = s.add_block(2, "photo").unwrap();
+        assert_eq!(id, 2);
+        // 비교 버전은 지금 버전을 바꾸지 않는다
+        let v = s
+            .add_block_version_as(
+                &BlockVersionRow {
+                    block_id: 1,
+                    at: 3,
+                    request: "r2".into(),
+                    path: "p2".into(),
+                    ..Default::default()
+                },
+                false,
+            )
+            .unwrap();
+        assert_eq!(v, 2);
+        assert_eq!(s.block(1).unwrap().unwrap().current_version, 0);
+        // 트리거는 그대로
+        assert!(s.conn.execute("DELETE FROM block_versions", []).is_err());
+        drop(s);
+        Store::open(&path).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }
 
 #[cfg(test)]

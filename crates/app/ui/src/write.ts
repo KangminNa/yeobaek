@@ -37,16 +37,16 @@ export interface WriterDeps {
 }
 
 /** 블록 명령. 쓰는 칸에서만 */
-const BLOCKS: Record<string, backend.BlockKind> = { 도표: "chart", 표: "table", 인용: "quote" };
+const BLOCKS: Record<string, backend.BlockKind> = { 도표: "chart", 표: "table", 인용: "quote", 사진: "photo" };
 
 /** `/도표 위치별 정확도` → ["chart", "위치별 정확도"]. 명령이 아니면 null */
 export function blockCommand(s: string): [backend.BlockKind, string] | null {
-  const m = /^\/(도표|표|인용)(?:\s+([\s\S]*))?$/.exec(s.trim());
+  const m = /^\/(도표|표|인용|사진)(?:\s+([\s\S]*))?$/.exec(s.trim());
   return m ? [BLOCKS[m[1]], (m[2] ?? "").trim()] : null;
 }
 
 const QUICK: Record<Mode, string[]> = {
-  write: ["이어쓰기", "앞 문단을 받는 한 문단", "요약 한 문단", "/도표", "/표", "/인용"],
+  write: ["이어쓰기", "앞 문단을 받는 한 문단", "요약 한 문단", "/도표", "/표", "/인용", "/사진"],
   edit: ["다듬기", "줄이기", "늘리기", "맞춤법", "영어로"],
 };
 
@@ -115,7 +115,7 @@ export function createWriter(root: HTMLElement, d: WriterDeps) {
       ? "이어서 고칠 것을 적으세요(예: 더 짧게). Esc로 닫습니다"
       : mode === "edit"
         ? "어떻게 고칠까요? Enter로 보내고 Esc로 닫습니다"
-        : "무엇을 쓸까요? /도표 /표 /인용으로 블록을 만듭니다. Enter로 보내고 Esc로 닫습니다";
+        : "무엇을 쓸까요? /도표 /표 /인용 /사진으로 블록을 만듭니다. Enter로 보내고 Esc로 닫습니다";
     quick.replaceChildren(
       ...QUICK[mode].map((q) => {
         const b = el("button", { type: "button", class: "chip" }, q) as HTMLButtonElement;

@@ -64,6 +64,19 @@ pub struct BlockView {
     pub declined: Option<String>,
     /// 방금 요청에서 근거와 맞지 않아 버린 행 수
     pub dropped: usize,
+    /// 사진: 지금 버전의 그림(`data:` 주소). 화면에 파일 권한을 주지 않으므로 바이트를 실어 보낸다
+    pub image: Option<String>,
+    /// 다른 모델로 비교한 버전(비교 요청의 답에만). 지금 버전은 그대로다
+    pub candidate: Option<Candidate>,
+}
+
+/// 비교로 만든 버전. "이것으로"를 누르면 지금 버전이 된다
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Candidate {
+    pub version: i64,
+    pub model: String,
+    pub data: Option<BlockData>,
+    pub image: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -72,6 +85,21 @@ pub struct VersionView {
     pub at: u64,
     pub model: String,
     pub request: String,
+}
+
+/// 버전 폴더의 그림을 `data:` 주소로. 그림 꼴이 아니면(바뀐 파일) 보이지 않는다
+fn picture_url(dir: &Path, file: &str) -> Option<String> {
+    use base64::Engine as _;
+    // 파일 이름은 우리가 쓴 것이지만, 바뀐 block.json이 폴더 밖을 가리키지 못하게 한다
+    if file.contains(['/', '\\']) || file.starts_with('.') {
+        return None;
+    }
+    let bytes = std::fs::read(dir.join(file)).ok()?;
+    let mime = yeobaek_brain::block::picture_mime(&bytes)?;
+    Some(format!(
+        "data:{mime};base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(bytes)
+    ))
 }
 
 /// 두뇌로 보낼 블록 요청
@@ -95,6 +123,7 @@ fn kind_name(k: BlockKind) -> &'static str {
         BlockKind::Chart => "chart",
         BlockKind::Table => "table",
         BlockKind::Quote => "quote",
+        BlockKind::Photo => "photo",
     }
 }
 
@@ -125,22 +154,45 @@ impl Session {
     }
 
     fn version_data(&self, row: &BlockRow) -> Result<Option<BlockData>, String> {
-        if row.current_version == 0 {
-            return Ok(None);
+        Ok(self.version_files(row.id, row.current_version)?.0)
+    }
+
+    /// 버전 하나의 데이터와 그림(`data:` 주소). 파일이 없어졌으면 없다
+    fn version_files(
+        &self,
+        id: i64,
+        version: i64,
+    ) -> Result<(Option<BlockData>, Option<String>), String> {
+        if version == 0 {
+            return Ok((None, None));
         }
-        let versions = self.store.block_versions(row.id).map_err(err)?;
-        let Some(v) = versions.iter().find(|v| v.version == row.current_version) else {
-            return Ok(None);
+        let versions = self.store.block_versions(id).map_err(err)?;
+        let Some(v) = versions.iter().find(|v| v.version == version) else {
+            return Ok((None, None));
         };
         let base = self.path().parent().unwrap_or(Path::new("."));
-        let file = base.join(&v.path).join("block.json");
-        Ok(std::fs::read_to_string(file)
+        let dir = base.join(&v.path);
+        let data: Option<BlockData> = std::fs::read_to_string(dir.join("block.json"))
             .ok()
-            .and_then(|t| serde_json::from_str(&t).ok()))
+            .and_then(|t| serde_json::from_str(&t).ok());
+        let image = data
+            .as_ref()
+            .and_then(|d| d.image.as_ref())
+            .and_then(|img| picture_url(&dir, &img.file));
+        Ok((data, image))
     }
 
     pub fn block_view(&self, id: i64) -> Result<BlockView, String> {
         let row = self.block_row(id)?;
+        let (data, image) = self.version_files(id, row.current_version)?;
+        let mut view = self.block_view_of(&row)?;
+        view.data = data;
+        view.image = image;
+        Ok(view)
+    }
+
+    fn block_view_of(&self, row: &BlockRow) -> Result<BlockView, String> {
+        let id = row.id;
         let versions = self
             .store
             .block_versions(id)
@@ -155,13 +207,15 @@ impl Session {
             .collect();
         Ok(BlockView {
             id,
-            kind: kind_of(&row),
+            kind: kind_of(row),
             caption: row.caption.clone(),
             version: row.current_version,
-            data: self.version_data(&row)?,
+            data: None,
             versions,
             declined: None,
             dropped: 0,
+            image: None,
+            candidate: None,
         })
     }
 
@@ -291,13 +345,15 @@ impl Session {
         })
     }
 
-    /// 답을 기록한다. 근거 확인을 지난 것만 새 버전(파일과 표)이 된다
+    /// 답을 기록한다. 근거 확인을 지난 것만 새 버전(파일과 표)이 된다.
+    /// `compare`면 새 버전을 지금 버전으로 바꾸지 않고 비교 후보로 돌려준다
     pub fn finish_block(
         &mut self,
         b: &Blocking,
         result: &Result<Routed<Checked>, BrainError>,
         day: &str,
         at_ms: u64,
+        compare: bool,
     ) -> Result<BlockView, String> {
         let (why, dropped) = match result {
             Err(e) => (e.to_string(), vec![]),
@@ -313,7 +369,7 @@ impl Session {
                     eprintln!("사용량을 기록하지 못했습니다: {e}");
                 }
                 match &r.answer.data {
-                    Some(data) => return self.add_version(b, r, data, at_ms),
+                    Some(data) => return self.add_version(b, r, data, at_ms, compare),
                     None => (
                         r.answer.declined.clone().unwrap_or_default(),
                         r.answer.dropped.clone(),
@@ -321,7 +377,7 @@ impl Session {
                 }
             }
         };
-        let data = json!({ "block": b.id, "why": why, "dropped": dropped });
+        let data = json!({ "block": b.id, "why": why, "dropped": dropped, "compare": compare });
         self.store
             .append_event(at_ms, kind::BLOCK_DECLINED, &data.to_string())
             .map_err(err)?;
@@ -337,6 +393,7 @@ impl Session {
         r: &Routed<Checked>,
         data: &BlockData,
         at_ms: u64,
+        compare: bool,
     ) -> Result<BlockView, String> {
         let next = self.store.block_versions(b.id).map_err(err)?.len() as i64 + 1;
         let dir = self
@@ -347,9 +404,15 @@ impl Session {
         let json = serde_json::to_string_pretty(data).map_err(|e| e.to_string())?;
         std::fs::write(dir.join("block.json"), json)
             .map_err(|e| format!("블록을 쓰지 못했습니다: {e}"))?;
-        if data.kind != BlockKind::Quote {
-            std::fs::write(dir.join("data.csv"), data.csv())
-                .map_err(|e| format!("블록을 쓰지 못했습니다: {e}"))?;
+        match (&data.image, &r.answer.picture) {
+            (Some(img), Some(pic)) => std::fs::write(dir.join(&img.file), &pic.bytes)
+                .map_err(|e| format!("그림을 쓰지 못했습니다: {e}"))?,
+            (Some(_), None) => return Err("그림 바이트가 없습니다".into()),
+            _ if matches!(data.kind, BlockKind::Chart | BlockKind::Table) => {
+                std::fs::write(dir.join("data.csv"), data.csv())
+                    .map_err(|e| format!("블록을 쓰지 못했습니다: {e}"))?
+            }
+            _ => {}
         }
         let base = self.path().parent().unwrap_or(Path::new("."));
         let rel = dir
@@ -360,23 +423,36 @@ impl Session {
         let who = format!("{}/{}", r.brain, r.model);
         let version = self
             .store
-            .add_block_version(&BlockVersionRow {
-                block_id: b.id,
-                at: at_ms,
-                model: who.clone(),
-                request: b.req.instruction.clone(),
-                path: rel,
-                ..Default::default()
-            })
+            .add_block_version_as(
+                &BlockVersionRow {
+                    block_id: b.id,
+                    at: at_ms,
+                    model: who.clone(),
+                    request: b.req.instruction.clone(),
+                    path: rel,
+                    ..Default::default()
+                },
+                !compare,
+            )
             .map_err(err)?;
         let ev = json!({
             "block": b.id, "version": version, "model": who, "dropped": r.answer.dropped,
+            "compare": compare,
         });
         self.store
             .append_event(at_ms, kind::BLOCK_MADE, &ev.to_string())
             .map_err(err)?;
         let mut view = self.block_view(b.id)?;
         view.dropped = r.answer.dropped.len();
+        if compare {
+            let (data, image) = self.version_files(b.id, version)?;
+            view.candidate = Some(Candidate {
+                version,
+                model: who,
+                data,
+                image,
+            });
+        }
         Ok(view)
     }
 
@@ -454,7 +530,87 @@ mod tests {
             brain: "mock".into(),
             model: "m".into(),
         });
-        s.finish_block(b, &result, "2026-12-20", 5_000).unwrap()
+        s.finish_block(b, &result, "2026-12-20", 5_000, false)
+            .unwrap()
+    }
+
+    fn run_as(s: &mut Session, b: &Blocking, model: &str, compare: bool) -> BlockView {
+        let mut brain = MockBrain::from_model(model);
+        let result = yeobaek_brain::make_block(&mut brain, &b.req).map(|answer| Routed {
+            answer,
+            brain: "mock".into(),
+            model: model.into(),
+        });
+        s.finish_block(b, &result, "2026-12-20", 5_000, compare)
+            .unwrap()
+    }
+
+    /// 10-6: 사진은 그림 파일로 남고, 화면에는 data 주소로 간다. 본문·목적은 이미지 모델로 가지 않는다
+    #[test]
+    fn photo_versions_keep_the_picture_file() {
+        let dir = temp_dir("block-photo");
+        let mut s = open(&dir, "비밀 문단 숫자 42.\n\n");
+        let id = s.new_block(BlockKind::Photo, 1).unwrap();
+        let b = s
+            .begin_block(id, "안개 낀 숲길", None, &[], clock(2))
+            .unwrap();
+        let v = run(&mut s, &b);
+        assert_eq!((v.kind, v.version), (BlockKind::Photo, 1));
+        let img = v.data.as_ref().unwrap().image.clone().unwrap();
+        assert_eq!(img.prompt, "안개 낀 숲길");
+        assert!(!img.prompt.contains("비밀"));
+        let file = dir
+            .join("블록")
+            .join(id.to_string())
+            .join("v1")
+            .join(&img.file);
+        assert!(std::fs::read(&file).unwrap().starts_with(b"\x89PNG"));
+        assert!(
+            !dir.join("블록")
+                .join(id.to_string())
+                .join("v1/data.csv")
+                .exists()
+        );
+        assert!(
+            v.image
+                .as_deref()
+                .unwrap()
+                .starts_with("data:image/png;base64,")
+        );
+
+        // 그림 꼴이 아니면 버전이 생기지 않는다
+        let b = s.begin_block(id, "깨진 그림", None, &[], clock(3)).unwrap();
+        let v = run(&mut s, &b);
+        assert_eq!(v.version, 1);
+        assert!(v.declined.unwrap().contains("그림 파일이 아니"));
+
+        // 파일을 그림 아닌 것으로 바꾸거나 block.json이 폴더 밖을 가리키면 보이지 않는다
+        std::fs::write(&file, "<svg onload=x>").unwrap();
+        assert_eq!(s.block_view(id).unwrap().image, None);
+        assert_eq!(picture_url(&dir, "../본문.txt"), None);
+    }
+
+    /// 10-6: 다른 모델로 비교하면 버전은 남지만 지금 버전은 그대로고, 고르면 바뀐다
+    #[test]
+    fn compare_keeps_the_current_version() {
+        let dir = temp_dir("block-compare");
+        let mut s = open(&dir, "처음 75.8%, 가운데 53.8%, 끝 70.1%.\n\n");
+        let id = s.new_block(BlockKind::Table, 1).unwrap();
+        let b = s
+            .begin_block(id, "자리별 정확도 표", None, &[], clock(2))
+            .unwrap();
+        assert_eq!(run_as(&mut s, &b, "a", false).version, 1);
+        let b = s
+            .begin_block(id, "자리별 정확도 표", None, &[], clock(3))
+            .unwrap();
+        let v = run_as(&mut s, &b, "b", true);
+        assert_eq!(v.version, 1, "지금 버전은 그대로");
+        let c = v.candidate.unwrap();
+        assert_eq!((c.version, c.model.as_str()), (2, "mock/b"));
+        assert!(c.data.is_some());
+        assert_eq!(v.versions.len(), 2);
+        assert_eq!(s.set_block_version(id, 2, 4).unwrap().version, 2);
+        assert_eq!(s.store().event_count(kind::BLOCK_MADE).unwrap(), 2);
     }
 
     #[test]
@@ -569,6 +725,7 @@ mod tests {
                 }),
                 "2026-12-20",
                 3_000,
+                false,
             )
             .unwrap();
         assert_eq!(v.version, 0);

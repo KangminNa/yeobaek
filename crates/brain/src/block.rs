@@ -1,4 +1,8 @@
-//! 아티팩트 블록: 도표, 표, 인용. 사진은 이미지 모델을 붙이는 단계에서 더한다.
+//! 아티팩트 블록: 도표, 표, 인용, 사진.
+//!
+//! 사진은 이미지 모델이 만든 그림이다(근거 확인이 없다). 이미지 모델에는 요청 글만 보낸다([`paint_prompt`]):
+//! 본문, 목적, 모은 자료는 보내지 않는다. 받은 바이트는 그림 꼴(PNG, JPEG, WebP)과 크기를 보고([`picture_mime`]),
+//! 화면은 늘 "AI가 만든 그림"이라고 모델 이름과 함께 표시한다. 사실의 근거로 쓰지 않는다.
 //!
 //! 두뇌는 데이터와 그리기 명세만 낸다(그림을 그리지 않는다. 그리는 것은 화면이다).
 //! 숫자는 원문에 있는 것만 쓴다: 앱이 근거(`evidence`, 확인을 지난 카드 인용, 서재 조각, 본문)에 번호를 달아 보내고,
@@ -29,6 +33,7 @@ pub enum BlockKind {
     Chart,
     Table,
     Quote,
+    Photo,
 }
 
 impl BlockKind {
@@ -37,6 +42,7 @@ impl BlockKind {
             BlockKind::Chart => "도표",
             BlockKind::Table => "표",
             BlockKind::Quote => "인용",
+            BlockKind::Photo => "사진",
         }
     }
 
@@ -46,6 +52,7 @@ impl BlockKind {
             "chart" | "도표" => Some(BlockKind::Chart),
             "table" | "표" => Some(BlockKind::Table),
             "quote" | "인용" => Some(BlockKind::Quote),
+            "photo" | "사진" => Some(BlockKind::Photo),
             _ => None,
         }
     }
@@ -158,6 +165,119 @@ pub struct BlockData {
     pub sources: Vec<BlockSource>,
     pub chart: Option<ChartSpec>,
     pub quote: Option<Quote>,
+    /// 사진: 버전 폴더 안의 그림 파일. 예전 버전 파일에는 없다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<Image>,
+}
+
+/// 사진 블록의 그림. 바이트는 `file`에 있다
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Image {
+    /// 버전 폴더 안 파일 이름(`image.png`)
+    pub file: String,
+    pub mime: String,
+    /// 만든 모델(`회사/모델`). 화면이 "AI가 만든 그림 · 모델"로 늘 보인다
+    pub model: String,
+    /// 이미지 모델에 보낸 글 그대로
+    pub prompt: String,
+}
+
+/// 이미지 모델이 돌려준 그림
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct Picture {
+    pub bytes: Vec<u8>,
+    pub mime: String,
+}
+
+impl std::fmt::Debug for Picture {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Picture({}, {} bytes)", self.mime, self.bytes.len())
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Painted {
+    pub picture: Picture,
+    pub usage: Usage,
+}
+
+/// 그림 크기 한도
+pub const MAX_PICTURE_BYTES: usize = 20 * 1024 * 1024;
+
+/// 바이트가 그림 꼴이면 그 종류. 머리 글자로만 본다(회사가 댄 종류를 믿지 않는다)
+pub fn picture_mime(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.len() > MAX_PICTURE_BYTES {
+        return None;
+    }
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Some("image/png")
+    } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        Some("image/jpeg")
+    } else if bytes.len() > 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        Some("image/webp")
+    } else {
+        None
+    }
+}
+
+/// 그림 종류의 파일 확장자
+pub fn picture_ext(mime: &str) -> &'static str {
+    match mime {
+        "image/jpeg" => "jpg",
+        "image/webp" => "webp",
+        _ => "png",
+    }
+}
+
+/// 이미지 모델에 보낼 글: 요청만(고칠 때는 앞선 요청들과 함께). 본문·목적·자료는 보내지 않는다
+pub fn paint_prompt(req: &BlockRequest) -> String {
+    let now = req.instruction.trim();
+    let before: Vec<&str> = req
+        .history
+        .iter()
+        .map(|h| h.trim())
+        .filter(|h| !h.is_empty())
+        .collect();
+    if before.is_empty() {
+        return now.to_string();
+    }
+    format!("{}\n\n이번에 바꿀 것: {now}", before.join("\n"))
+}
+
+/// 그림을 받아 확인한다. 그림 꼴이 아니면 만들지 않는다
+pub fn check_picture(painted: Painted, model: &str, prompt: &str) -> Checked {
+    let Some(mime) = picture_mime(&painted.picture.bytes) else {
+        return Checked {
+            usage: painted.usage,
+            ..declined("받은 것이 그림 파일이 아니거나 너무 큽니다", vec![])
+        };
+    };
+    Checked {
+        data: Some(BlockData {
+            kind: BlockKind::Photo,
+            title: prompt
+                .lines()
+                .last()
+                .unwrap_or("")
+                .trim()
+                .chars()
+                .take(80)
+                .collect(),
+            image: Some(Image {
+                file: format!("image.{}", picture_ext(mime)),
+                mime: mime.into(),
+                model: model.into(),
+                prompt: prompt.into(),
+            }),
+            ..Default::default()
+        }),
+        picture: Some(Picture {
+            bytes: painted.picture.bytes,
+            mime: mime.into(),
+        }),
+        usage: painted.usage,
+        ..Default::default()
+    }
 }
 
 impl BlockData {
@@ -189,6 +309,8 @@ pub struct Checked {
     /// 버린 행과 그 까닭(기록용)
     pub dropped: Vec<String>,
     pub usage: Usage,
+    /// 사진: 확인을 지난 그림 바이트(앱이 버전 폴더에 쓴다)
+    pub picture: Option<Picture>,
 }
 
 /// 칸의 값: 숫자가 꼭 하나 있으면 그 값("23.5%", "1,234명")
@@ -355,10 +477,12 @@ pub fn check(kind: BlockKind, draft: &BlockDraft, evidence: &[Evidence]) -> Chec
             sources,
             chart,
             quote: None,
+            image: None,
         }),
         declined: None,
         dropped,
         usage: Usage::default(),
+        picture: None,
     }
 }
 
@@ -469,6 +593,84 @@ pub fn block_message(req: &BlockRequest) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 사진: 이미지 모델에는 요청 글만 가고, 그림 꼴이 아니면 만들지 않는다
+    #[test]
+    fn photo_sends_only_the_request_and_checks_the_bytes() {
+        let mut brain = crate::mock::MockBrain::default();
+        let mut req = BlockRequest {
+            kind: BlockKind::Photo,
+            instruction: "안개 낀 숲길".into(),
+            purpose: "비밀 목적".into(),
+            evidence: vec![ev("본문 글")],
+            ..Default::default()
+        };
+        assert_eq!(paint_prompt(&req), "안개 낀 숲길");
+        let c = crate::make_block(&mut brain, &req).unwrap();
+        let data = c.data.unwrap();
+        let img = data.image.unwrap();
+        assert_eq!(
+            (img.file.as_str(), img.mime.as_str()),
+            ("image.png", "image/png")
+        );
+        assert_eq!(img.model, "mock/echo");
+        assert_eq!(img.prompt, "안개 낀 숲길");
+        assert_eq!(picture_mime(&c.picture.unwrap().bytes), Some("image/png"));
+
+        // 고칠 때는 앞선 요청과 함께. 목적·근거는 여전히 가지 않는다
+        req.history = vec!["안개 낀 숲길".into()];
+        req.instruction = "밤으로".into();
+        let p = paint_prompt(&req);
+        assert_eq!(p, "안개 낀 숲길\n\n이번에 바꿀 것: 밤으로");
+        assert!(!p.contains("비밀") && !p.contains("본문"));
+
+        req.instruction = "깨진 그림".into();
+        let c = crate::make_block(&mut brain, &req).unwrap();
+        assert!(c.data.is_none() && c.picture.is_none());
+        assert!(c.declined.unwrap().contains("그림 파일이 아니"));
+
+        req.instruction = "거절할 것".into();
+        assert_eq!(
+            crate::make_block(&mut brain, &req),
+            Err(BrainError::Refused)
+        );
+
+        // 글 두뇌는 그림을 만들지 않는다
+        struct Text;
+        impl crate::Brain for Text {
+            fn name(&self) -> &str {
+                "t"
+            }
+            fn model(&self) -> &str {
+                "t"
+            }
+            fn collect(
+                &mut self,
+                _: &crate::CollectPacket,
+            ) -> Result<crate::Collected, BrainError> {
+                unreachable!()
+            }
+            fn ask(&mut self, _: &crate::AskRequest) -> Result<crate::Reply, BrainError> {
+                unreachable!()
+            }
+            fn make(&mut self, _: &crate::MakeRequest) -> Result<crate::Made, BrainError> {
+                unreachable!()
+            }
+        }
+        assert!(
+            crate::make_block(&mut Text, &req)
+                .unwrap_err()
+                .to_string()
+                .contains("사진 모델")
+        );
+    }
+
+    #[test]
+    fn picture_kinds() {
+        assert_eq!(picture_mime(b"RIFF\0\0\0\0WEBPVP8 "), Some("image/webp"));
+        assert_eq!(picture_mime(b"GIF89a"), None);
+        assert_eq!(picture_ext("image/jpeg"), "jpg");
+    }
 
     fn ev(text: &str) -> Evidence {
         Evidence {

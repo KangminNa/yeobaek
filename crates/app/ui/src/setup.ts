@@ -18,6 +18,7 @@ const ROLES: [keyof backend.Models, string, string][] = [
   ["chat", "대화", "패널에서 묻고 답할 때"],
   ["auto", "자동 수집", "쓰는 동안 자료를 모을 때(하루 한도 안에서)"],
   ["make", "써줘", "부를 때만 글을 쓸 때"],
+  ["photo", "사진", "/사진 블록의 그림을 만들 때(그림 모델. 키를 넣은 회사의 목록에서)"],
 ];
 
 export function createSetup(root: HTMLElement, d: SetupDeps) {
@@ -32,6 +33,7 @@ export function createSetup(root: HTMLElement, d: SetupDeps) {
   const keyRows = new Map<string, KeyRow>();
   /** 회사에서 받은 목록까지 더한 모델(늦게 온다) */
   let fetched: backend.Choice[] | null = null;
+  let fetchedImages: backend.Choice[] | null = null;
   const selects = ROLES.map(([role]) => el("select", { "data-role": role }) as HTMLSelectElement);
   const roles = el(
     "dl",
@@ -127,10 +129,13 @@ export function createSetup(root: HTMLElement, d: SetupDeps) {
 
     const all = [...(fetched ?? v.choices)];
     for (const c of v.choices) if (!all.some((a) => a.id === c.id)) all.push(c);
+    // 사진은 그림 모델만, 고르지 않아도 된다
+    const images = [{ id: "", label: "고르지 않음" }, ...(fetchedImages ?? v.images)];
+    for (const c of v.images) if (!images.some((a) => a.id === c.id)) images.push(c);
     ROLES.forEach(([role], i) => {
       const sel = selects[i];
       sel.replaceChildren(
-        ...all.map((c) => {
+        ...(role === "photo" ? images : all).map((c) => {
           const o = el("option", { value: c.id }, c.label) as HTMLOptionElement;
           o.selected = c.id === v!.models[role];
           return o;
@@ -245,9 +250,11 @@ export function createSetup(root: HTMLElement, d: SetupDeps) {
     try {
       const r = await backend.modelChoices();
       fetched = r.choices;
+      fetchedImages = r.images;
       modelMsg.textContent = r.notes.join(" ");
     } catch {
       fetched = null;
+      fetchedImages = null;
     }
     if (!busy) draw();
   }
@@ -345,6 +352,7 @@ export function createSetup(root: HTMLElement, d: SetupDeps) {
       for (const m of [modelMsg, libMsg, sessMsg, titleMsg]) m.textContent = "";
       for (const r of keyRows.values()) r.msg.textContent = "";
       fetched = null;
+      fetchedImages = null;
       root.hidden = false;
       draw();
       const anthropic = v.keys.find((k) => k.provider === "anthropic");

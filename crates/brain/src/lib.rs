@@ -308,6 +308,16 @@ pub trait Brain: Send {
             "이 두뇌는 블록을 만들지 않습니다".into(),
         ))
     }
+    /// 사진 블록의 그림. 이미지 모델만 한다. 밖에서는 [`make_block`]으로 부른다
+    fn paint(&mut self, _prompt: &str) -> Result<block::Painted, BrainError> {
+        Err(not_a_painter())
+    }
+}
+
+pub(crate) fn not_a_painter() -> BrainError {
+    BrainError::Unavailable(
+        "이 모델은 그림을 만들지 않습니다. 설정에서 사진 모델을 골라 주세요".into(),
+    )
 }
 
 /// 블록 만들기·고치기 + 근거 확인([`block::check`]). 빈 요청은 보내지 않는다
@@ -317,6 +327,12 @@ pub fn make_block(
 ) -> Result<block::Checked, BrainError> {
     if req.instruction.trim().is_empty() {
         return Err(BrainError::Malformed("무엇을 만들지 적어 주세요".into()));
+    }
+    if req.kind == block::BlockKind::Photo {
+        let prompt = block::paint_prompt(req);
+        let painted = brain.paint(&prompt)?;
+        let who = format!("{}/{}", brain.name(), brain.model());
+        return Ok(block::check_picture(painted, &who, &prompt));
     }
     let made = brain.block(req)?;
     let mut checked = block::check(req.kind, &made.draft, &req.evidence);

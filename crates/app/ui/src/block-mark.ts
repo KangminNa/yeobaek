@@ -64,7 +64,7 @@ class BlockWidget extends WidgetType {
     head.className = "blk-head";
     head.textContent = v ? `${KIND_NAME[v.kind]} ${this.id}${v.version ? ` · v${v.version}` : ""}` : `블록 ${this.id}`;
     box.appendChild(head);
-    if (v?.data) box.appendChild(renderBlockBody(v.data));
+    if (v?.data) box.appendChild(renderBlockBody(v.data, v.image));
     const status = document.createElement("p");
     status.className = "blk-status";
     if (this.ui?.making) status.textContent = v?.version ? "고치는 중…" : "만드는 중… 계속 쓰셔도 됩니다";

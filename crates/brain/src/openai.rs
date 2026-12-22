@@ -101,17 +101,40 @@ impl OpenAi {
 
     /// 글을 쓸 수 있는 모델 이름. 이름은 시점마다 바뀌므로 코드에 박지 않고 받는다
     pub fn models(&self) -> Result<Vec<String>, BrainError> {
+        Ok(self.lists()?.0)
+    }
+
+    /// (글 모델, 그림 모델)
+    pub fn lists(&self) -> Result<(Vec<String>, Vec<String>), BrainError> {
         let v = self.get("/v1/models")?;
-        let mut names: Vec<String> = v["data"]
+        let ids: Vec<&str> = v["data"]
             .as_array()
             .into_iter()
             .flatten()
             .filter_map(|m| m["id"].as_str())
-            .filter(|id| is_text_model(id))
-            .map(String::from)
             .collect();
-        names.sort();
-        Ok(names)
+        let mut text: Vec<String> = ids
+            .iter()
+            .filter(|id| is_text_model(id))
+            .map(|s| s.to_string())
+            .collect();
+        let mut image: Vec<String> = ids
+            .iter()
+            .filter(|id| is_image_model(id))
+            .map(|s| s.to_string())
+            .collect();
+        text.sort();
+        image.sort();
+        Ok((text, image))
+    }
+
+    fn images_body(&self, prompt: &str) -> Value {
+        let mut body = json!({ "model": self.model, "prompt": prompt, "n": 1 });
+        // GPT 그림 모델은 늘 base64로 준다. 예전 모델(dall-e)은 주소가 기본이라 base64를 달라고 한다
+        if self.model.starts_with("dall-e") {
+            body["response_format"] = json!("b64_json");
+        }
+        body
     }
 }
 
@@ -131,6 +154,11 @@ fn is_text_model(id: &str) -> bool {
         "moderation",
     ];
     text && !other.iter().any(|o| id.contains(o))
+}
+
+/// 그림 모델(Images API)
+fn is_image_model(id: &str) -> bool {
+    id.starts_with("gpt-image") || id.starts_with("dall-e")
 }
 
 /// 답을 JSON으로. 실패 상태면 오류 종류만 남긴다
@@ -224,6 +252,45 @@ impl Backend for OpenAi {
             .map_err(send_error)?;
         parse(&read_json(r)?)
     }
+
+    fn paint(&mut self, prompt: &str) -> Result<crate::block::Painted, BrainError> {
+        use base64::Engine as _;
+        let r = self
+            .http
+            .post(format!("{}/v1/images/generations", self.base))
+            .bearer_auth(self.key.expose())
+            .header("content-type", "application/json")
+            .body(self.images_body(prompt).to_string())
+            .send()
+            .map_err(send_error)?;
+        let v = match read_json(r) {
+            // 안전 규칙에 걸린 요청은 400 moderation_blocked로 온다
+            Err(BrainError::Unavailable(m))
+                if m.contains("moderation") || m.contains("content_policy") =>
+            {
+                return Err(BrainError::Refused);
+            }
+            other => other?,
+        };
+        let b64 = v["data"][0]["b64_json"]
+            .as_str()
+            .ok_or_else(|| BrainError::Malformed("그림이 오지 않았습니다".into()))?;
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(b64)
+            .map_err(|_| BrainError::Malformed("그림을 읽지 못했습니다".into()))?;
+        let u = &v["usage"];
+        Ok(crate::block::Painted {
+            picture: crate::block::Picture {
+                bytes,
+                mime: String::new(),
+            },
+            usage: crate::Usage {
+                input: u["input_tokens"].as_u64().unwrap_or(0),
+                output: u["output_tokens"].as_u64().unwrap_or(0),
+                ..Default::default()
+            },
+        })
+    }
 }
 
 /// 새 키로 한 번 확인한다. 저장하기 전에 부른다
@@ -231,9 +298,9 @@ pub fn check_key(key: &Secret) -> Result<(), BrainError> {
     OpenAi::with(BASE, key.clone(), "")?.check()
 }
 
-/// 키체인 키로 모델 목록을 받는다
-pub fn list_models(keys: &dyn KeyStore) -> Result<Vec<String>, BrainError> {
-    OpenAi::connect("", keys)?.models()
+/// 키체인 키로 모델 목록을 받는다: (글 모델, 그림 모델)
+pub fn list_models(keys: &dyn KeyStore) -> Result<(Vec<String>, Vec<String>), BrainError> {
+    OpenAi::connect("", keys)?.lists()
 }
 
 #[cfg(test)]
@@ -351,6 +418,29 @@ mod tests {
             .unwrap();
         assert_eq!(names, vec!["gpt-x", "o9-mini"]);
         assert_eq!(server.join().unwrap()[0].line, "GET /v1/models");
+    }
+
+    #[test]
+    fn paints_with_the_images_api() {
+        use base64::Engine as _;
+        let png = b"\x89PNG\r\n\x1a\nrest".to_vec();
+        let ok = json!({"data": [{"b64_json": base64::engine::general_purpose::STANDARD.encode(&png)}],
+            "usage": {"input_tokens": 12, "output_tokens": 300}});
+        let blocked = json!({"error": {"message": "blocked", "type": "image_generation_user_error", "code": "moderation_blocked"}});
+        let (url, server) = serve(vec![
+            (200, String::new(), ok.to_string()),
+            (400, String::new(), blocked.to_string()),
+        ]);
+        let mut b = Engine(OpenAi::with(&url, Secret::new(KEY), "gpt-image-x").unwrap());
+        let p = b.paint("숲 속의 길").unwrap();
+        assert_eq!(p.picture.bytes, png);
+        assert_eq!((p.usage.input, p.usage.output), (12, 300));
+        assert_eq!(b.paint("x"), Err(BrainError::Refused));
+        let reqs = server.join().unwrap();
+        assert_eq!(reqs[0].line, "POST /v1/images/generations");
+        assert_eq!(reqs[0].body["model"], "gpt-image-x");
+        assert_eq!(reqs[0].body["prompt"], "숲 속의 길");
+        assert!(reqs[0].body.get("response_format").is_none());
     }
 
     #[test]

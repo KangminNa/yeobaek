@@ -127,11 +127,33 @@ export function renderTable(d: BlockData): HTMLElement {
   return table;
 }
 
+/** 그림으로 넣을 수 있는 주소: 앱이 확인한 그림 종류의 data: 주소만(SVG·외부 주소는 안 된다) */
+export function isPictureUrl(s: string | null): s is string {
+  return !!s && /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/]+=*$/.test(s);
+}
+
+/** 사진: 그림과 "AI가 만든 그림" 표시(뗄 수 없다). 그림은 앱이 확인한 data: 주소만 받는다 */
+export function renderPhoto(d: BlockData, image: string | null): HTMLElement {
+  const fig = html("figure", "blk-photo");
+  if (isPictureUrl(image)) {
+    const img = document.createElement("img");
+    img.src = image;
+    img.alt = d.title;
+    fig.appendChild(img);
+  } else {
+    fig.appendChild(html("p", "blk-missing", "그림 파일을 찾지 못했습니다"));
+  }
+  fig.appendChild(html("figcaption", "blk-ai", `AI가 만든 그림 · ${d.image?.model ?? "모델 모름"}`));
+  return fig;
+}
+
 /** 블록의 본체(제목, 그림·표·인용, 출처). 캡션과 상태는 부르는 쪽이 붙인다 */
-export function renderBlockBody(d: BlockData): HTMLElement {
+export function renderBlockBody(d: BlockData, image: string | null = null): HTMLElement {
   const box = html("div", "blk-body");
-  if (d.title) box.appendChild(html("p", "blk-title", d.title));
-  if (d.kind === "quote" && d.quote) {
+  if (d.title && d.kind !== "photo") box.appendChild(html("p", "blk-title", d.title));
+  if (d.kind === "photo") {
+    box.appendChild(renderPhoto(d, image));
+  } else if (d.kind === "quote" && d.quote) {
     box.appendChild(html("blockquote", "blk-quote", d.quote.text));
   } else if (d.kind === "chart" && d.chart) {
     box.appendChild(renderChart(d));

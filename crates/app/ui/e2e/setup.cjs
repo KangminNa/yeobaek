@@ -28,7 +28,8 @@ const OPENAI = 'sk-proj-OPENSECRET0123456789abcdef';
         { provider: 'google', name: 'Google', source: 'missing', placeholder: '…' },
       ],
       keychain_error: null,
-      models: { chat: 'anthropic/claude-opus-5-5', auto: 'anthropic/claude-opus-5-5', make: 'anthropic/claude-opus-5-5' },
+      models: { chat: 'anthropic/claude-opus-5-5', auto: 'anthropic/claude-opus-5-5', make: 'anthropic/claude-opus-5-5', photo: '' },
+      images: [],
       choices: [
         { id: 'anthropic/claude-opus-5-5', label: 'Claude Opus 5.5 · 가장 깊게' },
         { id: 'anthropic/claude-haiku-5-5', label: 'Claude Haiku 5.5 · 가장 빠르고 싸게' },
@@ -53,9 +54,11 @@ const OPENAI = 'sk-proj-OPENSECRET0123456789abcdef';
         }
         if (cmd === 'delete_key') return ((key(args.provider).source = 'missing'), copy());
         if (cmd === 'model_choices') {
-          const extra = key('openai').source === 'keychain' ? [{ id: 'openai/gpt-x', label: 'OpenAI · gpt-x' }] : [];
+          const on = key('openai').source === 'keychain';
+          const extra = on ? [{ id: 'openai/gpt-x', label: 'OpenAI · gpt-x' }] : [];
           return {
             choices: [...v.choices, ...extra, { id: 'claude-code/default', label: 'Claude Code · 로그인한 계정의 기본 모델' }],
+            images: on ? [{ id: 'openai/gpt-image-x', label: 'OpenAI · gpt-image-x' }] : [],
             notes: [],
           };
         }
@@ -132,7 +135,17 @@ const OPENAI = 'sk-proj-OPENSECRET0123456789abcdef';
     chat: 'anthropic/claude-opus-5-5',
     auto: 'anthropic/claude-haiku-5-5',
     make: 'anthropic/claude-opus-5-5',
+    photo: '',
   });
+  // 사진 역할: 그림 모델만, 고르지 않아도 된다
+  assert.deepStrictEqual(
+    await page.$$eval('select[data-role=photo] option', (os) => os.map((o) => o.value)),
+    ['', 'openai/gpt-image-x'],
+  );
+  assert.strictEqual(await page.$('select[data-role=chat] option[value="openai/gpt-image-x"]'), null);
+  await page.selectOption('select[data-role=photo]', 'openai/gpt-image-x');
+  await page.waitForFunction(() => window.__calls.filter((c) => c.cmd === 'save_models').length === 2);
+  assert.strictEqual((await calls('save_models'))[1].args.models.photo, 'openai/gpt-image-x');
 
   // 4) 서재: 동기화 폴더는 거부 → 까닭, 닫기 그대로 막힘. 기본 폴더로 정하면 열린다
   assert.strictEqual(await page.textContent('.setup-path'), '/home/me/여백');

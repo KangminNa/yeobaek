@@ -82,6 +82,11 @@ let blockUI = new Map<number, BlockUI>();
 let picked: number | null = null;
 /** 쓰는 중에 바뀐 블록. 패널은 다음 멈춤에 그린다(본문의 블록은 바로 채운다) */
 let blockStale = false;
+/** 블록마다 고른 모델(""이면 역할의 모델). 이 창에서만 기억한다 */
+let blockModels = new Map<number, string>();
+/** 블록 칸에서 고를 모델(글 모델, 그림 모델). 처음 블록을 열 때 받는다 */
+let modelLists: { text: backend.Choice[]; images: backend.Choice[] } | null = null;
+let modelListsLoading = false;
 const blocks = blockMarks((id) => pickBlock(id));
 
 /** AI 쓰기 칸. 편집기를 만든 뒤에 만든다 */
@@ -222,6 +227,7 @@ async function openPath(path: string) {
     picked = null;
     $("block-section").hidden = true;
     blockUI = new Map(doc.blocks.map((b) => [b.id, { view: b, making: false, note: null }]));
+    blockModels = new Map();
     view.dispatch({ effects: setBlocks.of({ reset: true, blocks: [...blockUI] }) });
     $("title").textContent = doc.path;
     setDirty(false);
@@ -451,14 +457,15 @@ async function makeBlock(kind: backend.BlockKind, instruction: string, at: numbe
   await runBlock(id, instruction, exclude);
 }
 
-/** 만들거나 고친다. 쓰는 동안 돈다. 답이 오면 그 블록만 다시 그린다 */
-async function runBlock(id: number, instruction: string, exclude: string[]) {
+/** 만들거나 고친다. 쓰는 동안 돈다. 답이 오면 그 블록만 다시 그린다.
+ * 블록에 고른 모델이 있으면 그 모델로, `compare`면 지금 버전을 두고 비교 후보를 만든다 */
+async function runBlock(id: number, instruction: string, exclude: string[], compare = false) {
   const seq = openSeq;
   const before = blockUI.get(id);
   setBlock(id, { view: before?.view ?? null, making: true, note: null });
   await flush(null); // 자리 줄과 쓴 것까지 앱이 보게
   try {
-    const v = await backend.makeBlock(id, instruction, blockPos(id), exclude);
+    const v = await backend.makeBlock(id, instruction, blockPos(id), exclude, blockModels.get(id) || null, compare);
     if (seq !== openSeq) return;
     setBlock(id, { view: v, making: false, note: v.declined });
   } catch (e) {
@@ -467,8 +474,23 @@ async function runBlock(id: number, instruction: string, exclude: string[]) {
   }
 }
 
+/** 블록 칸의 모델 목록을 한 번 받는다(회사에 물으므로 늦게 온다) */
+function loadModelLists() {
+  if (modelLists || modelListsLoading) return;
+  modelListsLoading = true;
+  backend
+    .modelChoices()
+    .then((r) => {
+      modelLists = { text: r.choices ?? [], images: r.images ?? [] };
+      if (picked !== null) showBlock(picked);
+    })
+    .catch(() => {})
+    .finally(() => (modelListsLoading = false));
+}
+
 /** 블록을 누르면 패널에 그 블록을 연다 */
 function pickBlock(id: number) {
+  loadModelLists();
   picked = id;
   $("block-section").hidden = false;
   showBlock(id);
@@ -487,6 +509,8 @@ function showBlock(id: number) {
     $("block").replaceChildren();
     return;
   }
+  const v = ui.view;
+  const choices = (v.kind === "photo" ? modelLists?.images : modelLists?.text) ?? [];
   renderBlock($("block"), ui.view, ui.making, ui.note, {
     version: (n) =>
       void backend
@@ -499,12 +523,21 @@ function showBlock(id: number) {
         .then((v) => setBlock(id, { ...blockUI.get(id)!, view: { ...v, declined: null, dropped: 0 } }))
         .catch((e) => notice(`캡션을 저장하지 못했습니다: ${e}`)),
     revise: (text) => void runBlock(id, text, []),
+    model: (m) => {
+      blockModels.set(id, m);
+      showBlock(id);
+    },
+    compare: () => {
+      const req = v.versions.find((x) => x.version === v.version)?.request;
+      if (req) void runBlock(id, req, [], true);
+    },
+    dismiss: () => setBlock(id, { ...blockUI.get(id)!, view: { ...blockUI.get(id)!.view!, candidate: null } }),
     close: () => {
       picked = null;
       $("block-section").hidden = true;
       view.focus();
     },
-  });
+  }, { choices, chosen: blockModels.get(id) ?? "" });
 }
 
 /** 여백의 점을 누르면 패널의 그 주장으로 간다 */
@@ -614,6 +647,7 @@ createLibrary($("library"), { notice });
 const setup = createSetup($("setup"), {
   openPath,
   closed: () => {
+    modelLists = null; // 키나 모델을 바꿨을 수 있다
     if (opened) view.focus();
   },
 });

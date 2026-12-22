@@ -138,6 +138,7 @@ pub fn apply(raw: &str, changes: &[Change]) -> Result<String, String> {
                 t["chat"] = value(&m.chat);
                 t["auto"] = value(&m.auto);
                 t["make"] = value(&m.make);
+                t["photo"] = value(&m.photo);
             }
             Change::LibraryRoot(p) => {
                 let s = p.to_str().ok_or("서재 경로를 글자로 적을 수 없습니다")?;

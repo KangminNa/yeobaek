@@ -95,8 +95,13 @@ impl Google {
 
     /// 글을 쓸 수 있는 모델 이름(`generateContent`를 받는 것만)
     pub fn models(&self) -> Result<Vec<String>, BrainError> {
+        Ok(self.lists()?.0)
+    }
+
+    /// (글 모델, 그림 모델). 둘 다 `generateContent`를 받는 Gemini 모델이고, 그림 모델은 이름에 image가 있다
+    pub fn lists(&self) -> Result<(Vec<String>, Vec<String>), BrainError> {
         let v = self.get("/v1beta/models?pageSize=1000")?;
-        let mut names: Vec<String> = v["models"]
+        let names: Vec<&str> = v["models"]
             .as_array()
             .into_iter()
             .flatten()
@@ -107,16 +112,25 @@ impl Google {
             })
             .filter_map(|m| m["name"].as_str())
             .map(|n| n.trim_start_matches("models/"))
-            .filter(|n| {
-                n.starts_with("gemini-")
-                    && !["image", "tts", "embedding", "live", "audio"]
-                        .iter()
-                        .any(|o| n.contains(o))
-            })
-            .map(String::from)
+            .filter(|n| n.starts_with("gemini-"))
             .collect();
-        names.sort();
-        Ok(names)
+        let mut text: Vec<String> = names
+            .iter()
+            .filter(|n| {
+                !["image", "tts", "embedding", "live", "audio"]
+                    .iter()
+                    .any(|o| n.contains(o))
+            })
+            .map(|s| s.to_string())
+            .collect();
+        let mut image: Vec<String> = names
+            .iter()
+            .filter(|n| n.contains("image"))
+            .map(|s| s.to_string())
+            .collect();
+        text.sort();
+        image.sort();
+        Ok((text, image))
     }
 
     /// 경유 주소를 실제 주소로. 경유 주소가 아니면 그대로 둔다
@@ -236,14 +250,85 @@ impl Backend for Google {
         raw.seen.dedup();
         Ok(raw)
     }
+
+    fn paint(&mut self, prompt: &str) -> Result<crate::block::Painted, BrainError> {
+        let body = json!({
+            "contents": [{ "role": "user", "parts": [{ "text": prompt }] }],
+            "generationConfig": { "responseModalities": ["TEXT", "IMAGE"] },
+        });
+        let r = self
+            .http
+            .post(format!(
+                "{}/v1beta/models/{}:generateContent",
+                self.base, self.model
+            ))
+            .header("x-goog-api-key", self.key.expose())
+            .header("content-type", "application/json")
+            .body(body.to_string())
+            .send()
+            .map_err(send_error)?;
+        picture_of(&read(r)?)
+    }
 }
 
 pub fn check_key(key: &Secret) -> Result<(), BrainError> {
     Google::with(BASE, REDIRECT, key.clone(), "")?.check()
 }
 
-pub fn list_models(keys: &dyn KeyStore) -> Result<Vec<String>, BrainError> {
-    Google::connect("", keys)?.models()
+/// (글 모델, 그림 모델)
+pub fn list_models(keys: &dyn KeyStore) -> Result<(Vec<String>, Vec<String>), BrainError> {
+    Google::connect("", keys)?.lists()
+}
+
+/// 그림 답에서 그림 바이트를 꺼낸다
+fn picture_of(v: &Value) -> Result<crate::block::Painted, BrainError> {
+    use base64::Engine as _;
+    if v["promptFeedback"]["blockReason"].is_string() {
+        return Err(BrainError::Refused);
+    }
+    let c = &v["candidates"][0];
+    if let Some(
+        "SAFETY"
+        | "IMAGE_SAFETY"
+        | "PROHIBITED_CONTENT"
+        | "IMAGE_PROHIBITED_CONTENT"
+        | "BLOCKLIST"
+        | "SPII"
+        | "RECITATION"
+        | "IMAGE_RECITATION",
+    ) = c["finishReason"].as_str()
+    {
+        return Err(BrainError::Refused);
+    }
+    let data = c["content"]["parts"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|p| p["thought"] != true)
+        .find_map(|p| {
+            let d = &p["inlineData"];
+            d["mimeType"]
+                .as_str()
+                .filter(|m| m.starts_with("image/"))
+                .and(d["data"].as_str())
+        })
+        .ok_or_else(|| BrainError::Malformed("그림이 오지 않았습니다".into()))?;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(data)
+        .map_err(|_| BrainError::Malformed("그림을 읽지 못했습니다".into()))?;
+    let u = &v["usageMetadata"];
+    let n = |k: &str| u[k].as_u64().unwrap_or(0);
+    Ok(crate::block::Painted {
+        picture: crate::block::Picture {
+            bytes,
+            mime: String::new(),
+        },
+        usage: crate::Usage {
+            input: n("promptTokenCount"),
+            output: n("candidatesTokenCount") + n("thoughtsTokenCount"),
+            ..Default::default()
+        },
+    })
 }
 
 #[cfg(test)]
@@ -354,6 +439,44 @@ mod tests {
         assert_eq!(g.run(&call(false)), Err(BrainError::Unauthorized));
         let e = g.run(&call(false)).unwrap_err().to_string();
         assert!(e.contains("INTERNAL") && !e.contains("AIza"), "{e}");
+    }
+
+    #[test]
+    fn paints_with_inline_data() {
+        use base64::Engine as _;
+        let jpg = vec![0xFF, 0xD8, 0xFF, 0xE0, 1, 2, 3];
+        let ok = json!({"candidates": [{"finishReason": "STOP", "content": {"parts": [
+            {"text": "여기 그림입니다"},
+            {"inlineData": {"mimeType": "image/jpeg", "data": base64::engine::general_purpose::STANDARD.encode(&jpg)}},
+        ]}}], "usageMetadata": {"promptTokenCount": 5, "candidatesTokenCount": 1290}});
+        let unsafe_ =
+            json!({"candidates": [{"finishReason": "IMAGE_SAFETY", "content": {"parts": []}}]});
+        let text_only = json!({"candidates": [{"finishReason": "STOP", "content": {"parts": [{"text": "못 그립니다"}]}}]});
+        let (url, server) = serve(vec![
+            (200, String::new(), ok.to_string()),
+            (200, String::new(), unsafe_.to_string()),
+            (200, String::new(), text_only.to_string()),
+        ]);
+        let mut g =
+            Engine(Google::with(&url, REDIRECT, Secret::new(KEY), "gemini-x-image").unwrap());
+        let p = g.paint("바다").unwrap();
+        assert_eq!(p.picture.bytes, jpg);
+        assert_eq!(p.usage.output, 1290);
+        assert_eq!(g.paint("x"), Err(BrainError::Refused));
+        assert!(matches!(g.paint("x"), Err(BrainError::Malformed(_))));
+        let req = &server.join().unwrap()[0];
+        assert_eq!(
+            req.line,
+            "POST /v1beta/models/gemini-x-image:generateContent"
+        );
+        assert_eq!(
+            req.body["generationConfig"]["responseModalities"],
+            json!(["TEXT", "IMAGE"])
+        );
+        assert!(
+            req.body.get("systemInstruction").is_none(),
+            "그림에는 요청 글만 간다"
+        );
     }
 
     #[test]

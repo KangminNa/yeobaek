@@ -19,6 +19,7 @@ import type {
   ReviewView,
   Turn,
 } from "./backend";
+import { renderBlockBody } from "./block-render";
 
 type Child = Node | string | null | false;
 
@@ -280,12 +281,26 @@ export interface BlockHandlers {
   /** 이 버전으로 돌아간다 */
   version: (v: number) => void;
   caption: (text: string) => void;
-  /** 말로 고친다(새 버전) */
+  /** 말로 고친다(새 버전). 고른 모델이 있으면 그 모델로 */
   revise: (text: string) => void;
+  /** 이 블록에 쓸 모델을 고른다(""이면 역할의 모델) */
+  model: (id: string) => void;
+  /** 지금 요청을 고른 모델로 한 번 더 만들어 나란히 본다 */
+  compare: () => void;
+  /** 비교 후보를 치운다(버전은 남는다) */
+  dismiss: () => void;
   close: () => void;
 }
 
-const BLOCK_KIND: Record<BlockView["kind"], string> = { chart: "도표", table: "표", quote: "인용" };
+/** 블록 칸이 고를 수 있는 모델 */
+export interface BlockModels {
+  /** 고를 수 있는 것(사진이면 그림 모델) */
+  choices: { id: string; label: string }[];
+  /** 고른 것. ""이면 역할의 모델 */
+  chosen: string;
+}
+
+const BLOCK_KIND: Record<BlockView["kind"], string> = { chart: "도표", table: "표", quote: "인용", photo: "사진" };
 
 /** 누른 블록: 상태, 버전(누르면 그 버전으로), 출처, 캡션(사용자가 쓴다), 말로 고치기. 글은 모두 textContent */
 export function renderBlock(
@@ -294,6 +309,7 @@ export function renderBlock(
   making: boolean,
   note: string | null,
   h: BlockHandlers,
+  models: BlockModels = { choices: [], chosen: "" },
 ) {
   const closeBtn = el("button", { type: "button", class: "link" }, "닫기");
   closeBtn.addEventListener("click", h.close);
@@ -352,14 +368,54 @@ export function renderBlock(
     }
   });
 
+  // 모델: 블록마다 고른다. 비교는 지금 버전의 요청을 고른 모델로 한 번 더 만든다(지금 버전은 그대로)
+  const pick = el("select", { class: "blk-model", "aria-label": "이 블록에 쓸 모델" }) as HTMLSelectElement;
+  const fallback = v.kind === "photo" ? "사진 역할의 모델" : "써줘 역할의 모델";
+  pick.append(el("option", { value: "" }, fallback) as HTMLOptionElement);
+  const known = models.choices.some((c) => c.id === models.chosen);
+  for (const c of known || !models.chosen ? models.choices : [...models.choices, { id: models.chosen, label: models.chosen }])
+    pick.append(el("option", { value: c.id }, c.label) as HTMLOptionElement);
+  pick.value = models.chosen;
+  pick.disabled = making;
+  pick.addEventListener("change", () => h.model(pick.value));
+  const cmp = el("button", { type: "button" }, "이 모델로 비교") as HTMLButtonElement;
+  cmp.disabled = making || !v.version || !models.chosen;
+  cmp.title = !v.version ? "먼저 한 버전을 만들어 주세요" : !models.chosen ? "비교할 모델을 골라 주세요" : "";
+  cmp.addEventListener("click", h.compare);
+
+  let compareBox: HTMLElement | null = null;
+  const c = v.candidate;
+  if (c && !making) {
+    const cur = v.versions.find((x) => x.version === v.version);
+    const side = (label: string, data: typeof v.data, image: string | null) =>
+      el("div", { class: "blk-side" }, el("p", { class: "muted small" }, label), data ? renderBlockBody(data, image) : el("p", { class: "muted" }, "만든 것이 없습니다"));
+    const take = el("button", { type: "button", class: "primary" }, `v${c.version} 쓰기`) as HTMLButtonElement;
+    take.addEventListener("click", () => h.version(c.version));
+    const keep = el("button", { type: "button" }, `v${v.version} 그대로 두기`) as HTMLButtonElement;
+    keep.addEventListener("click", h.dismiss);
+    compareBox = el(
+      "div",
+      { class: "blk-compare" },
+      el(
+        "div",
+        { class: "blk-sides" },
+        side(`지금 v${v.version} · ${cur?.model ?? ""}`, v.data, v.image),
+        side(`비교 v${c.version} · ${c.model}`, c.data, c.image),
+      ),
+      el("div", { class: "write-actions" }, take, keep),
+    );
+  }
+
   target.replaceChildren(
     el("p", { class: "blk-panel-head" }, el("strong", {}, `${BLOCK_KIND[v.kind]} ${v.id}`), v.version ? ` · v${v.version}` : "", " ", closeBtn),
     el("p", { class: "blk-panel-status muted small" }, status.join(" · ")),
+    compareBox ?? "",
     v.versions.length ? versions : el("p", { class: "muted" }, "아직 만든 버전이 없습니다."),
     sources ?? "",
     el("div", { class: "blk-caption-form" }, cap, capBtn),
     box,
     el("div", { class: "write-actions" }, send),
+    el("div", { class: "blk-model-row" }, pick, cmp),
   );
 }
 

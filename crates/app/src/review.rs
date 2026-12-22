@@ -459,6 +459,7 @@ mod tests {
             chat: "mock/echo".into(),
             auto: "mock/echo".into(),
             make: "mock/echo".into(),
+            photo: String::new(),
         })
         .unwrap()
     }

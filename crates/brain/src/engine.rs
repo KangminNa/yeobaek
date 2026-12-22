@@ -51,6 +51,10 @@ pub trait Backend: Send {
     fn name(&self) -> &str;
     fn model(&self) -> &str;
     fn run(&mut self, call: &Call) -> Result<Raw, BrainError>;
+    /// 그림 하나(이미지 모델만)
+    fn paint(&mut self, _prompt: &str) -> Result<crate::block::Painted, BrainError> {
+        Err(crate::not_a_painter())
+    }
 }
 
 /// 회사 연결 하나를 두뇌로
@@ -153,6 +157,10 @@ impl<B: Backend> Brain for Engine<B> {
             critiques: wire::parse_review(&raw.text)?,
             usage: raw.usage,
         })
+    }
+
+    fn paint(&mut self, prompt: &str) -> Result<crate::block::Painted, BrainError> {
+        self.0.paint(prompt)
     }
 
     fn block(&mut self, req: &BlockRequest) -> Result<BlockMade, BrainError> {

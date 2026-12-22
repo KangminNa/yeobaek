@@ -2,6 +2,8 @@
 // 블록을 누르면 패널 "블록"에 버전이 보이고, 이전 버전을 누르면 그 버전으로 돌아간다. 캡션은 사용자가 쓴다.
 // 쓰는 칸에서 `/표 …`를 보내면 그 자리에 자리 줄이 들어가고(block 편집), 만드는 동안 계속 쓸 수 있으며, 답이 오면 채워진다.
 // 근거가 모자라 만들지 않으면 그 까닭을 보인다. 블록 글은 HTML이 아니다.
+// 10-6: 블록마다 모델을 골라 같은 요청을 다른 모델로 만들어 나란히 보고 고른다(지금 버전은 고를 때까지 그대로).
+// `/사진 …`은 그림 블록을 만들고, 그림 아래에 늘 "AI가 만든 그림 · 모델"이 붙는다. 그림은 PNG·JPEG·WebP data 주소만 그린다.
 // Tauri 백엔드는 가짜다. 실행: ui에서 `npm run dev`를 띄운 뒤 `node e2e/block.cjs [스크린샷 경로]`.
 const { chromium } = require('playwright');
 const assert = require('assert');
@@ -34,6 +36,14 @@ const DOC = '서론. 처음 75.8%, 가운데 53.8%.\n\n[[블록 1]]\n\n끝.';
       row_sources: [1, 1], sources: [{ title: '본문', locator: '본문' }], chart: null, quote: null,
     };
     window.__tableView = { id: 2, kind: 'table', caption: '', version: 1, data: table, versions: [{ version: 1, at: 3, model: 'mock/m', request: '위치별 정확도' }], declined: null, dropped: 1 };
+    const table2 = { ...table, title: '정확도 표(다른 모델)', rows: [['처음', '75.8']] };
+    const PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC';
+    const photo = (image) => ({
+      id: 3, kind: 'photo', caption: '', version: 1, declined: null, dropped: 0, candidate: null, image,
+      versions: [{ version: 1, at: 5, model: 'openai/gpt-image-x', request: '안개 낀 숲길' }],
+      data: { kind: 'photo', title: '안개 낀 숲길', columns: [], rows: [], row_sources: [], sources: [], chart: null, quote: null,
+        image: { file: 'image.png', mime: 'image/png', model: 'openai/gpt-image-x', prompt: '안개 낀 숲길' } },
+    });
     window.__TAURI_INTERNALS__ = {
       transformCallback: (cb) => ((cbs[++id] = cb), id),
       invoke: async (cmd, args) => {
@@ -43,6 +53,12 @@ const DOC = '서론. 처음 75.8%, 가운데 53.8%.\n\n[[블록 1]]\n\n끝.';
         if (cmd === 'open_doc')
           return { review: { on: false, claims: [], waiting: 0 }, predictions: { open: [], hits: 0, missed: 0, recent: [] }, blocks: [window.__b1], path: args.path, text: doc, now, cards: [], chat: { turns: [], previous: null, context: [] }, purpose: { kind: 'paper', fields: [], version: 0, layouts: { paper: [], essay: [] } } };
         if (cmd === 'write_context') return [{ key: 'near', label: '쓰는 곳 문단 1', fixed: false, ranges: [] }];
+        if (cmd === 'model_choices')
+          return { choices: [{ id: 'openai/gpt-x', label: 'OpenAI · gpt-x' }], images: [{ id: 'openai/gpt-image-x', label: 'OpenAI · gpt-image-x' }], notes: [] };
+        if (cmd === 'set_block_version' && args.id === 2) {
+          window.__tableView = { ...window.__tableView, version: args.version, data: args.version === 2 ? table2 : table, candidate: null };
+          return window.__tableView;
+        }
         if (cmd === 'set_block_version') {
           window.__b1 = { ...window.__b1, version: args.version, data: chart(args.version === 1 ? 'bar' : 'line') };
           return window.__b1;
@@ -51,11 +67,19 @@ const DOC = '서론. 처음 75.8%, 가운데 53.8%.\n\n[[블록 1]]\n\n끝.';
           window.__b1 = { ...window.__b1, caption: args.caption };
           return window.__b1;
         }
-        if (cmd === 'new_block') return 2;
-        if (cmd === 'block_view') return args.id === 1 ? window.__b1 : window.__tableView;
+        if (cmd === 'new_block') return args.kind === 'photo' ? 3 : 2;
+        if (cmd === 'block_view') return args.id === 1 ? window.__b1 : args.id === 3 ? photo(PNG) : window.__tableView;
         if (cmd === 'make_block') {
           await new Promise((r) => window.__release.push(r));
+          if (args.id === 3) return photo(args.instruction.includes('svg') ? 'data:image/svg+xml;base64,PHN2ZyBvbmxvYWQ9IndpbmRvdy5fX3hzcz0xIi8+' : PNG);
           if (args.instruction.includes('없는')) return { ...window.__tableView, declined: '숫자가 있는 근거가 없습니다', dropped: 0 };
+          if (args.compare) {
+            window.__tableView = {
+              ...window.__tableView, dropped: 0,
+              versions: [...window.__tableView.versions, { version: 2, at: 4, model: args.model, request: args.instruction }],
+            };
+            return { ...window.__tableView, candidate: { version: 2, model: args.model, data: table2, image: null } };
+          }
           return window.__tableView;
         }
         return { weight: 0, signals: 0, out_of_sync: false, now: args?.idle ? now : null, cards: null, review: null, predictions: null };
@@ -151,6 +175,60 @@ const DOC = '서론. 처음 75.8%, 가운데 53.8%.\n\n[[블록 1]]\n\n끝.';
   await release();
   await page.waitForFunction(() => document.querySelector('#block').textContent.includes('만들지 않았습니다: 숫자가 있는 근거가 없습니다'));
   assert.ok(await page.$('.cm-block[data-id="2"] table'), '앞 버전은 그대로');
+
+  // 6) 블록마다 모델 고르기와 비교: 지금 요청을 고른 모델로 한 번 더, 나란히 보고 고른다
+  await page.waitForSelector('#block .blk-model option[value="openai/gpt-x"]', { state: 'attached' });
+  assert.strictEqual(await page.isDisabled('#block .blk-model-row button'), true, '모델을 고르기 전에는 비교 못 함');
+  await page.selectOption('#block .blk-model', 'openai/gpt-x');
+  await page.click('#block .blk-model-row button');
+  await page.waitForFunction(() => document.querySelector('#block').textContent.includes('고치는 중'));
+  await release();
+  await page.waitForSelector('#block .blk-compare');
+  const cmp = (await calls('make_block')).at(-1).args;
+  assert.deepStrictEqual([cmp.instruction, cmp.model, cmp.compare], ['위치별 정확도', 'openai/gpt-x', true]);
+  assert.deepStrictEqual(
+    await page.$$eval('#block .blk-side > p', (ps) => ps.map((p) => p.textContent)),
+    ['지금 v1 · mock/m', '비교 v2 · openai/gpt-x'],
+  );
+  assert.strictEqual(await page.$$eval('#block .blk-side table', (t) => t.length), 2);
+  assert.match(await page.textContent('.cm-block[data-id="2"] .blk-head'), /v1/, '고르기 전에는 지금 버전 그대로');
+  await page.click('#block .blk-compare >> text=v2 쓰기');
+  await page.waitForFunction(() => !document.querySelector('#block .blk-compare'));
+  assert.deepStrictEqual((await calls('set_block_version')).at(-1).args, { id: 2, version: 2 });
+  assert.match(await page.textContent('.cm-block[data-id="2"] .blk-title'), /다른 모델/);
+  // 고른 모델은 그 블록에 남는다(고치기도 그 모델로)
+  assert.strictEqual(await page.inputValue('#block .blk-model'), 'openai/gpt-x');
+  await page.click('#block .blk-panel-head .link');
+
+  // 7) /사진: 그림 블록. 그림 아래 "AI가 만든 그림 · 모델". 그림이 아닌 주소(SVG)는 그리지 않는다
+  await page.click('.cm-line >> text=끝.');
+  await page.keyboard.press('Control+End');
+  await page.keyboard.press('Enter');
+  await page.keyboard.press('Enter');
+  await page.keyboard.press(' ');
+  await page.waitForSelector('#write:not([hidden])');
+  assert.match(await page.textContent('#write .quick'), /\/사진/);
+  await page.fill('#write textarea', '/사진 안개 낀 숲길');
+  await page.press('#write textarea', 'Enter');
+  await page.waitForSelector('.cm-block[data-id="3"]');
+  assert.deepStrictEqual((await calls('new_block')).at(-1).args, { kind: 'photo' });
+  await release();
+  await page.waitForSelector('.cm-block[data-id="3"] img');
+  assert.match(await page.getAttribute('.cm-block[data-id="3"] img', 'src'), /^data:image\/png;base64,/);
+  assert.strictEqual(await page.textContent('.cm-block[data-id="3"] figcaption'), 'AI가 만든 그림 · openai/gpt-image-x');
+  assert.strictEqual((await calls('make_block')).at(-1).args.model, null, '사진은 사진 역할의 모델');
+  if (process.argv[3]) await page.screenshot({ path: process.argv[3] });
+  await page.click('.cm-block[data-id="3"]');
+  await page.waitForSelector('#block-section:not([hidden])');
+  assert.match(await page.$eval('#block .blk-model option', (o) => o.textContent), /사진 역할의 모델/);
+  await page.waitForSelector('#block .blk-model option[value="openai/gpt-image-x"]', { state: 'attached' });
+  assert.strictEqual(await page.$('#block .blk-model option[value="openai/gpt-x"]'), null, '사진 블록에는 그림 모델만');
+  await page.fill('#block textarea', 'svg로');
+  await page.click('#block .write-actions button');
+  await release();
+  await page.waitForFunction(() => document.querySelector('.cm-block[data-id="3"]').textContent.includes('그림 파일을 찾지 못했습니다'));
+  assert.strictEqual(await page.$('.cm-block[data-id="3"] img'), null);
+  assert.strictEqual(await page.evaluate(() => window.__xss), undefined);
 
   await browser.close();
   console.log('ALL OK');

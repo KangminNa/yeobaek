@@ -61,6 +61,8 @@ pub struct SetupView {
     pub keychain_error: Option<String>,
     pub models: Models,
     pub choices: Vec<Choice>,
+    /// 사진 역할로 고를 수 있는 그림 모델(설정된 것만. 회사 목록은 `model_choices` 명령이 받는다)
+    pub images: Vec<Choice>,
     pub library: Option<String>,
     /// 서재 기본값(`~/여백`)
     pub default_library: Option<String>,
@@ -102,6 +104,8 @@ fn base_choices(models: &Models) -> Vec<Choice> {
 #[derive(Debug, Clone, Serialize)]
 pub struct ChoicesView {
     pub choices: Vec<Choice>,
+    /// 그림 모델(사진 역할). 키를 넣은 회사의 목록에서
+    pub images: Vec<Choice>,
     /// 목록을 받지 못한 회사와 까닭
     pub notes: Vec<String>,
 }
@@ -109,9 +113,10 @@ pub struct ChoicesView {
 pub fn choices(
     models: &Models,
     store: &dyn KeyStore,
-    list: impl Fn(&str) -> Result<Vec<String>, BrainError>,
+    list: impl Fn(&str) -> Result<(Vec<String>, Vec<String>), BrainError>,
     cli: bool,
 ) -> ChoicesView {
+    let mut images = Vec::new();
     let mut out = CHOICES
         .iter()
         .map(|(id, l)| choice(*id, *l))
@@ -122,11 +127,18 @@ pub fn choices(
             continue;
         }
         match list(provider) {
-            Ok(names) => out.extend(
-                names
-                    .into_iter()
-                    .map(|m| choice(format!("{provider}/{m}"), format!("{name} · {m}"))),
-            ),
+            Ok((names, pictures)) => {
+                out.extend(
+                    names
+                        .into_iter()
+                        .map(|m| choice(format!("{provider}/{m}"), format!("{name} · {m}"))),
+                );
+                images.extend(
+                    pictures
+                        .into_iter()
+                        .map(|m| choice(format!("{provider}/{m}"), format!("{name} · {m}"))),
+                );
+            }
             Err(e) => notes.push(format!("{name} 모델 목록을 받지 못했습니다({e})")),
         }
     }
@@ -143,15 +155,32 @@ pub fn choices(
             out.push(c);
         }
     }
+    for c in base_images(models) {
+        if !images.iter().any(|o| o.id == c.id) {
+            images.push(c);
+        }
+    }
     ChoicesView {
         choices: out,
+        images,
         notes,
+    }
+}
+
+/// 네트워크 없이 아는 그림 모델: 지금 설정된 것뿐
+fn base_images(models: &Models) -> Vec<Choice> {
+    let p = models.photo.trim();
+    if p.is_empty() {
+        Vec::new()
+    } else {
+        vec![choice(p, format!("{p} · 지금 설정"))]
     }
 }
 
 pub fn view(config: &Config, store: &dyn KeyStore, index: Option<&Index>) -> SetupView {
     let keychain_error = store.get("anthropic").err().map(|e| e.to_string());
     let choices = base_choices(&config.models);
+    let images = base_images(&config.models);
     let found = claude_code::default_dir()
         .map(|d| claude_code::scan(&d))
         .unwrap_or_default();
@@ -172,6 +201,7 @@ pub fn view(config: &Config, store: &dyn KeyStore, index: Option<&Index>) -> Set
         keychain_error,
         models: config.models.clone(),
         choices,
+        images,
         library: config
             .library
             .root
@@ -210,11 +240,15 @@ pub fn check_key(provider: &str, key: &Secret) -> Result<(), BrainError> {
 }
 
 /// 키체인 키로 회사의 모델 목록을 받는다
-pub fn list_models(provider: &str, store: &dyn KeyStore) -> Result<Vec<String>, BrainError> {
+/// 키체인 키로 회사의 모델 목록을 받는다: (글 모델, 그림 모델)
+pub fn list_models(
+    provider: &str,
+    store: &dyn KeyStore,
+) -> Result<(Vec<String>, Vec<String>), BrainError> {
     match provider {
         "openai" => yeobaek_brain::openai::list_models(store),
         "google" => yeobaek_brain::google::list_models(store),
-        _ => Ok(Vec::new()),
+        _ => Ok((Vec::new(), Vec::new())),
     }
 }
 
@@ -253,6 +287,10 @@ pub fn save_key(
 pub fn save_models(config_path: &Path, models: Models) -> Result<Config, String> {
     for m in [&models.chat, &models.auto, &models.make] {
         yeobaek_brain::proxy::ModelRef::parse(m).map_err(|e| e.to_string())?;
+    }
+    // 사진은 고르지 않아도 된다
+    if !models.photo.trim().is_empty() {
+        yeobaek_brain::proxy::ModelRef::parse(&models.photo).map_err(|e| e.to_string())?;
     }
     yeobaek_brain::config::update_at(config_path, &[Change::Models(models)])
 }
@@ -352,7 +390,7 @@ mod tests {
             &store,
             |p| {
                 asked.lock().unwrap().push(p.to_string());
-                Ok(vec!["gpt-x".into()])
+                Ok((vec!["gpt-x".into()], vec!["gpt-image-x".into()]))
             },
             true,
         );
@@ -365,6 +403,11 @@ mod tests {
         assert!(ids.contains(&"openai/gpt-x"));
         assert!(ids.contains(&"claude-code/default"));
         assert!(ids.contains(&"anthropic/claude-opus-5-5"));
+        assert!(
+            !ids.contains(&"openai/gpt-image-x"),
+            "그림 모델은 글 역할에 없다"
+        );
+        assert_eq!(c.images[0].id, "openai/gpt-image-x");
         let shown = serde_json::to_string(&c).unwrap();
         assert!(!shown.contains("ZZZZ"), "{shown}");
 

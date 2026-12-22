@@ -27,11 +27,16 @@ use crate::{
 /// 시험 쪽에 있어야 하는 구절
 pub const MOCK_QUOTE: &str = "긴 문맥의 가운데 정보는 잘 쓰이지 않는다";
 
+/// 시험 그림(48×32 PNG)
+const MOCK_PNG: &str = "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";
+
 #[derive(Debug, Default)]
 pub struct MockBrain {
     pub calls: u32,
     /// 카드 출처로 댈 주소의 앞부분(`http://127.0.0.1:8000`)
     pub sources_at: Option<String>,
+    /// 설정에 적은 모델 이름(`mock/other`면 other). 없으면 echo. 비교 화면에서 두 모델을 가린다
+    pub name: Option<String>,
 }
 
 impl MockBrain {
@@ -41,6 +46,7 @@ impl MockBrain {
             calls: 0,
             sources_at: (model.starts_with("http://") || model.starts_with("https://"))
                 .then(|| model.trim_end_matches('/').to_string()),
+            name: (!model.is_empty() && !model.contains("://")).then(|| model.to_string()),
         }
     }
 }
@@ -51,7 +57,7 @@ impl Brain for MockBrain {
     }
 
     fn model(&self) -> &str {
-        "echo"
+        self.name.as_deref().unwrap_or("echo")
     }
 
     fn collect(&mut self, packet: &CollectPacket) -> Result<Collected, BrainError> {
@@ -173,6 +179,29 @@ impl Brain for MockBrain {
 
     /// 블록: 숫자가 둘 이상 있는 첫 근거의 숫자로 행을 만들고, 지어낸 행 하나를 섞는다(확인에서 버려진다).
     /// 요청에 "선"이 있으면 선 도표, "로그"가 있으면 로그 축. 인용은 첫 근거의 첫 문장
+    /// 작은 그림(48×32 PNG). 요청에 "깨진"이 있으면 그림이 아닌 바이트, "거절"이 있으면 거절
+    fn paint(&mut self, prompt: &str) -> Result<crate::block::Painted, BrainError> {
+        use base64::Engine as _;
+        self.calls += 1;
+        if prompt.contains("거절") {
+            return Err(BrainError::Refused);
+        }
+        let bytes = if prompt.contains("깨진") {
+            b"<html>not a picture</html>".to_vec()
+        } else {
+            base64::engine::general_purpose::STANDARD
+                .decode(MOCK_PNG)
+                .expect("시험 그림")
+        };
+        Ok(crate::block::Painted {
+            picture: crate::block::Picture {
+                bytes,
+                mime: "image/png".into(),
+            },
+            usage: reply(vec![]).usage,
+        })
+    }
+
     fn block(&mut self, req: &BlockRequest) -> Result<BlockMade, BrainError> {
         self.calls += 1;
         let ask = req.instruction.as_str();

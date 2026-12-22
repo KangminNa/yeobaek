@@ -29,7 +29,7 @@ const assert = require('assert');
         window.__calls.push({ cmd, args: JSON.parse(JSON.stringify(args ?? {})) });
         if (cmd === 'plugin:event|listen') return 1;
         if (cmd === 'setup_view')
-          return { first_run: false, keys: [{ provider: 'anthropic', name: 'Anthropic', source: 'keychain', placeholder: 'sk-ant-…' }], keychain_error: null, models: { chat: 'a', auto: 'a', make: 'a' }, choices: [], library: '/home/me/여백', default_library: '/home/me/여백', sessions: { found: 0, projects: 0, enabled: false, imported_turns: 0 } };
+          return { first_run: false, keys: [{ provider: 'anthropic', name: 'Anthropic', source: 'keychain', placeholder: 'sk-ant-…' }], keychain_error: null, models: { chat: 'a', auto: 'a', make: 'a', photo: '' }, choices: [], images: [], library: '/home/me/여백', default_library: '/home/me/여백', sessions: { found: 0, projects: 0, enabled: false, imported_turns: 0 } };
         if (cmd === 'initial_path') return null;
         if (cmd === 'plugin:dialog|open') return window.__pick;
         if (cmd === 'search_library') {

@@ -245,3 +245,16 @@ ul.predictions { list-style: none; padding: 0; margin: 0; }
 .setup-key { margin: 0 0 14px; }
 .setup-key h3 { margin: 0 0 4px; font-size: 0.95em; font-weight: 600; }
 .setup-key .setup-row { margin: 4px 0; }
+
+/* 10-6: 사진 블록과 모델 비교 */
+.blk-photo { margin: 0; }
+.blk-photo img { display: block; max-width: 100%; max-height: 420px; border-radius: 4px; }
+.blk-ai { margin-top: 4px; font-size: 0.8em; color: var(--muted, #666); }
+.blk-ai::before { content: "✦ "; }
+.blk-missing { color: var(--muted, #666); font-style: italic; }
+.blk-model-row { display: flex; gap: 8px; align-items: center; margin-top: 10px; flex-wrap: wrap; }
+.blk-model-row select { flex: 1; min-width: 0; }
+.blk-compare { border: 1px solid var(--rule, #ddd); border-radius: 6px; padding: 8px; margin: 8px 0; }
+.blk-sides { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.blk-side { min-width: 0; overflow: auto; }
+.blk-side .blk-table { font-size: 0.8em; }

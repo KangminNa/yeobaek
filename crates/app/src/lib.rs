@@ -592,15 +592,33 @@ fn new_block(kind: String, state: State<'_, AppState>) -> Result<i64, String> {
     with_session(&state, |s| s.new_block(kind, now_ms()))
 }
 
-/// 블록을 만들거나 고친다(새 버전). 쓰는 동안 뒤에서 돈다. 근거 확인을 지난 것만 버전이 된다
+/// 고른 모델 하나로 블록을 만든다(블록마다 모델 고르기, 비교, 사진). 그 회사 연결을 이번에만 만든다
+fn block_with(
+    model: &str,
+    req: &yeobaek_brain::block::BlockRequest,
+) -> Result<Routed<yeobaek_brain::block::Checked>, BrainError> {
+    let mut brain = yeobaek_brain::proxy::ModelRef::parse(model)?.connect()?;
+    let answer = yeobaek_brain::make_block(brain.as_mut(), req)?;
+    Ok(Routed {
+        answer,
+        brain: brain.name().to_string(),
+        model: brain.model().to_string(),
+    })
+}
+
+/// 블록을 만들거나 고친다(새 버전). 쓰는 동안 뒤에서 돈다. 근거 확인을 지난 것만 버전이 된다.
+/// `model`을 주면 그 모델로(없으면 써줘 모델, 사진은 사진 모델), `compare`면 지금 버전을 두고 비교 후보로 만든다
 #[tauri::command]
 async fn make_block(
     id: i64,
     instruction: String,
     cursor: Option<usize>,
     exclude: Vec<String>,
+    model: Option<String>,
+    compare: Option<bool>,
     app: AppHandle,
 ) -> Result<BlockView, String> {
+    let compare = compare.unwrap_or(false);
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
         refresh_library(&state, cursor);
@@ -610,12 +628,30 @@ async fn make_block(
                 s.path().to_path_buf(),
             ))
         })?;
-        let result = state.writer.block(&blocking.req);
+        let chosen = match model.filter(|m| !m.trim().is_empty()) {
+            Some(m) => Ok(Some(m)),
+            None if blocking.req.kind == yeobaek_brain::block::BlockKind::Photo => {
+                match state.writer.models().map(|m| m.photo) {
+                    Ok(p) if !p.trim().is_empty() => Ok(Some(p)),
+                    Ok(_) => Err(BrainError::Unavailable(
+                        "사진 모델을 고르지 않았습니다. 설정에서 골라 주세요".into(),
+                    )),
+                    Err(e) => Err(e),
+                }
+            }
+            None if compare => Err(BrainError::Unavailable("비교할 모델을 골라 주세요".into())),
+            None => Ok(None),
+        };
+        let result = match chosen {
+            Ok(Some(m)) => block_with(&m, &blocking.req),
+            Ok(None) => state.writer.block(&blocking.req),
+            Err(e) => Err(e),
+        };
         with_session(&state, |s| {
             if s.path() != path {
                 return Err("그사이 다른 글을 열어 블록을 버렸습니다".into());
             }
-            s.finish_block(&blocking, &result, &today(), now_ms())
+            s.finish_block(&blocking, &result, &today(), now_ms(), compare)
         })
     })
     .await

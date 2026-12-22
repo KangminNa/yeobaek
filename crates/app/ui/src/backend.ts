@@ -180,8 +180,8 @@ export interface Opened {
 
 // 아티팩트 블록(block.rs)
 
-export type BlockKind = "chart" | "table" | "quote";
-export const KIND_TEXT: Record<BlockKind, string> = { chart: "도표", table: "표", quote: "인용" };
+export type BlockKind = "chart" | "table" | "quote" | "photo";
+export const KIND_TEXT: Record<BlockKind, string> = { chart: "도표", table: "표", quote: "인용", photo: "사진" };
 
 /** 그리기 명세. x, y는 칸 번호(0부터) */
 export interface ChartSpec {
@@ -202,6 +202,8 @@ export interface BlockData {
   sources: { title: string; locator: string }[];
   chart: ChartSpec | null;
   quote: { text: string; source: number } | null;
+  /** 사진: 그림 파일과 만든 모델. 바이트는 BlockView.image로 온다 */
+  image?: { file: string; mime: string; model: string; prompt: string } | null;
 }
 
 export interface BlockView {
@@ -216,11 +218,22 @@ export interface BlockView {
   declined: string | null;
   /** 방금 요청에서 근거와 맞지 않아 버린 행 수 */
   dropped: number;
+  /** 사진: 지금 버전의 그림(data: 주소) */
+  image: string | null;
+  /** 다른 모델로 비교한 버전(비교 요청의 답에만) */
+  candidate: { version: number; model: string; data: BlockData | null; image: string | null } | null;
 }
 
 export const newBlock = (kind: BlockKind) => invoke<number>("new_block", { kind });
-export const makeBlock = (id: number, instruction: string, cursor: number | null, exclude: string[]) =>
-  invoke<BlockView>("make_block", { id, instruction, cursor, exclude });
+/** model이 있으면 그 모델로(없으면 역할의 모델), compare면 지금 버전을 두고 비교 후보로 */
+export const makeBlock = (
+  id: number,
+  instruction: string,
+  cursor: number | null,
+  exclude: string[],
+  model: string | null = null,
+  compare = false,
+) => invoke<BlockView>("make_block", { id, instruction, cursor, exclude, model, compare });
 export const blockView = (id: number) => invoke<BlockView>("block_view", { id });
 export const setBlockVersion = (id: number, version: number) => invoke<BlockView>("set_block_version", { id, version });
 export const setBlockCaption = (id: number, caption: string) => invoke<BlockView>("set_block_caption", { id, caption });
@@ -251,6 +264,8 @@ export interface Models {
   chat: string;
   auto: string;
   make: string;
+  /** 사진 블록. 비어 있으면 고르지 않음 */
+  photo: string;
 }
 
 export interface ProviderKey {
@@ -271,6 +286,7 @@ export interface SetupView {
   keychain_error: string | null;
   models: Models;
   choices: Choice[];
+  images: Choice[];
   library: string | null;
   default_library: string | null;
   sessions: { found: number; projects: number; enabled: boolean; imported_turns: number };
@@ -290,7 +306,7 @@ export const saveKey = (provider: string, key: string) =>
   invoke<{ key: KeySource; note: string | null }>("save_key", { provider, key });
 export const deleteKey = (provider: string) => invoke<SetupView>("delete_key", { provider });
 /** 키가 있는 회사의 모델 목록과 Claude Code. 회사에 물으므로 늦게 온다 */
-export const modelChoices = () => invoke<{ choices: Choice[]; notes: string[] }>("model_choices");
+export const modelChoices = () => invoke<{ choices: Choice[]; images: Choice[]; notes: string[] }>("model_choices");
 export const saveModels = (models: Models) => invoke<SetupView>("save_models", { models });
 export const chooseLibrary = (path: string) => invoke<SetupView>("choose_library", { path });
 export const importSessions = () => invoke<Imported>("import_sessions");

@@ -86,6 +86,8 @@ pub struct Models {
     pub chat: String,
     pub auto: String,
     pub make: String,
+    /// 사진 블록. 비어 있으면 고르지 않았다(그림 모델은 회사 목록에서 고른다)
+    pub photo: String,
 }
 
 impl Default for Models {
@@ -94,6 +96,7 @@ impl Default for Models {
             chat: DEFAULT_MODEL.into(),
             auto: DEFAULT_MODEL.into(),
             make: DEFAULT_MODEL.into(),
+            photo: String::new(),
         }
     }
 }
@@ -261,6 +264,7 @@ mod tests {
             chat: "mock/echo".into(),
             auto: "mock/echo".into(),
             make: "mock/echo".into(),
+            photo: String::new(),
         })
         .unwrap()
     }
