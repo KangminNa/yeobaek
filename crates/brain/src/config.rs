@@ -16,6 +16,12 @@
 //!
 //! [import]
 //! claude_code = true       # Claude Code 지난 대화 가져오기(기본 꺼짐). 켜 두면 앱을 열 때 새 대화를 더 가져온다
+//!
+//! [editor]                 # 쓰는 화면의 글씨. 내보낼 글꼴과는 따로다
+//! font = "sans"            # sans(시스템), serif(명조), mono(고정폭), 또는 글꼴 이름
+//! size = 17                # 글자 크기(px, 13~28)
+//! line_height = 1.9        # 줄 간격(1.2~2.6)
+//! width = 720              # 글 폭(px, 480~1200)
 //! ```
 //!
 //! 앱이 이 파일을 고칠 때(첫 실행, 설정)는 바꾼 값만 바꾸고 주석과 다른 값은 그대로 둔다([`update`]).
@@ -35,6 +41,64 @@ pub struct Config {
     pub budget: Budget,
     pub library: LibraryConfig,
     pub import: ImportConfig,
+    pub editor: Editor,
+}
+
+/// 쓰는 화면의 글씨(글꼴, 크기, 줄 간격, 폭). 내보낼 글꼴과는 따로다
+#[derive(Debug, Clone, PartialEq, Deserialize, serde::Serialize)]
+#[serde(default)]
+pub struct Editor {
+    /// `sans`, `serif`, `mono`, 또는 글꼴 이름(글자·숫자·띄어쓰기·`-`·`_`만)
+    pub font: String,
+    pub size: u32,
+    pub line_height: f64,
+    pub width: u32,
+}
+
+impl Default for Editor {
+    fn default() -> Self {
+        Self {
+            font: "sans".into(),
+            size: 17,
+            line_height: 1.9,
+            width: 720,
+        }
+    }
+}
+
+pub const EDITOR_SIZE: (u32, u32) = (13, 28);
+pub const EDITOR_LINE_HEIGHT: (f64, f64) = (1.2, 2.6);
+pub const EDITOR_WIDTH: (u32, u32) = (480, 1200);
+pub const FONT_PRESETS: [&str; 3] = ["sans", "serif", "mono"];
+
+impl Editor {
+    /// 쓸 수 있는 값으로: 숫자는 범위 안으로 맞추고(줄 간격은 0.05 단위), 글꼴 이름은 확인한다.
+    /// 글꼴 이름은 화면의 CSS 값이 되므로 글자·숫자·띄어쓰기·`-`·`_`만 받는다
+    pub fn checked(&self) -> Result<Editor, String> {
+        let font = self.font.split_whitespace().collect::<Vec<_>>().join(" ");
+        let ok = !font.is_empty()
+            && font.chars().count() <= 60
+            && font
+                .chars()
+                .all(|c| c.is_alphanumeric() || c == ' ' || c == '-' || c == '_');
+        if !ok {
+            return Err(
+                "글꼴 이름은 60자 안에서 글자, 숫자, 띄어쓰기, -, _만 쓸 수 있습니다".into(),
+            );
+        }
+        let lh = if self.line_height.is_finite() {
+            self.line_height
+        } else {
+            Editor::default().line_height
+        };
+        let lh = (lh.clamp(EDITOR_LINE_HEIGHT.0, EDITOR_LINE_HEIGHT.1) * 20.0).round() / 20.0;
+        Ok(Editor {
+            font,
+            size: self.size.clamp(EDITOR_SIZE.0, EDITOR_SIZE.1),
+            line_height: lh,
+            width: self.width.clamp(EDITOR_WIDTH.0, EDITOR_WIDTH.1),
+        })
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
@@ -52,11 +116,13 @@ pub struct ImportConfig {
 }
 
 /// 설정에서 바꿀 값 하나
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Change {
     Models(Models),
     LibraryRoot(PathBuf),
     ImportClaudeCode(bool),
+    /// [`Editor::checked`]를 지난 값만
+    Editor(Editor),
 }
 
 /// 하루 한도. 자동 수집에만 건다
@@ -147,6 +213,13 @@ pub fn apply(raw: &str, changes: &[Change]) -> Result<String, String> {
             Change::ImportClaudeCode(on) => {
                 table(&mut doc, "import")?["claude_code"] = value(*on);
             }
+            Change::Editor(e) => {
+                let t = table(&mut doc, "editor")?;
+                t["font"] = value(&e.font);
+                t["size"] = value(i64::from(e.size));
+                t["line_height"] = value(e.line_height);
+                t["width"] = value(i64::from(e.width));
+            }
         }
     }
     Ok(doc.to_string())
@@ -223,6 +296,64 @@ mod tests {
         assert!(c.import.claude_code);
         assert!(c.library.root.is_none());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// 글씨: 범위 밖 값은 맞추고, CSS가 될 수 없는 글꼴 이름은 받지 않는다. 파일에는 그 값만 바뀐다
+    #[test]
+    fn editor_values_are_checked_and_saved() {
+        assert_eq!(parse("").unwrap().editor, Editor::default());
+        let e = Editor {
+            font: "  Noto   Serif KR ".into(),
+            size: 99,
+            line_height: 0.4,
+            width: 3,
+        }
+        .checked()
+        .unwrap();
+        assert_eq!(
+            (e.font.as_str(), e.size, e.line_height, e.width),
+            ("Noto Serif KR", 28, 1.2, 480)
+        );
+        let e = Editor {
+            line_height: 1.83,
+            ..Editor::default()
+        }
+        .checked()
+        .unwrap();
+        assert_eq!(e.line_height, 1.85);
+        for bad in [
+            "",
+            "a; color: red",
+            "x\"y",
+            "url(a)",
+            "가{}",
+            &"가".repeat(61),
+        ] {
+            let e = Editor {
+                font: bad.to_string(),
+                ..Editor::default()
+            };
+            assert!(e.checked().is_err(), "{bad}");
+        }
+        let nan = Editor {
+            line_height: f64::NAN,
+            ..Editor::default()
+        };
+        assert_eq!(nan.checked().unwrap().line_height, 1.9);
+
+        let raw = "# 내 설정\n[editor]\nfont = \"serif\" # 명조\n";
+        let out = apply(
+            raw,
+            &[Change::Editor(Editor {
+                size: 20,
+                ..Editor::default()
+            })],
+        )
+        .unwrap();
+        assert!(out.starts_with("# 내 설정\n"), "{out}");
+        let c = parse(&out).unwrap();
+        assert_eq!((c.editor.font.as_str(), c.editor.size), ("sans", 20));
+        assert_eq!(c.editor.line_height, 1.9);
     }
 
     #[test]

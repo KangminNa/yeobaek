@@ -268,6 +268,15 @@ export interface Models {
   photo: string;
 }
 
+/** 쓰는 화면의 글씨(설정 [editor]) */
+export interface Editor {
+  /** sans, serif, mono, 또는 글꼴 이름 */
+  font: string;
+  size: number;
+  line_height: number;
+  width: number;
+}
+
 export interface ProviderKey {
   provider: string;
   name: string;
@@ -290,6 +299,7 @@ export interface SetupView {
   library: string | null;
   default_library: string | null;
   sessions: { found: number; projects: number; enabled: boolean; imported_turns: number };
+  editor: Editor;
 }
 
 export interface Imported {
@@ -308,6 +318,9 @@ export const deleteKey = (provider: string) => invoke<SetupView>("delete_key", {
 /** 키가 있는 회사의 모델 목록과 Claude Code. 회사에 물으므로 늦게 온다 */
 export const modelChoices = () => invoke<{ choices: Choice[]; images: Choice[]; notes: string[] }>("model_choices");
 export const saveModels = (models: Models) => invoke<SetupView>("save_models", { models });
+export const editorSettings = () => invoke<Editor>("editor_settings");
+/** 저장한 값(앱이 범위 안으로 맞춘 값)을 돌려준다 */
+export const saveEditor = (editor: Editor) => invoke<Editor>("save_editor", { editor });
 export const chooseLibrary = (path: string) => invoke<SetupView>("choose_library", { path });
 export const importSessions = () => invoke<Imported>("import_sessions");
 export const newDoc = (title: string) => invoke<string>("new_doc", { title });

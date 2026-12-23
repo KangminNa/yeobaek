@@ -5,6 +5,7 @@
 // 서재를 고르기 전에는 닫을 수 없다(글이 쌓일 곳이 없다). 글은 늘 textContent로 넣는다.
 
 import * as backend from "./backend";
+import { applyEditor, DEFAULT_EDITOR, EDITOR_LIMITS, FONT_PRESETS, normalize } from "./editor-style";
 import { el } from "./panel";
 
 export interface SetupDeps {
@@ -58,7 +59,50 @@ export function createSetup(root: HTMLElement, d: SetupDeps) {
   const sessGo = el("button", { type: "button" }, "가져오기") as HTMLButtonElement;
   const sessMsg = el("p", { class: "setup-msg", "aria-live": "polite" });
 
-  // 4. 첫 글
+  // 4. 글씨: 움직이는 동안 바로 보이고, 손을 떼면 저장한다
+  let typeSaved: backend.Editor = { ...DEFAULT_EDITOR };
+  const fontSel = el(
+    "select",
+    { "aria-label": "글꼴" },
+    ...Object.entries(FONT_PRESETS).map(([id, f]) => el("option", { value: id }, f.label)),
+    el("option", { value: "custom" }, "직접 적기"),
+  ) as HTMLSelectElement;
+  const fontName = el("input", {
+    type: "text",
+    placeholder: "설치된 글꼴 이름(예: Pretendard)",
+    "aria-label": "글꼴 이름",
+    maxlength: "60",
+  }) as HTMLInputElement;
+  const slider = (key: "size" | "line_height" | "width", label: string) => {
+    const [lo, hi, step] = EDITOR_LIMITS[key];
+    const input = el("input", {
+      type: "range",
+      min: String(lo),
+      max: String(hi),
+      step: String(step),
+      "data-key": key,
+      "aria-label": label,
+    }) as HTMLInputElement;
+    const out = el("output", {});
+    return { key, label, input, out };
+  };
+  const sliders = [slider("size", "글자 크기"), slider("line_height", "줄 간격"), slider("width", "글 폭")];
+  const typeReset = el("button", { type: "button" }, "기본값으로") as HTMLButtonElement;
+  const typeMsg = el("p", { class: "setup-msg", "aria-live": "polite" });
+  const typeBox = el(
+    "div",
+    { class: "setup-type" },
+    el("span", {}, "글꼴"),
+    el("div", { class: "setup-font" }, fontSel, fontName),
+    ...sliders.flatMap((sl) => [el("span", {}, sl.label), sl.input, sl.out]),
+  );
+  const sample = el(
+    "p",
+    { class: "setup-sample" },
+    "여백은 쓰는 동안 옆에서 자료를 모읍니다. The quick brown fox jumps over the lazy dog. 0123456789",
+  );
+
+  // 5. 첫 글
   const titleInput = el("input", { type: "text", placeholder: "글 제목", "aria-label": "새 글 제목" }) as HTMLInputElement;
   const titleGo = el("button", { type: "submit", class: "primary" }, "만들고 쓰기") as HTMLButtonElement;
   const titleForm = el("form", { class: "setup-row" }, titleInput, titleGo) as HTMLFormElement;
@@ -100,7 +144,16 @@ export function createSetup(root: HTMLElement, d: SetupDeps) {
         libMsg,
       ),
       section("3", "지난 대화 가져오기 (선택)", sessState, el("div", { class: "setup-row" }, sessGo), sessMsg),
-      section("4", "첫 글", titleForm, titleMsg),
+      section(
+        "4",
+        "글씨",
+        el("p", { class: "muted" }, "쓰는 화면의 글꼴, 크기, 줄 간격, 폭입니다. 패널과 내보낼 글의 글꼴은 바뀌지 않습니다."),
+        typeBox,
+        sample,
+        el("div", { class: "setup-row" }, typeReset),
+        typeMsg,
+      ),
+      section("5", "첫 글", titleForm, titleMsg),
       el("div", { class: "setup-foot" }, close),
     ),
   );
@@ -111,7 +164,7 @@ export function createSetup(root: HTMLElement, d: SetupDeps) {
     heading.textContent = v.first_run ? "여백 시작하기" : "설정";
     lead.textContent = v.first_run
       ? "처음 한 번만 정합니다. 나중에 위의 \u201c설정\u201d에서 바꿀 수 있습니다."
-      : "모델, 키, 서재, 지난 대화 가져오기를 바꿉니다.";
+      : "모델, 키, 서재, 지난 대화 가져오기, 글씨를 바꿉니다.";
 
     for (const k of v.keys) {
       let row = keyRows.get(k.provider);
@@ -160,6 +213,8 @@ export function createSetup(root: HTMLElement, d: SetupDeps) {
     sessGo.textContent = s.enabled ? "새 대화 가져오기" : "가져오기";
     sessGo.disabled = busy || !v.library || s.found === 0;
     if (!v.library && s.found > 0) sessMsg.textContent = "서재를 먼저 골라 주세요.";
+
+    drawType(typeSaved);
 
     titleInput.disabled = titleGo.disabled = busy || !v.library;
     close.disabled = !v.library;
@@ -274,6 +329,72 @@ export function createSetup(root: HTMLElement, d: SetupDeps) {
       });
     });
 
+  /** 글씨 칸을 값에 맞춘다(글꼴 이름 칸은 직접 적기일 때만) */
+  function drawType(e: backend.Editor) {
+    const custom = !FONT_PRESETS[e.font];
+    fontSel.value = custom ? "custom" : e.font;
+    fontName.hidden = !custom;
+    if (custom && document.activeElement !== fontName) fontName.value = e.font;
+    for (const sl of sliders) {
+      sl.input.value = String(e[sl.key]);
+      sl.out.textContent = label(sl.key, e[sl.key]);
+    }
+  }
+
+  function label(key: "size" | "line_height" | "width", n: number): string {
+    return key === "size" ? `${n}px` : key === "width" ? `${n}px` : n.toFixed(2);
+  }
+
+  /** 칸의 지금 값(아직 저장 전) */
+  function typeNow(): backend.Editor {
+    const font = fontSel.value === "custom" ? fontName.value.trim() : fontSel.value;
+    const e = { ...typeSaved, font };
+    for (const sl of sliders) e[sl.key] = Number(sl.input.value);
+    return e;
+  }
+
+  /** 미리 보인다: 편집기와 보기 글 */
+  function preview() {
+    const e = typeNow();
+    for (const sl of sliders) sl.out.textContent = label(sl.key, e[sl.key]);
+    applyEditor(e.font ? e : { ...e, font: typeSaved.font });
+  }
+
+  async function saveType(e: backend.Editor) {
+    typeMsg.textContent = "";
+    try {
+      typeSaved = normalize(await backend.saveEditor(e));
+      typeMsg.textContent = "저장했습니다.";
+    } catch (err) {
+      // 거절되면 편집기는 저장된 값으로, 칸은 그대로 둔다(적은 이름을 고칠 수 있게)
+      typeMsg.textContent = String(err);
+      applyEditor(typeSaved);
+      return;
+    }
+    applyEditor(typeSaved);
+    drawType(typeSaved);
+  }
+
+  fontSel.addEventListener("change", () => {
+    if (fontSel.value === "custom") {
+      fontName.hidden = false;
+      fontName.focus();
+      return; // 이름을 적고 Enter나 칸을 떠나면 저장
+    }
+    fontName.hidden = true;
+    preview();
+    void saveType(typeNow());
+  });
+  fontName.addEventListener("input", preview);
+  fontName.addEventListener("change", () => {
+    if (fontName.value.trim()) void saveType(typeNow());
+  });
+  for (const sl of sliders) {
+    sl.input.addEventListener("input", preview);
+    sl.input.addEventListener("change", () => void saveType(typeNow()));
+  }
+  typeReset.addEventListener("click", () => void saveType({ ...DEFAULT_EDITOR }));
+
   async function chooseLibrary(path: string) {
     libMsg.textContent = "";
     try {
@@ -334,6 +455,7 @@ export function createSetup(root: HTMLElement, d: SetupDeps) {
   });
 
   function hide() {
+    applyEditor(typeSaved); // 저장하지 않은 미리보기는 거둔다
     root.hidden = true;
     d.closed();
   }
@@ -349,7 +471,8 @@ export function createSetup(root: HTMLElement, d: SetupDeps) {
     async show() {
       v = await backend.setupView();
       libCandidate = null;
-      for (const m of [modelMsg, libMsg, sessMsg, titleMsg]) m.textContent = "";
+      typeSaved = normalize(v.editor);
+      for (const m of [modelMsg, libMsg, sessMsg, titleMsg, typeMsg]) m.textContent = "";
       for (const r of keyRows.values()) r.msg.textContent = "";
       fetched = null;
       fetchedImages = null;

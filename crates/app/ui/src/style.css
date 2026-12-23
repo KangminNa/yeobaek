@@ -37,8 +37,11 @@ button { font: inherit; color: inherit; }
 .editor { min-height: 0; overflow: auto; }
 .editor .cm-editor { height: 100%; }
 .editor .cm-editor.cm-focused { outline: none; }
-.editor .cm-scroller { font-family: inherit; line-height: 1.9; }
-.editor .cm-content { max-width: 720px; margin: 0 auto; padding: 48px 32px 30vh; font-size: 17px; }
+/* 쓰는 화면의 글씨는 설정에서 바꾼다(editor-style.ts). 패널과 다른 화면은 시스템 글꼴 그대로 */
+.editor .cm-scroller { font-family: var(--edit-font, inherit); line-height: var(--edit-line, 1.9); }
+.editor .cm-content { max-width: var(--edit-width, 720px); margin: 0 auto; padding: 48px 32px 30vh; font-size: var(--edit-size, 17px); }
+/* 블록(도표·표)과 써줘 칸은 본문 글씨를 따르지 않는다 */
+.editor .cm-content .cm-block, .editor .cm-content .write { font-family: system-ui, -apple-system, "Apple SD Gothic Neo", "Noto Sans KR", sans-serif; line-height: 1.6; }
 
 .panel { border-left: 1px solid var(--rule); padding: 16px 20px; font-size: 13px; line-height: 1.6; overflow: auto; }
 .panel section { margin-bottom: 28px; }
@@ -258,3 +261,11 @@ ul.predictions { list-style: none; padding: 0; margin: 0; }
 .blk-sides { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .blk-side { min-width: 0; overflow: auto; }
 .blk-side .blk-table { font-size: 0.8em; }
+
+/* 11-1: 글씨 설정 */
+.setup-type { display: grid; grid-template-columns: 6em 1fr 4.5em; gap: 8px 12px; align-items: center; margin: 8px 0; }
+.setup-type input[type="range"] { width: 100%; }
+.setup-type output { text-align: right; color: var(--muted); font-variant-numeric: tabular-nums; }
+.setup-type .setup-font { display: flex; gap: 8px; grid-column: 2 / 4; }
+.setup-type .setup-font input { flex: 1; min-width: 0; }
+.setup-sample { border: 1px solid var(--rule); border-radius: 4px; padding: 10px 14px; margin: 8px 0; font-family: var(--edit-font, inherit); font-size: var(--edit-size, 17px); line-height: var(--edit-line, 1.9); }

@@ -67,6 +67,8 @@ pub struct SetupView {
     /// 서재 기본값(`~/여백`)
     pub default_library: Option<String>,
     pub sessions: SessionsView,
+    /// 쓰는 화면의 글씨
+    pub editor: yeobaek_brain::config::Editor,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -200,6 +202,7 @@ pub fn view(config: &Config, store: &dyn KeyStore, index: Option<&Index>) -> Set
             .collect(),
         keychain_error,
         models: config.models.clone(),
+        editor: config.editor.clone(),
         choices,
         images,
         library: config
@@ -293,6 +296,15 @@ pub fn save_models(config_path: &Path, models: Models) -> Result<Config, String>
         yeobaek_brain::proxy::ModelRef::parse(&models.photo).map_err(|e| e.to_string())?;
     }
     yeobaek_brain::config::update_at(config_path, &[Change::Models(models)])
+}
+
+/// 쓰는 화면의 글씨를 저장한다. 범위 밖 숫자는 맞추고, 글꼴 이름이 이상하면 거절한다
+pub fn save_editor(
+    config_path: &Path,
+    editor: &yeobaek_brain::config::Editor,
+) -> Result<Config, String> {
+    let e = editor.checked()?;
+    yeobaek_brain::config::update_at(config_path, &[Change::Editor(e)])
 }
 
 /// 서재를 고른다: 쓸 수 있는 폴더인지 보고, 하위 폴더를 만들고, 설정에 적는다
@@ -472,6 +484,29 @@ mod tests {
             chat: "anthropic/claude-haiku-5-5".into(),
             ..Models::default()
         };
+        // 글씨: 맞춘 값이 저장되고 서재는 그대로. 이상한 글꼴 이름은 쓰지 않는다
+        let wide = yeobaek_brain::config::Editor {
+            font: "serif".into(),
+            width: 5000,
+            ..Default::default()
+        };
+        let c = save_editor(&cfg, &wide).unwrap();
+        assert_eq!((c.editor.font.as_str(), c.editor.width), ("serif", 1200));
+        assert!(c.library.root.is_some());
+        assert_eq!(view(&c, &MemoryKeys::default(), None).editor.width, 1200);
+        let bad = yeobaek_brain::config::Editor {
+            font: "x; background: url(a)".into(),
+            ..Default::default()
+        };
+        assert!(save_editor(&cfg, &bad).is_err());
+        assert_eq!(
+            yeobaek_brain::config::update_at(&cfg, &[])
+                .unwrap()
+                .editor
+                .font,
+            "serif"
+        );
+
         let config = save_models(&cfg, models.clone()).unwrap();
         assert_eq!(config.models, models);
         assert_eq!(

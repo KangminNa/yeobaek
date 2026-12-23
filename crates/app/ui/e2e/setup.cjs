@@ -37,6 +37,7 @@ const OPENAI = 'sk-proj-OPENSECRET0123456789abcdef';
       library: null,
       default_library: '/home/me/여백',
       sessions: { found: 3, projects: 2, enabled: false, imported_turns: 0 },
+      editor: { font: 'serif', size: 20, line_height: 2.2, width: 600 },
     };
     const copy = () => JSON.parse(JSON.stringify(v));
     window.__TAURI_INTERNALS__ = {
@@ -63,6 +64,13 @@ const OPENAI = 'sk-proj-OPENSECRET0123456789abcdef';
           };
         }
         if (cmd === 'save_models') return ((v.models = args.models), copy());
+        if (cmd === 'editor_settings') return { ...v.editor };
+        if (cmd === 'save_editor') {
+          // 앱처럼: 이상한 글꼴 이름은 거절, 숫자는 범위 안으로
+          if (!/^[\p{L}\p{N} _-]{1,60}$/u.test(args.editor.font)) throw '글꼴 이름은 60자 안에서 글자, 숫자, 띄어쓰기, -, _만 쓸 수 있습니다';
+          v.editor = { ...args.editor, width: Math.min(1200, Math.max(480, args.editor.width)) };
+          return { ...v.editor };
+        }
         if (cmd === 'plugin:dialog|open') return window.__pick;
         if (cmd === 'choose_library') {
           if (args.path.includes('Dropbox')) throw 'Dropbox 동기화 폴더라 서재로 쓸 수 없습니다. 동기화되지 않는 폴더를 골라 주세요';
@@ -99,7 +107,7 @@ const OPENAI = 'sk-proj-OPENSECRET0123456789abcdef';
   assert.strictEqual(await page.isVisible('#setup'), true, '서재 전에는 Esc로도 닫지 않는다');
   assert.strictEqual((await calls('initial_path')).length, 0, '첫 실행이면 글을 열지 않는다');
   assert.strictEqual(await page.isDisabled('.setup-step:nth-of-type(3) button'), true, '서재 전에는 가져오기 못 함');
-  assert.strictEqual(await page.isDisabled('.setup-step:nth-of-type(4) button'), true, '서재 전에는 글 못 만듦');
+  assert.strictEqual(await page.isDisabled('.setup-step:nth-of-type(5) button'), true, '서재 전에는 글 못 만듦');
 
   // 2) 키: 틀린 꼴은 까닭을 보여준다. 입력칸은 보낼 때마다 비운다
   const A = '[data-provider=anthropic]';
@@ -175,7 +183,7 @@ const OPENAI = 'sk-proj-OPENSECRET0123456789abcdef';
   // 6) 첫 글: 쓸 수 없는 제목은 까닭, 맞으면 화면이 닫히고 그 글이 열린다
   await page.fill('input[aria-label="새 글 제목"] >> nth=-1', '<b>제목</b>');
   await page.click('text=만들고 쓰기');
-  await page.waitForFunction(() => document.querySelector('.setup-step:nth-of-type(4) .setup-msg').textContent.includes('쓸 수 없는'));
+  await page.waitForFunction(() => document.querySelector('.setup-step:nth-of-type(5) .setup-msg').textContent.includes('쓸 수 없는'));
   assert.strictEqual(await page.$('.setup b'), null, '글은 HTML이 아니다');
   await page.fill('input[aria-label="새 글 제목"] >> nth=-1', '긴 문맥');
   await page.click('text=만들고 쓰기');
@@ -191,7 +199,53 @@ const OPENAI = 'sk-proj-OPENSECRET0123456789abcdef';
   );
   assert.ok(!(await page.content()).includes('SECRET'));
 
-  // 8) 설정으로 다시 열고 Esc로 닫는다. 새 글은 막대에서도 만든다
+  // 8) 글씨(11-1): 시작할 때 설정 값이 편집기에 걸려 있다(명조, 20px, 2.2, 600px). 패널 글씨는 그대로
+  const editorStyle = () =>
+    page.evaluate(() => {
+      const c = getComputedStyle(document.querySelector('.cm-content'));
+      const sc = getComputedStyle(document.querySelector('.cm-scroller'));
+      return { size: c.fontSize, width: c.maxWidth, line: c.lineHeight, font: sc.fontFamily };
+    });
+  let st = await editorStyle();
+  assert.deepStrictEqual([st.size, st.width], ['20px', '600px']);
+  assert.strictEqual(st.line, `${20 * 2.2}px`);
+  assert.match(st.font, /Myungjo|Serif/);
+  assert.doesNotMatch(await page.evaluate(() => getComputedStyle(document.querySelector('.panel, #panel, aside') ?? document.body).fontFamily), /Myungjo/);
+  await page.click('#settings');
+  await page.waitForSelector('#setup:not([hidden])');
+  assert.strictEqual(await page.inputValue('.setup-type select'), 'serif');
+  // 끌면 바로 보이고(저장 전), 손을 떼면 저장한다
+  const slide = (key, value, change) =>
+    page.evaluate(([key, value, change]) => {
+      const i = document.querySelector(`.setup-type input[data-key="${key}"]`);
+      i.value = String(value);
+      i.dispatchEvent(new Event('input', { bubbles: true }));
+      if (change) i.dispatchEvent(new Event('change', { bubbles: true }));
+    }, [key, value, change]);
+  await slide('size', 24, false);
+  assert.strictEqual((await editorStyle()).size, '24px');
+  assert.strictEqual((await calls('save_editor')).length, 0);
+  await slide('size', 24, true);
+  await page.waitForFunction(() => window.__calls.some((c) => c.cmd === 'save_editor'));
+  assert.deepStrictEqual((await calls('save_editor'))[0].args.editor, { font: 'serif', size: 24, line_height: 2.2, width: 600 });
+  assert.match(await page.textContent('.setup-type'), /24px/);
+  // 직접 적은 글꼴: CSS가 될 수 없는 이름은 거절되고 편집기에 걸리지 않는다
+  await page.selectOption('.setup-type select', 'custom');
+  await page.fill('.setup-type input[type="text"]', 'x; color: red');
+  await page.press('.setup-type input[type="text"]', 'Enter');
+  await page.waitForFunction(() => /글꼴 이름은/.test(document.querySelector('#setup').textContent));
+  assert.doesNotMatch((await editorStyle()).font, /color/);
+  await page.fill('.setup-type input[type="text"]', 'Pretendard');
+  await page.press('.setup-type input[type="text"]', 'Enter');
+  await page.waitForFunction(() => window.__calls.filter((c) => c.cmd === 'save_editor').at(-1).args.editor.font === 'Pretendard');
+  await page.waitForFunction(() => getComputedStyle(document.querySelector('.cm-scroller')).fontFamily.startsWith('Pretendard') || getComputedStyle(document.querySelector('.cm-scroller')).fontFamily.startsWith('"Pretendard"'));
+  // 기본값으로
+  await page.click('.setup-step >> text=기본값으로');
+  await page.waitForFunction(() => getComputedStyle(document.querySelector('.cm-content')).fontSize === '17px');
+  assert.deepStrictEqual((await calls('save_editor')).at(-1).args.editor, { font: 'sans', size: 17, line_height: 1.9, width: 720 });
+  await page.keyboard.press('Escape');
+
+  // 9) 설정으로 다시 열고 Esc로 닫는다. 새 글은 막대에서도 만든다
   await page.click('#settings');
   await page.waitForSelector('#setup:not([hidden])');
   assert.strictEqual(await page.textContent('#setup-title'), '설정');

@@ -261,6 +261,30 @@ fn save_models(models: Models, state: State<'_, AppState>) -> Result<SetupView, 
     setup_view(state)
 }
 
+/// 쓰는 화면의 글씨. 화면이 처음 뜰 때 받는다
+#[tauri::command]
+fn editor_settings(state: State<'_, AppState>) -> Result<yeobaek_brain::config::Editor, String> {
+    Ok(state
+        .config
+        .lock()
+        .map_err(|e| e.to_string())?
+        .editor
+        .clone())
+}
+
+/// 글씨를 저장한다. 저장한 값(맞춘 값)을 돌려준다
+#[tauri::command]
+fn save_editor(
+    editor: yeobaek_brain::config::Editor,
+    state: State<'_, AppState>,
+) -> Result<yeobaek_brain::config::Editor, String> {
+    let config = setup::save_editor(&config_path()?, &editor)?;
+    // 글씨만 바뀌었다: 두뇌는 다시 잇지 않는다
+    let saved = config.editor.clone();
+    state.config.lock().map_err(|e| e.to_string())?.editor = saved.clone();
+    Ok(saved)
+}
+
 /// 서재를 고른다. 동기화 폴더와 네트워크 드라이브는 까닭을 돌려준다
 #[tauri::command]
 fn choose_library(
@@ -1060,6 +1084,8 @@ pub fn run() {
             make,
             initial_path,
             setup_view,
+            editor_settings,
+            save_editor,
             model_choices,
             save_key,
             delete_key,

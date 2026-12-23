@@ -33,6 +33,7 @@ import {
   renderTurns,
 } from "./panel";
 import { claimMarks, setClaimMarks } from "./review-mark";
+import { applyEditor } from "./editor-style";
 import { createLibrary } from "./library";
 import { recorder } from "./recorder";
 import { createSetup } from "./setup";
@@ -710,6 +711,8 @@ newTitle.addEventListener("keydown", (e) => {
 
 // 서재를 아직 고르지 않았으면 첫 실행 화면. 아니면 실행할 때 준 글, 없으면 서재에서 가장 최근 글을 연다
 void (async () => {
+  // 쓰는 화면의 글씨(설정 [editor]). 못 읽으면 기본값 그대로
+  applyEditor(await backend.editorSettings().catch(() => null));
   try {
     const v = await backend.setupView();
     library = v.library;
