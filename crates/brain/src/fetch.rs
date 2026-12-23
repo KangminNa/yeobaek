@@ -7,6 +7,8 @@ use std::time::{Duration, Instant};
 
 use reqwest::Url;
 use reqwest::blocking::Client;
+use reqwest::header::HeaderValue;
+use reqwest::redirect::Policy;
 
 use crate::BrainError;
 
@@ -49,9 +51,14 @@ fn gate(base: &str) -> Arc<Mutex<Instant>> {
 
 impl Fetch {
     pub fn new(base: &str, gap: Duration) -> Result<Self, BrainError> {
+        Self::with_redirects(base, gap, Policy::default())
+    }
+
+    pub fn with_redirects(base: &str, gap: Duration, policy: Policy) -> Result<Self, BrainError> {
         let base = base.trim_end_matches('/').to_string();
         let client = Client::builder()
             .timeout(TIMEOUT)
+            .redirect(policy)
             .user_agent(concat!("yeobaek/", env!("CARGO_PKG_VERSION")))
             .build()
             .map_err(|e| BrainError::Unavailable(e.to_string()))?;
@@ -69,6 +76,16 @@ impl Fetch {
 
     /// 간격을 지켜 묻는다(잠금이 곧 "한 번에 하나"). 본문을 돌려준다. 404는 `Ok(None)`
     pub fn get(&self, url: Url) -> Result<Option<String>, String> {
+        let body = self.get_bytes(url, None)?;
+        Ok(body.map(|b| String::from_utf8_lossy(&b).into_owned()))
+    }
+
+    /// 바이트 그대로. `header`는 키를 싣는 (이름, 값)
+    pub fn get_bytes(
+        &self,
+        url: Url,
+        header: Option<(&str, String)>,
+    ) -> Result<Option<Vec<u8>>, String> {
         let mut next = self.next.lock().map_err(|_| "색인 잠금".to_string())?;
         let mut retried = false;
         loop {
@@ -77,7 +94,7 @@ impl Fetch {
                 return Err(BUSY.into());
             }
             std::thread::sleep(wait);
-            let result = self.get_once(url.clone());
+            let result = self.get_once(url.clone(), header.as_ref());
             *next = Instant::now() + self.gap;
             match result {
                 Err(Busy(wait)) => {
@@ -93,10 +110,23 @@ impl Fetch {
         }
     }
 
-    fn get_once(&self, url: Url) -> Result<Result<Option<String>, String>, Busy> {
-        let resp = match self.client.get(url).send() {
+    fn get_once(
+        &self,
+        url: Url,
+        header: Option<&(&str, String)>,
+    ) -> Result<Result<Option<Vec<u8>>, String>, Busy> {
+        let mut req = self.client.get(url);
+        if let Some((name, value)) = header {
+            let Ok(mut v) = HeaderValue::from_str(value) else {
+                return Ok(Err("키에 쓸 수 없는 글자가 있습니다".into()));
+            };
+            v.set_sensitive(true);
+            req = req.header(*name, v);
+        }
+        let resp = match req.send() {
             Ok(r) => r,
             Err(e) if e.is_timeout() => return Ok(Err("시간 초과".into())),
+            Err(e) if e.is_redirect() => return Ok(Err("넘겨주기 거절".into())),
             Err(_) => return Ok(Err("연결 실패".into())),
         };
         let status = resp.status();
@@ -120,7 +150,7 @@ impl Fetch {
         if resp.take(MAX_BYTES).read_to_end(&mut body).is_err() {
             return Ok(Err("답을 끝까지 받지 못했습니다".into()));
         }
-        Ok(Ok(Some(String::from_utf8_lossy(&body).into_owned())))
+        Ok(Ok(Some(body)))
     }
 }
 

@@ -347,6 +347,8 @@ export interface SourceView {
   name: string;
   about: string;
   home: string;
+  /** 직접 등록한 곳(지울 수 있다) */
+  custom: boolean;
   on: boolean;
   /** 하루에 찾는 횟수 */
   per_day: number;
@@ -355,6 +357,24 @@ export interface SourceView {
 export const sourcesView = () => invoke<SourceView[]>("sources_view");
 export const saveSource = (id: string, on: boolean, perDay: number) =>
   invoke<SourceView[]>("save_source", { id, on, perDay });
+/** 직접 등록할 자료원(custom.rs). 키는 따로 건넨다 */
+export interface CustomSource {
+  name: string;
+  kind: "feed" | "json";
+  url: string;
+  /** 키를 싣는 헤더 이름. 없으면 주소의 {key} 자리 */
+  header: string | null;
+  map: { list: string; title: string; link: string; text: string[] };
+}
+export interface Inspection {
+  draft: CustomSource;
+  lists: { path: string; count: number; fields: { path: string; sample: string }[] }[];
+  samples: { title: string; url: string; text: string }[];
+}
+export const inspectSource = (draft: CustomSource, key: string, query: string) =>
+  invoke<Inspection>("inspect_source", { draft, key, query });
+export const addSource = (draft: CustomSource, key: string) => invoke<SourceView[]>("add_source", { draft, key });
+export const removeSource = (id: string) => invoke<SourceView[]>("remove_source", { id });
 /** 한 번 물어 연결을 확인한다 */
 export const checkSource = (id: string) => invoke<SourceView[]>("check_source", { id });
 export const chooseLibrary = (path: string) => invoke<SetupView>("choose_library", { path });

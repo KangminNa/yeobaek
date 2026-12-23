@@ -26,6 +26,11 @@
 //! [sources.arxiv]          # 자료원(crossref, arxiv). 적지 않으면 켜짐, 하루 200번
 //! on = false
 //! per_day = 50             # 하루에 찾는 횟수(1~1000)
+//!
+//! [custom.my-1]            # 직접 등록한 자료원(RSS, JSON API). 키는 여기 없다(키체인)
+//! name = "나무 소식"
+//! kind = "feed"            # feed(RSS·Atom), json
+//! url = "https://example.org/rss"   # {q} 자리에 검색어, {key} 자리에 키
 //! ```
 //!
 //! 앱이 이 파일을 고칠 때(첫 실행, 설정)는 바꾼 값만 바꾸고 주석과 다른 값은 그대로 둔다([`update`]).
@@ -36,8 +41,9 @@ use serde::Deserialize;
 use toml_edit::{DocumentMut, Item, value};
 
 use crate::Usage;
+use crate::custom::{Custom, Kind};
 use crate::proxy::Models;
-use crate::sources::{SourceConfig, Sources};
+use crate::sources::{Customs, SourceConfig, Sources};
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
@@ -48,6 +54,7 @@ pub struct Config {
     pub import: ImportConfig,
     pub editor: Editor,
     pub sources: Sources,
+    pub custom: Customs,
 }
 
 /// 쓰는 화면의 글씨(글꼴, 크기, 줄 간격, 폭). 내보낼 글꼴과는 따로다
@@ -131,6 +138,10 @@ pub enum Change {
     Editor(Editor),
     /// 자료원 하나의 설정
     Source(String, SourceConfig),
+    /// 직접 등록한 자료원. [`Custom::checked`]를 지난 값만
+    AddCustom(String, Custom),
+    /// 등록과 그 켜기·횟수 설정을 함께 지운다
+    RemoveCustom(String),
 }
 
 /// 하루 한도. 자동 수집에만 건다
@@ -227,6 +238,38 @@ pub fn apply(raw: &str, changes: &[Change]) -> Result<String, String> {
                 t["size"] = value(i64::from(e.size));
                 t["line_height"] = value(e.line_height);
                 t["width"] = value(i64::from(e.width));
+            }
+            Change::AddCustom(id, c) => {
+                let all = table(&mut doc, "custom")?;
+                if all.is_empty() {
+                    all.set_implicit(true);
+                }
+                let mut t = toml_edit::Table::new();
+                t["name"] = value(&c.name);
+                t["kind"] = value(match c.kind {
+                    Kind::Feed => "feed",
+                    Kind::Json => "json",
+                });
+                t["url"] = value(&c.url);
+                if let Some(h) = &c.header {
+                    t["header"] = value(h);
+                }
+                if c.kind == Kind::Json {
+                    let mut m = toml_edit::InlineTable::new();
+                    m.insert("list", c.map.list.as_str().into());
+                    m.insert("title", c.map.title.as_str().into());
+                    m.insert("link", c.map.link.as_str().into());
+                    m.insert("text", toml_edit::Array::from_iter(&c.map.text).into());
+                    t["map"] = value(m);
+                }
+                all[id] = Item::Table(t);
+            }
+            Change::RemoveCustom(id) => {
+                for name in ["custom", "sources"] {
+                    if let Some(t) = doc.get_mut(name).and_then(Item::as_table_like_mut) {
+                        t.remove(id);
+                    }
+                }
             }
             Change::Source(id, c) => {
                 let all = table(&mut doc, "sources")?;
@@ -395,6 +438,42 @@ mod tests {
         .unwrap();
         let s = parse(&out).unwrap().sources;
         assert_eq!((s["arxiv"], s["crossref"]), (c, SourceConfig::default()));
+    }
+
+    #[test]
+    fn custom_sources_are_added_and_removed() {
+        let c = Custom {
+            name: "인구 \"통계\"".into(),
+            kind: Kind::Json,
+            url: "https://a.kr/s?k={key}&q={q}".into(),
+            header: None,
+            map: crate::custom::Map {
+                list: "a.b".into(),
+                title: "t".into(),
+                link: String::new(),
+                text: vec!["x".into(), "y".into()],
+            },
+        };
+        let on = SourceConfig::default();
+        let raw = "# 내 설정\n[sources.arxiv]\non = false\n";
+        let out = apply(
+            raw,
+            &[
+                Change::AddCustom("my-1".into(), c.clone()),
+                Change::Source("my-1".into(), on),
+            ],
+        )
+        .unwrap();
+        let p = parse(&out).unwrap();
+        assert_eq!(p.custom["my-1"], c, "{out}");
+        assert!(p.sources.contains_key("my-1"));
+        let out = apply(&out, &[Change::RemoveCustom("my-1".into())]).unwrap();
+        let p = parse(&out).unwrap();
+        assert!(
+            p.custom.is_empty() && !p.sources.contains_key("my-1"),
+            "{out}"
+        );
+        assert!(!p.sources["arxiv"].on && out.starts_with("# 내 설정"));
     }
 
     #[test]

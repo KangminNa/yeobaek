@@ -20,3 +20,4 @@ dirs.workspace = true
 keyring.workspace = true
 toml_edit.workspace = true
 regex.workspace = true
+feed-rs.workspace = true

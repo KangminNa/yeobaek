@@ -533,8 +533,8 @@ pub struct Checker {
     web: Verifier,
     scholar: Arc<dyn Scholar>,
     cache: Mutex<HashMap<PaperId, Option<Paper>>>,
-    /// 이번 호출에서 백과·책·통계로 찾은 기록(주소 → 기록)
-    entries: Mutex<HashMap<String, Entry>>,
+    /// 이번 호출에서 백과·책·통계·등록한 곳으로 찾은 기록(주소 → 기록들. 주소를 주지 않는 API는 여러 기록이 한 주소다)
+    entries: Mutex<HashMap<String, Vec<Entry>>>,
     sources: Arc<Registry>,
 }
 
@@ -561,11 +561,11 @@ impl Checker {
 
     /// 웹 쪽 확인. 자료원의 쪽이면(두뇌가 웹 검색으로 찾은 것도) 켜고 끄기를 따르고 장부에 센다
     fn page(&self, url: &str, quote: &str) -> Result<Confirmed, String> {
-        let Some(id) = sources::of_page(url) else {
+        let Some(id) = self.sources.page_of(url) else {
             return self.web.confirm(url, quote);
         };
         let mut result = Err(String::new());
-        self.sources.call(id, Call::Lookup, || {
+        self.sources.call(&id, Call::Lookup, || {
             result = self.web.confirm(url, quote);
             // 구절이 없는 것은 자료원의 실패가 아니다. 열리지 않은 것만 실패로 적는다
             match &result {
@@ -594,13 +594,17 @@ impl SourceCheck for Checker {
     }
 
     fn confirm(&self, url: &str, quote: &str) -> Result<Confirmed, String> {
-        let entry = self
+        let known = self
             .entries
             .lock()
             .ok()
             .and_then(|m| m.get(&crate::seen_key(url)).cloned());
-        if let Some(e) = entry {
-            e.quoted(quote)?;
+        if let Some(known) = known {
+            let mut why = String::new();
+            let e = known
+                .into_iter()
+                .find(|e| e.quoted(quote).map_err(|w| why = w).is_ok())
+                .ok_or(why)?;
             return Ok(Confirmed {
                 url: Some(e.url),
                 facts: e.title.clone(),
@@ -653,7 +657,9 @@ impl SourceCheck for Checker {
     fn known_entries(&self, entries: &[Entry]) {
         if let Ok(mut m) = self.entries.lock() {
             for e in entries {
-                m.insert(crate::seen_key(&e.url), e.clone());
+                m.entry(crate::seen_key(&e.url))
+                    .or_default()
+                    .push(e.clone());
             }
         }
     }

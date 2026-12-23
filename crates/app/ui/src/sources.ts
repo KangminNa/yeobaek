@@ -3,6 +3,7 @@
 
 import * as backend from "./backend";
 import { el } from "./panel";
+import { createSourceForm } from "./sourceForm";
 
 const PER_DAY = { min: 1, max: 1000 };
 
@@ -41,6 +42,7 @@ export function createSources(root: HTMLElement, closed: () => void) {
   const rows = new Map<string, Row>();
   let list: backend.SourceView[] = [];
   const box = el("div", {});
+  const form = createSourceForm((next) => draw(next));
   const fail = el("p", { class: "setup-msg", "aria-live": "polite" });
   const close = el("button", { type: "button" }, "닫기") as HTMLButtonElement;
   root.replaceChildren(
@@ -59,6 +61,7 @@ export function createSources(root: HTMLElement, closed: () => void) {
         "끄면 그곳에는 아무것도 보내지 않습니다. 출처 확인도 할 수 없어서, 그곳의 논문과 쪽은 카드로 나오지 않습니다. 모델 회사의 웹 검색과 내 서재는 여기서 바뀌지 않습니다.",
       ),
       box,
+      form.root,
       fail,
       el("div", { class: "setup-foot" }, close),
     ),
@@ -67,6 +70,11 @@ export function createSources(root: HTMLElement, closed: () => void) {
 
   function draw(next: backend.SourceView[]) {
     list = next;
+    for (const [id, r] of rows) {
+      if (list.some((s) => s.id === id)) continue;
+      r.root.remove();
+      rows.delete(id);
+    }
     for (const s of list) {
       let r = rows.get(s.id);
       if (!r) {
@@ -100,8 +108,36 @@ export function createSources(root: HTMLElement, closed: () => void) {
       el("p", { class: "muted" }, s.home),
       el("div", { class: "source-row" }, el("label", {}, "하루에 ", count, " 번까지 찾기"), check),
       state,
+      s.custom ? removal() : null,
       msg,
     );
+
+    /** 지우기는 두 번 눌러야 한다. 다른 곳으로 가면 처음으로 돌아간다 */
+    function removal(): HTMLElement {
+      const del = el("button", { type: "button", class: "link", "aria-label": `${s.name} 지우기` }, "지우기");
+      const reset = () => {
+        delete del.dataset.sure;
+        del.textContent = "지우기";
+        del.setAttribute("aria-label", `${s.name} 지우기`);
+      };
+      del.addEventListener("blur", reset);
+      del.addEventListener("click", async () => {
+        if (!del.dataset.sure) {
+          del.dataset.sure = "1";
+          del.textContent = "정말 지우기(저장한 키도 지웁니다)";
+          del.setAttribute("aria-label", `${s.name} 정말 지우기. 저장한 키도 지웁니다`);
+          return;
+        }
+        try {
+          draw(await backend.removeSource(s.id));
+          form.said(`${s.name}: 지웠습니다.`);
+        } catch (err) {
+          reset();
+          msg.textContent = `지우지 못했습니다: ${err}`;
+        }
+      });
+      return del;
+    }
     const now = () => list.find((x) => x.id === s.id)!;
 
     async function save(isOn: boolean, n: number) {
@@ -142,6 +178,7 @@ export function createSources(root: HTMLElement, closed: () => void) {
   }
 
   function hide() {
+    form.reset(); // 키를 화면에 남기지 않는다
     root.hidden = true;
     closed();
   }
@@ -153,6 +190,7 @@ export function createSources(root: HTMLElement, closed: () => void) {
   return {
     async show() {
       fail.textContent = "";
+      form.reset();
       for (const r of rows.values()) r.msg.textContent = "";
       root.hidden = false;
       close.focus();

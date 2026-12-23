@@ -15,6 +15,7 @@ pub mod anthropic;
 pub mod block;
 pub mod cli;
 pub mod config;
+pub mod custom;
 pub mod engine;
 #[cfg(test)]
 mod fake_http;

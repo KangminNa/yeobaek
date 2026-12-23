@@ -152,7 +152,8 @@ pub(crate) fn allowed(url: &Url, allow_local: bool) -> Result<(), String> {
     let local = match url.host() {
         None => true,
         Some(url::Host::Domain(d)) => {
-            let d = d.to_ascii_lowercase();
+            // `localhost.`처럼 끝에 점을 찍어도 같은 이름이다
+            let d = d.trim_end_matches('.').to_ascii_lowercase();
             d == "localhost" || d.ends_with(".localhost") || d.ends_with(".local")
         }
         Some(url::Host::Ipv4(ip)) => is_local(IpAddr::V4(ip)),
@@ -165,7 +166,7 @@ pub(crate) fn allowed(url: &Url, allow_local: bool) -> Result<(), String> {
     }
 }
 
-fn is_local(ip: IpAddr) -> bool {
+pub(crate) fn is_local(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v) => {
             v.is_loopback()
@@ -173,6 +174,7 @@ fn is_local(ip: IpAddr) -> bool {
                 || v.is_link_local()
                 || v.is_unspecified()
                 || v.is_broadcast()
+                || v.octets()[0] == 0
                 // 100.64.0.0/10 (통신사 공유 주소)
                 || (v.octets()[0] == 100 && (v.octets()[1] & 0xc0) == 64)
         }

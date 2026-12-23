@@ -1,10 +1,11 @@
 import { describe, expect, it } from "vitest";
 
 import type { SourceView } from "./backend";
+import { preview } from "./sourceForm";
 import { perDay, status } from "./sources";
 
 const s = (last: SourceView["today"]["last"]): SourceView => ({
-  id: "arxiv", name: "arXiv", about: "", home: "", on: true, per_day: 50, today: { searches: 3, lookups: 5, last },
+  id: "arxiv", name: "arXiv", about: "", home: "", custom: false, on: true, per_day: 50, today: { searches: 3, lookups: 5, last },
 });
 
 describe("sources", () => {
@@ -16,5 +17,15 @@ describe("sources", () => {
   });
   it("하루 횟수는 1~1000으로 맞추고 숫자가 아니면 받지 않는다", () => {
     expect([perDay("0"), perDay("12.4"), perDay("99999"), perDay(""), perDay("x")]).toEqual([1, 12, 1000, null, null]);
+  });
+});
+
+describe("preview", () => {
+  const f = [{ path: "C1", sample: "서울" }, { path: "YR", sample: "2024" }, { path: "note", sample: "그늘 조사 결과" }];
+  it("글 하나면 제목과 글, 숫자나 여러 칸이면 한 줄", () => {
+    expect(preview(f, "C1", ["note"])).toBe("서울 / 그늘 조사 결과");
+    expect(preview(f, "C1", ["YR"])).toBe("서울, 2024");
+    expect(preview(f, "C1", ["YR", "note"])).toBe("서울, 2024, 그늘 조사 결과");
+    expect(preview(f, "C1", [])).toBe("서울");
   });
 });

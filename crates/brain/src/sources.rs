@@ -12,6 +12,9 @@ use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 use serde::{Deserialize, Serialize};
 
+use crate::custom::{self, Custom};
+use crate::keys::{KeyStore, Secret};
+
 pub const CROSSREF: &str = "crossref";
 pub const ARXIV: &str = "arxiv";
 pub const WIKIPEDIA: &str = "wikipedia";
@@ -113,6 +116,9 @@ impl SourceConfig {
 /// 설정에 적힌 자료원들. 적히지 않은 것은 기본값이다
 pub type Sources = BTreeMap<String, SourceConfig>;
 
+/// 직접 등록한 자료원들: id → 등록
+pub type Customs = BTreeMap<String, Custom>;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Call {
     Search,
@@ -171,6 +177,9 @@ impl Ledger for MemoryLedger {
 /// 자료원 설정과 장부
 pub struct Registry {
     config: RwLock<Sources>,
+    customs: RwLock<Customs>,
+    /// 등록한 자료원의 키가 있는 곳. 앱이 켤 때 키체인을 건다
+    keys: RwLock<Option<Arc<dyn KeyStore>>>,
     ledger: Mutex<Box<dyn Ledger>>,
 }
 
@@ -178,6 +187,8 @@ impl Default for Registry {
     fn default() -> Self {
         Self {
             config: RwLock::default(),
+            customs: RwLock::default(),
+            keys: RwLock::default(),
             ledger: Mutex::new(Box::<MemoryLedger>::default()),
         }
     }
@@ -192,6 +203,79 @@ pub fn shared() -> Arc<Registry> {
 impl Registry {
     pub fn configure(&self, sources: Sources) {
         *self.config.write().unwrap_or_else(|e| e.into_inner()) = sources;
+    }
+
+    /// 직접 등록한 것들. 설정 파일을 손으로 고쳐 이상해진 것은 뺀다
+    pub fn set_customs(&self, customs: Customs) {
+        let ok = customs
+            .into_iter()
+            .filter(|(id, _)| info(id).is_none())
+            .filter_map(|(id, c)| match c.checked() {
+                Ok(c) => Some((id, c)),
+                Err(e) => {
+                    eprintln!("등록한 자료원 {id}를 쓰지 않습니다: {e}");
+                    None
+                }
+            })
+            .collect();
+        *self.customs.write().unwrap_or_else(|e| e.into_inner()) = ok;
+    }
+
+    /// 시험용: https가 아닌 가짜 서버도 키와 함께 부를 수 있게 검사 없이 건다
+    #[cfg(test)]
+    pub fn set_customs_unchecked(&self, customs: Customs) {
+        *self.customs.write().unwrap() = customs;
+    }
+
+    /// 이 주소가 어느 자료원의 쪽인가. 등록한 곳은 호스트가 같으면 그곳으로 보고, 끈 곳이 하나라도 있으면 그것을 돌려준다
+    /// (끈 곳으로 출처 확인이 나가지 않게)
+    pub fn page_of(&self, url: &str) -> Option<String> {
+        if let Some(id) = of_page(url) {
+            return Some(id.into());
+        }
+        let host = reqwest::Url::parse(url.trim())
+            .ok()?
+            .host_str()?
+            .to_ascii_lowercase();
+        let mut same: Vec<String> = self
+            .customs()
+            .into_iter()
+            .filter(|(_, c)| c.host().as_deref() == Some(&host))
+            .map(|(id, _)| id)
+            .collect();
+        same.sort_by_key(|id| self.config(id).on);
+        same.into_iter().next()
+    }
+
+    pub fn customs(&self) -> Customs {
+        self.customs
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    pub fn custom(&self, id: &str) -> Option<Custom> {
+        self.customs
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(id)
+            .cloned()
+    }
+
+    pub fn set_keys(&self, keys: Arc<dyn KeyStore>) {
+        *self.keys.write().unwrap_or_else(|e| e.into_inner()) = Some(keys);
+    }
+
+    /// 등록한 자료원의 키
+    pub fn key(&self, id: &str) -> Result<Option<Secret>, String> {
+        let keys = self
+            .keys
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+            .ok_or("키체인이 없습니다")?;
+        keys.get(&custom::key_account(id))
+            .map_err(|e| e.to_string())
     }
 
     pub fn keep_in(&self, ledger: Box<dyn Ledger>) {

@@ -24,7 +24,7 @@ use anthropic::{ApiErrorKind, CallError, Client};
 use serde_json::json;
 
 use crate::keys::{KeyStore, Secret};
-use crate::reference::{self, Entry, Finder, INDICATORS, Place, References};
+use crate::reference::{self, Entry, Finder, INDICATORS, References, Spot};
 use crate::scholar::{self, Indexes, Paper, Scholar};
 use crate::{
     AskRequest, Brain, BrainError, CollectPacket, Collected, Made, MakeRequest, Reply,
@@ -409,8 +409,7 @@ impl AnthropicBrain {
         if tool == STATISTICS_TOOL {
             return finder.statistics(get("indicator"), get("country"));
         }
-        let place = Place::parse(get("where")).ok_or("찾을 곳이 목록에 없습니다")?;
-        finder.search(place, get("query"))
+        finder.search(get("where"), get("query"))
     }
 }
 
@@ -449,12 +448,16 @@ fn paper_tool() -> Tool {
 }
 
 /// 백과·책 찾기. 지금 켜진 곳만 고를 수 있다
-fn reference_tool(places: &[Place]) -> Tool {
-    let names: Vec<&str> = places.iter().map(|p| p.name()).collect();
+fn reference_tool(places: &[Spot]) -> Tool {
+    let names: Vec<&str> = places.iter().map(|p| p.name.as_str()).collect();
+    let abouts: Vec<String> = places
+        .iter()
+        .map(|p| format!("{}: {}", p.name, p.about))
+        .collect();
     let schema = ToolInputSchema::from_raw(json!({
         "type": "object",
         "properties": {
-            "where": { "type": "string", "enum": names },
+            "where": { "type": "string", "enum": names, "description": abouts.join("\n") },
             "query": {
                 "type": "string",
                 "maxLength": 120,
@@ -464,9 +467,9 @@ fn reference_tool(places: &[Place]) -> Tool {
         "required": ["where", "query"]
     }));
     Tool::new(REFERENCE_TOOL, schema).description(
-        "백과(wikipedia_ko, wikipedia_en)나 책 목록(books)을 찾는다. 결과의 url, 제목, 글(text)을 준다. \
-         백과는 뜻과 배경에 쓰고 quote는 text의 구절을 그대로 옮긴다. \
-         책은 제목·지은이·처음 나온 해만 있으니 읽어 볼 책을 알릴 때만 쓰고 내용을 짐작하지 않는다. quote는 text 한 줄을 그대로 옮긴다."
+        "백과, 책 목록, 사용자가 등록한 곳에서 찾는다. 결과의 url, 제목, 글(text)을 준다. \
+         사용자가 등록한 곳은 사용자가 이 글에 쓰려고 고른 곳이니 이름이 주제와 맞으면 먼저 찾는다. \
+         quote는 text의 구절을 그대로 옮긴다. text가 값이나 책 정보를 담은 한 줄이면 그 줄 전체를 옮긴다."
             .to_string(),
     )
 }
@@ -1102,13 +1105,16 @@ mod tests {
     struct FakeFinder;
 
     impl Finder for FakeFinder {
-        fn places(&self) -> Vec<Place> {
-            vec![Place::Books]
+        fn places(&self) -> Vec<Spot> {
+            vec![Spot {
+                name: "books".into(),
+                about: "책".into(),
+            }]
         }
         fn statistics_ready(&self) -> bool {
             true
         }
-        fn search(&self, _: Place, _: &str) -> Result<Vec<Entry>, String> {
+        fn search(&self, _: &str, _: &str) -> Result<Vec<Entry>, String> {
             Err("꺼 둔 자료원입니다".into())
         }
         fn statistics(&self, indicator: &str, country: &str) -> Result<Vec<Entry>, String> {

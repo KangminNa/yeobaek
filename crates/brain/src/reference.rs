@@ -13,11 +13,11 @@ use std::time::Duration;
 use reqwest::Url;
 use serde_json::Value;
 
-use crate::BrainError;
 use crate::fetch::Fetch;
 use crate::scholar::search_terms;
 use crate::sources::{self, Call, Registry};
 use crate::verify::{MAX_QUOTE_CHARS, MIN_QUOTE_CHARS, comparable};
+use crate::{BrainError, custom};
 
 /// 한 번에 돌려주는 기록 수
 const ENTRIES: usize = 4;
@@ -34,11 +34,13 @@ const WORLDBANK: &str = "https://api.worldbank.org";
 /// 찾은 기록 하나
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Entry {
-    pub source: &'static str,
+    pub source: String,
     pub url: String,
     pub title: String,
     /// 인용할 수 있는 글
     pub text: String,
+    /// 한 줄 전체를 옮겨야 하나(값을 담은 기록). 아니면 글 안의 구절이면 된다
+    pub whole_line: bool,
 }
 
 impl Entry {
@@ -52,7 +54,7 @@ impl Entry {
         if yeobaek_core::text::char_len(quote) > MAX_QUOTE_CHARS {
             return Err("인용 구절이 너무 깁니다".into());
         }
-        if self.source == sources::WIKIPEDIA {
+        if !self.whole_line {
             if comparable(&self.text).contains(&wanted) {
                 return Ok(());
             }
@@ -77,6 +79,16 @@ pub enum Place {
 impl Place {
     pub const ALL: [Place; 3] = [Place::WikipediaKo, Place::WikipediaEn, Place::Books];
 
+    fn about(self) -> &'static str {
+        match self {
+            Place::WikipediaKo => "한국어 위키백과. 뜻과 배경",
+            Place::WikipediaEn => "영어 위키백과. 뜻과 배경",
+            Place::Books => {
+                "책 목록. 제목·지은이·처음 나온 해만 있으니 읽어 볼 책을 알릴 때만 쓰고 내용을 짐작하지 않는다"
+            }
+        }
+    }
+
     /// 두뇌에게 보내는 이름
     pub fn name(self) -> &'static str {
         match self {
@@ -96,6 +108,13 @@ impl Place {
             Place::Books => sources::OPENLIBRARY,
         }
     }
+}
+
+/// 두뇌에게 알리는 찾을 곳
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Spot {
+    pub name: String,
+    pub about: String,
 }
 
 /// 고를 수 있는 세계은행 지표. 말로 찾는 길이 API에 없어서 글에 자주 쓰이는 것만 둔다
@@ -120,9 +139,10 @@ pub const INDICATORS: [(&str, &str); 15] = [
 /// 백과, 책, 통계를 찾는다
 pub trait Finder: Send + Sync {
     /// 지금 찾을 수 있는 곳(껐거나 오늘 횟수를 다 쓴 곳은 뺀다)
-    fn places(&self) -> Vec<Place>;
+    fn places(&self) -> Vec<Spot>;
     fn statistics_ready(&self) -> bool;
-    fn search(&self, place: Place, query: &str) -> Result<Vec<Entry>, String>;
+    /// `place`는 [`Spot::name`]
+    fn search(&self, place: &str, query: &str) -> Result<Vec<Entry>, String>;
     fn statistics(&self, indicator: &str, country: &str) -> Result<Vec<Entry>, String>;
 }
 
@@ -132,6 +152,8 @@ pub struct References {
     books: Fetch,
     stats: Fetch,
     sources: Arc<Registry>,
+    /// 등록한 곳이 이 컴퓨터 안쪽이어도 부른다(시험용)
+    allow_local: bool,
 }
 
 impl References {
@@ -151,6 +173,20 @@ impl References {
             books: Fetch::new(books, gap)?,
             stats: Fetch::new(stats, gap)?,
             sources,
+            allow_local: false,
+        })
+    }
+
+    /// 직접 등록한 곳. 키는 부를 때 키체인에서 꺼낸다
+    fn custom(&self, id: &str, query: &str, call: Call) -> Result<Vec<Entry>, String> {
+        let c = self.sources.custom(id).ok_or("찾을 곳이 목록에 없습니다")?;
+        self.sources.call(id, call, || {
+            let key = if c.needs_key() {
+                self.sources.key(id)?
+            } else {
+                None
+            };
+            custom::search(id, &c, key.as_ref(), query, self.allow_local)
         })
     }
 
@@ -194,10 +230,25 @@ impl References {
 }
 
 impl Finder for References {
-    fn places(&self) -> Vec<Place> {
+    fn places(&self) -> Vec<Spot> {
+        let ready = |id: &str| self.sources.allow(id, Call::Search).is_ok();
         Place::ALL
             .into_iter()
-            .filter(|p| self.sources.allow(p.source(), Call::Search).is_ok())
+            .filter(|p| ready(p.source()))
+            .map(|p| Spot {
+                name: p.name().into(),
+                about: p.about().into(),
+            })
+            .chain(
+                self.sources
+                    .customs()
+                    .into_iter()
+                    .filter(|(id, _)| ready(id))
+                    .map(|(id, c)| Spot {
+                        name: id,
+                        about: format!("사용자가 등록한 곳 \"{}\"", c.name),
+                    }),
+            )
             .collect()
     }
 
@@ -205,17 +256,19 @@ impl Finder for References {
         self.sources.allow(sources::WORLDBANK, Call::Search).is_ok()
     }
 
-    fn search(&self, place: Place, query: &str) -> Result<Vec<Entry>, String> {
+    fn search(&self, place: &str, query: &str) -> Result<Vec<Entry>, String> {
         let q = search_terms(query);
         if q.is_empty() {
             return Err("검색어가 비었습니다".into());
         }
-        self.sources
-            .call(place.source(), Call::Search, || match place {
-                Place::WikipediaKo => self.wikipedia(&self.wiki_ko, &q),
-                Place::WikipediaEn => self.wikipedia(&self.wiki_en, &q),
-                Place::Books => self.openlibrary(&q),
-            })
+        let Some(p) = Place::parse(place) else {
+            return self.custom(place, &q, Call::Search);
+        };
+        self.sources.call(p.source(), Call::Search, || match p {
+            Place::WikipediaKo => self.wikipedia(&self.wiki_ko, &q),
+            Place::WikipediaEn => self.wikipedia(&self.wiki_en, &q),
+            Place::Books => self.openlibrary(&q),
+        })
     }
 
     fn statistics(&self, indicator: &str, country: &str) -> Result<Vec<Entry>, String> {
@@ -253,7 +306,8 @@ fn wikipedia_entries(v: &Value) -> Result<Vec<Entry>, String> {
         .filter_map(|p| {
             let text = p["extract"].as_str()?.trim();
             (!text.is_empty()).then_some(Entry {
-                source: sources::WIKIPEDIA,
+                source: sources::WIKIPEDIA.into(),
+                whole_line: false,
                 url: p["canonicalurl"]
                     .as_str()
                     .or(p["fullurl"].as_str())?
@@ -288,7 +342,8 @@ fn book_entries(v: &Value) -> Result<Vec<Entry>, String> {
                 line.push_str(&format!(" / {y}"));
             }
             Some(Entry {
-                source: sources::OPENLIBRARY,
+                source: sources::OPENLIBRARY.into(),
+                whole_line: true,
                 url: format!("{OPENLIBRARY}{key}"),
                 title: format!("{title} (Open Library)"),
                 text: line,
@@ -326,7 +381,8 @@ fn statistics_entry(v: &Value, indicator: &str) -> Result<Option<Entry>, String>
     url.query_pairs_mut()
         .append_pair("locations", first["country"]["id"].as_str().unwrap_or(""));
     Ok(Some(Entry {
-        source: sources::WORLDBANK,
+        source: sources::WORLDBANK.into(),
+        whole_line: true,
         url: url.into(),
         // 세계은행이 정한 출처 표시 꼴
         title: format!(
@@ -350,7 +406,7 @@ fn figure(n: &serde_json::Number) -> String {
     }
 }
 
-fn one_line(s: &str) -> String {
+pub(crate) fn one_line(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
@@ -377,6 +433,16 @@ pub fn probe(id: &str) -> Result<(), String> {
 
 impl References {
     fn probe(&self, id: &str) -> Result<(), String> {
+        if let Some(c) = self.sources.custom(id) {
+            // 찾는 말을 넣는 곳은 빈 결과도 멀쩡한 답이다
+            let query = if c.url.contains("{q}") { "서울" } else { "" };
+            let found = self.custom(id, query, Call::Lookup)?;
+            return if found.is_empty() && query.is_empty() {
+                Err("답은 왔지만 항목이 없습니다".into())
+            } else {
+                Ok(())
+            };
+        }
         let found = self.sources.call(id, Call::Lookup, || match id {
             sources::WIKIPEDIA => self.wikipedia(&self.wiki_ko, "서울"),
             sources::OPENLIBRARY => self.openlibrary("walden thoreau"),
@@ -487,7 +553,7 @@ pub(crate) mod tests {
         let r = at(&base);
         // 주소와 이메일은 보내지 않는다
         let got = r
-            .search(Place::Books, "walden me@example.org pond https://a.b")
+            .search("books", "walden me@example.org pond https://a.b")
             .unwrap();
         assert_eq!(got.len(), 1);
         assert_eq!(got[0].url, "https://openlibrary.org/works/OL1W");
@@ -513,13 +579,107 @@ pub(crate) mod tests {
             ]
             .into(),
         );
-        assert_eq!(r.places(), [Place::Books]);
+        let names: Vec<String> = r.places().into_iter().map(|p| p.name).collect();
+        assert_eq!(names, ["books"]);
         assert!(!r.statistics_ready());
         assert!(
-            r.search(Place::WikipediaKo, "나무")
+            r.search("wikipedia_ko", "나무")
                 .unwrap_err()
                 .contains("꺼 둔")
         );
+    }
+
+    /// 등록한 곳: 키는 키체인에서 꺼내 헤더에만 싣고, 답에 되돌아와도 지운다. 끄거나 지우면 부르지 않는다
+    #[test]
+    fn custom_sources_use_the_keychain_and_the_registry() {
+        use crate::keys::{KeyStore, MemoryKeys, Secret};
+        use std::io::{BufRead, BufReader, Write};
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let heads = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = heads.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let mut r = BufReader::new(stream);
+                let mut head = String::new();
+                while r.read_line(&mut head).is_ok_and(|n| n > 2) {}
+                let elsewhere = head.starts_with("GET /away");
+                seen.lock().unwrap().push(head);
+                let body = r#"{"items":[{"title":"그늘 조사","text":"키 SECRETKEY 로 받은 그늘 자료입니다"}]}"#;
+                let (code, extra) = if elsewhere {
+                    (302, "location: /elsewhere\r\n")
+                } else {
+                    (200, "")
+                };
+                let _ = write!(
+                    r.get_mut(),
+                    "HTTP/1.1 {code} X\r\n{extra}content-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        });
+        let c = |path: &str| custom::Custom {
+            name: "내 자료".into(),
+            kind: custom::Kind::Json,
+            url: format!("{base}{path}"),
+            header: Some("X-Api-Key".into()),
+            map: custom::Map {
+                list: "items".into(),
+                title: "title".into(),
+                link: String::new(),
+                text: vec!["text".into()],
+            },
+        };
+        let keys = Arc::new(MemoryKeys::default());
+        let mut r = at(&base);
+        r.allow_local = true;
+        r.sources.set_keys(keys.clone());
+        r.sources.set_customs_unchecked(
+            [
+                ("my-1".to_string(), c("/a")),
+                ("my-2".to_string(), c("/away")),
+            ]
+            .into(),
+        );
+        assert!(r.places().iter().any(|p| p.name == "my-1"));
+
+        assert!(r.search("my-1", "그늘").unwrap_err().contains("키가 없"));
+        assert!(
+            heads.lock().unwrap().is_empty(),
+            "키가 없으면 부르지 않는다"
+        );
+        for id in ["my-1", "my-2"] {
+            keys.set(&custom::key_account(id), &Secret::new("SECRETKEY"))
+                .unwrap();
+        }
+        let got = r.search("my-1", "그늘").unwrap();
+        assert!(!format!("{got:?}").contains("SECRETKEY"));
+        let head = heads.lock().unwrap()[0].clone();
+        assert!(
+            head.to_lowercase().contains("x-api-key: secretkey"),
+            "{head}"
+        );
+
+        // 키를 실은 요청은 넘겨주기를 따르지 않는다
+        assert!(r.search("my-2", "그늘").unwrap_err().contains("넘겨주기"));
+        assert_eq!(heads.lock().unwrap().len(), 2);
+
+        let off = SourceConfig {
+            on: false,
+            per_day: 5,
+        };
+        r.sources.configure([("my-1".to_string(), off)].into());
+        assert!(r.search("my-1", "그늘").unwrap_err().contains("꺼 둔"));
+        // 같은 호스트의 다른 등록이 켜져 있어도, 끈 곳의 쪽은 출처 확인도 하지 않는다
+        assert_eq!(
+            r.sources.page_of(&format!("{base}/posts/1")).as_deref(),
+            Some("my-1")
+        );
+        assert_eq!(r.sources.page_of("https://other.example/"), None);
+        r.sources.set_customs(Default::default());
+        assert!(r.search("my-2", "그늘").is_err());
+        assert_eq!(heads.lock().unwrap().len(), 2);
     }
 
     /// 진짜 자료원에 묻는다: `cargo test -p yeobaek-brain real_ -- --ignored --nocapture`
@@ -530,7 +690,7 @@ pub(crate) mod tests {
             (Place::WikipediaKo, "가로수 도시"),
             (Place::WikipediaEn, "urban trees"),
         ] {
-            let got = at_real().search(p, q);
+            let got = at_real().search(p.name(), q);
             println!("{p:?}: {got:#?}");
             assert!(!got.unwrap().is_empty());
         }
@@ -540,7 +700,7 @@ pub(crate) mod tests {
     #[ignore]
     fn real_books_and_statistics() {
         let r = at_real();
-        let got = r.search(Place::Books, "urban trees");
+        let got = r.search("books", "urban trees");
         println!("{got:#?}");
         assert!(!got.unwrap().is_empty());
         let mut empty = Vec::new();

@@ -99,6 +99,12 @@ impl KeyStore for OsKeychain {
 #[derive(Default)]
 pub struct MemoryKeys(Mutex<HashMap<String, Secret>>);
 
+impl MemoryKeys {
+    pub fn is_empty(&self) -> bool {
+        self.0.lock().unwrap().is_empty()
+    }
+}
+
 impl KeyStore for MemoryKeys {
     fn get(&self, provider: &str) -> Result<Option<Secret>, KeyError> {
         Ok(self.0.lock().unwrap().get(provider).cloned())
