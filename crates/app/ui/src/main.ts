@@ -39,6 +39,7 @@ import { applyEditor } from "./editor-style";
 import { createLibrary } from "./library";
 import { recorder } from "./recorder";
 import { createSetup } from "./setup";
+import { createSources } from "./sources";
 import { createWriter } from "./write";
 
 const FLUSH_MS = 1_000;
@@ -784,6 +785,8 @@ const setup = createSetup($("setup"), {
   },
 });
 
+const sources = createSources($("sources"), () => $("sources-open").focus());
+$("sources-open").addEventListener("click", () => void sources.show());
 $("settings").addEventListener("click", () => void showSetup());
 async function showSetup() {
   try {

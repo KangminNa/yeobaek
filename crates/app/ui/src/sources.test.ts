@@ -1,0 +1,20 @@
+import { describe, expect, it } from "vitest";
+
+import type { SourceView } from "./backend";
+import { perDay, status } from "./sources";
+
+const s = (last: SourceView["today"]["last"]): SourceView => ({
+  id: "arxiv", name: "arXiv", about: "", home: "", on: true, per_day: 50, today: { searches: 3, lookups: 5, last },
+});
+
+describe("sources", () => {
+  it("오늘 횟수와 마지막 결과를 한 줄로", () => {
+    const at_ms = new Date(2026, 11, 23, 9, 5).getTime();
+    expect(status(s(null))).toBe("오늘 찾기 3/50번 · 출처 확인 5번 · 아직 부른 적 없음");
+    expect(status(s({ at_ms, error: null }))).toContain("마지막 12월 23일 09:05 성공");
+    expect(status(s({ at_ms, error: "HTTP 500" }))).toContain("실패(HTTP 500)");
+  });
+  it("하루 횟수는 1~1000으로 맞추고 숫자가 아니면 받지 않는다", () => {
+    expect([perDay("0"), perDay("12.4"), perDay("99999"), perDay(""), perDay("x")]).toEqual([1, 12, 1000, null, null]);
+  });
+});

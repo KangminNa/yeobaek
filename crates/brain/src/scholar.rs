@@ -21,6 +21,7 @@ use reqwest::blocking::Client;
 use serde::Serialize;
 use serde_json::Value;
 
+use crate::sources::{self, Call, Registry};
 use crate::verify::{Verifier, comparable, html_text};
 use crate::{BrainError, Confirmed, SourceCheck};
 
@@ -202,6 +203,10 @@ pub trait Scholar: Send + Sync {
     fn lookup(&self, id: &PaperId) -> Result<Option<Paper>, String>;
     /// 검색어로 찾는다. 철회된 논문은 빼고 많아야 `n`편
     fn search(&self, query: &str, n: usize) -> Result<Vec<Paper>, String>;
+    /// 지금 찾을 수 있는 색인이 하나라도 있나(모두 껐거나 오늘 횟수를 다 썼으면 `false`)
+    fn ready(&self) -> bool {
+        true
+    }
 }
 
 /// 429: 이만큼 기다리라는 답
@@ -216,6 +221,8 @@ pub struct Indexes {
     /// (두뇌의 학술 검색과 출처 확인이 따로 만든 것이라도 같은 색인을 한꺼번에 두드리지 않게)
     crossref_next: Arc<Mutex<Instant>>,
     arxiv_next: Arc<Mutex<Instant>>,
+    /// 켜고 끄기, 하루 횟수, 장부
+    sources: Arc<Registry>,
 }
 
 /// 색인 주소 → 다음에 물어도 되는 때
@@ -234,11 +241,15 @@ fn gate(base: &str) -> Arc<Mutex<Instant>> {
 
 impl Indexes {
     pub fn new() -> Result<Self, BrainError> {
-        Self::at(CROSSREF, ARXIV)
+        Self::with(CROSSREF, ARXIV, sources::shared())
     }
 
-    /// 다른 주소의 색인(시험용 가짜 서버)
+    /// 다른 주소의 색인(시험용 가짜 서버). 설정과 장부도 따로다
     pub fn at(crossref: &str, arxiv: &str) -> Result<Self, BrainError> {
+        Self::with(crossref, arxiv, Arc::default())
+    }
+
+    fn with(crossref: &str, arxiv: &str, sources: Arc<Registry>) -> Result<Self, BrainError> {
         let client = Client::builder()
             .timeout(TIMEOUT)
             .user_agent(concat!("yeobaek-scholar/", env!("CARGO_PKG_VERSION")))
@@ -250,6 +261,7 @@ impl Indexes {
             arxiv: arxiv.trim_end_matches('/').into(),
             crossref_next: gate(crossref.trim_end_matches('/')),
             arxiv_next: gate(arxiv.trim_end_matches('/')),
+            sources,
         })
     }
 
@@ -365,15 +377,38 @@ impl Indexes {
     }
 }
 
+/// 자료원 하나에 늘 있는 논문을 물어 연결을 확인한다. 꺼 두었으면 묻지 않는다
+pub fn probe(id: &str) -> Result<(), String> {
+    let paper = match id {
+        sources::CROSSREF => PaperId::Doi("10.1038/nature14539".into()),
+        sources::ARXIV => PaperId::Arxiv("1706.03762".into()),
+        _ => return Err("모르는 자료원입니다".into()),
+    };
+    let found = Indexes::new().map_err(|e| e.to_string())?.lookup(&paper)?;
+    found
+        .map(|_| ())
+        .ok_or_else(|| "답은 왔지만 있어야 할 논문이 없습니다".into())
+}
+
 impl Scholar for Indexes {
     fn lookup(&self, id: &PaperId) -> Result<Option<Paper>, String> {
         match id {
-            PaperId::Doi(d) => self.crossref_lookup(d),
-            PaperId::Arxiv(a) => Ok(self
-                .arxiv_query(&[("id_list", a.as_str())])?
-                .into_iter()
-                .find(|p| &p.id == id)),
+            PaperId::Doi(d) => self
+                .sources
+                .call(sources::CROSSREF, Call::Lookup, || self.crossref_lookup(d)),
+            PaperId::Arxiv(a) => self.sources.call(sources::ARXIV, Call::Lookup, || {
+                Ok(self
+                    .arxiv_query(&[("id_list", a.as_str())])?
+                    .into_iter()
+                    .find(|p| &p.id == id))
+            }),
         }
+    }
+
+    fn ready(&self) -> bool {
+        [sources::CROSSREF, sources::ARXIV]
+            .iter()
+            .any(|id| self.sources.allow(id, Call::Search).is_ok())
     }
 
     fn search(&self, query: &str, n: usize) -> Result<Vec<Paper>, String> {
@@ -382,13 +417,17 @@ impl Scholar for Indexes {
         if q.is_empty() {
             return Err("검색어가 비었습니다".into());
         }
-        let crossref = self.crossref_search(q, n);
+        let crossref = self.sources.call(sources::CROSSREF, Call::Search, || {
+            self.crossref_search(q, n)
+        });
         let words: Vec<String> = arxiv_words(q).iter().map(|w| format!("all:{w}")).collect();
         let n_str = n.to_string();
-        let arxiv = self.arxiv_query(&[
-            ("search_query", words.join(" AND ").as_str()),
-            ("max_results", n_str.as_str()),
-        ]);
+        let arxiv = self.sources.call(sources::ARXIV, Call::Search, || {
+            self.arxiv_query(&[
+                ("search_query", words.join(" AND ").as_str()),
+                ("max_results", n_str.as_str()),
+            ])
+        });
         if let (Err(a), Err(b)) = (&crossref, &arxiv) {
             return Err(format!("{a}; {b}"));
         }
@@ -966,6 +1005,26 @@ pub(crate) mod tests {
         // 첫 차례: Crossref 첫째는 철회라 빠지고 arXiv 첫째, 둘째 차례: Crossref 둘째
         assert_eq!(ids, ["arxiv:2307.03172", "doi:10.1162/tacl_a_00638"]);
         assert!(got.iter().all(|p| p.retracted.is_none()));
+
+        // 끈 자료원에는 가지 않고 켠 쪽만으로 찾는다. 끈 색인의 논문은 확인할 수 없다(없음이 아니라 오류)
+        let set = |crossref: bool, arxiv: bool| {
+            let c = |on| sources::SourceConfig { on, per_day: 5 };
+            ix.sources.configure(
+                [
+                    (sources::CROSSREF.to_string(), c(crossref)),
+                    (sources::ARXIV.to_string(), c(arxiv)),
+                ]
+                .into(),
+            );
+        };
+        set(true, false);
+        let only = ix.search("lost middle", 2).unwrap();
+        assert!(!only.is_empty() && only.iter().all(|p| matches!(p.id, PaperId::Doi(_))));
+        assert!(ix.lookup(&PaperId::Arxiv("2307.03172".into())).is_err());
+        assert!(ix.ready());
+        set(false, false);
+        assert!(!ix.ready());
+        assert!(ix.search("lost middle", 2).unwrap_err().contains("꺼 둔"));
 
         // 색인이 둘 다 닿지 않으면 오류
         let dead = Indexes::at("http://127.0.0.1:9", "http://127.0.0.1:9").unwrap();

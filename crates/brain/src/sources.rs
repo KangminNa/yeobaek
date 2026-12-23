@@ -1,0 +1,257 @@
+//! 자료원: 여백이 자료를 찾으러 가는 곳. 사용자가 하나씩 켜고 끄고, 하루에 찾는 횟수를 정한다.
+//!
+//! - 끈 자료원에는 아무것도 보내지 않는다. 찾기도, 출처 확인도 하지 않는다. 그래서 끈 색인의 논문은
+//!   확인할 수 없고, 확인하지 못한 출처는 카드가 되지 않는다.
+//! - 하루 횟수는 찾기에만 건다. 출처 확인까지 막으면 이미 찾은 자료가 까닭 모르게 버려진다. 확인도 세기는 한다.
+//! - 장부에는 횟수와 마지막 결과(성공, 오류 종류)만 남긴다. 검색어는 남기지 않는다.
+//! - 색인 객체([`crate::scholar::Indexes`])는 두뇌와 출처 확인이 따로 만든다. 그래서 설정과 장부는
+//!   앱 전체가 하나([`shared`])를 함께 본다. 설정을 바꾸면 두뇌를 다시 잇지 않아도 바로 듣는다.
+
+use std::collections::{BTreeMap, HashMap};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
+
+use serde::{Deserialize, Serialize};
+
+pub const CROSSREF: &str = "crossref";
+pub const ARXIV: &str = "arxiv";
+
+/// 여백에 들어 있는 자료원
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct Info {
+    pub id: &'static str,
+    pub name: &'static str,
+    /// 무엇이 있나
+    pub about: &'static str,
+    pub home: &'static str,
+}
+
+pub const BUILTIN: [Info; 2] = [
+    Info {
+        id: CROSSREF,
+        name: "Crossref",
+        about: "학술지·학회 논문(DOI). 철회된 논문인지도 여기서 확인합니다.",
+        home: "https://www.crossref.org",
+    },
+    Info {
+        id: ARXIV,
+        name: "arXiv",
+        about: "물리·수학·컴퓨터 과학 등의 논문 초고. 아직 심사 전인 글도 있습니다.",
+        home: "https://arxiv.org",
+    },
+];
+
+pub fn info(id: &str) -> Option<&'static Info> {
+    BUILTIN.iter().find(|s| s.id == id)
+}
+
+pub const PER_DAY: (u32, u32) = (1, 1000);
+
+/// 자료원 하나의 설정(`[sources.<id>]`)
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SourceConfig {
+    pub on: bool,
+    /// 하루에 찾는 횟수
+    pub per_day: u32,
+}
+
+impl Default for SourceConfig {
+    fn default() -> Self {
+        Self {
+            on: true,
+            per_day: 200,
+        }
+    }
+}
+
+impl SourceConfig {
+    pub fn checked(self) -> Self {
+        Self {
+            per_day: self.per_day.clamp(PER_DAY.0, PER_DAY.1),
+            ..self
+        }
+    }
+}
+
+/// 설정에 적힌 자료원들. 적히지 않은 것은 기본값이다
+pub type Sources = BTreeMap<String, SourceConfig>;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Call {
+    Search,
+    /// 출처 확인
+    Lookup,
+}
+
+/// 오늘 부른 횟수와 마지막 결과
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct Tally {
+    pub searches: u32,
+    pub lookups: u32,
+    pub last: Option<Last>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Last {
+    pub at_ms: u64,
+    /// 실패했으면 오류 종류("시간 초과", "HTTP 500")
+    pub error: Option<String>,
+}
+
+/// 횟수를 적는 곳. 앱은 파일에, 시험과 터미널은 메모리에 적는다. "오늘"은 적는 쪽이 정한다
+pub trait Ledger: Send {
+    fn today(&self, id: &str) -> Result<Tally, String>;
+    fn record(&self, id: &str, call: Call, error: Option<&str>) -> Result<(), String>;
+}
+
+/// 메모리 장부. 날을 나누지 않는다(앱이 켜져 있는 동안의 합)
+#[derive(Default)]
+struct MemoryLedger(Mutex<HashMap<String, Tally>>);
+
+impl Ledger for MemoryLedger {
+    fn today(&self, id: &str) -> Result<Tally, String> {
+        let m = self.0.lock().map_err(|e| e.to_string())?;
+        Ok(m.get(id).cloned().unwrap_or_default())
+    }
+
+    fn record(&self, id: &str, call: Call, error: Option<&str>) -> Result<(), String> {
+        let mut m = self.0.lock().map_err(|e| e.to_string())?;
+        let t = m.entry(id.to_string()).or_default();
+        match call {
+            Call::Search => t.searches += 1,
+            Call::Lookup => t.lookups += 1,
+        }
+        t.last = Some(Last {
+            at_ms: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_millis() as u64),
+            error: error.map(str::to_string),
+        });
+        Ok(())
+    }
+}
+
+/// 자료원 설정과 장부
+pub struct Registry {
+    config: RwLock<Sources>,
+    ledger: Mutex<Box<dyn Ledger>>,
+}
+
+impl Default for Registry {
+    fn default() -> Self {
+        Self {
+            config: RwLock::default(),
+            ledger: Mutex::new(Box::<MemoryLedger>::default()),
+        }
+    }
+}
+
+/// 앱 전체가 함께 보는 것
+pub fn shared() -> Arc<Registry> {
+    static SHARED: OnceLock<Arc<Registry>> = OnceLock::new();
+    SHARED.get_or_init(Default::default).clone()
+}
+
+impl Registry {
+    pub fn configure(&self, sources: Sources) {
+        *self.config.write().unwrap_or_else(|e| e.into_inner()) = sources;
+    }
+
+    pub fn keep_in(&self, ledger: Box<dyn Ledger>) {
+        *self.ledger.lock().unwrap_or_else(|e| e.into_inner()) = ledger;
+    }
+
+    pub fn config(&self, id: &str) -> SourceConfig {
+        self.config
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(id)
+            .copied()
+            .unwrap_or_default()
+            .checked()
+    }
+
+    pub fn today(&self, id: &str) -> Result<Tally, String> {
+        self.ledger
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .today(id)
+    }
+
+    /// 지금 불러도 되나. 안 되면 까닭
+    pub fn allow(&self, id: &str, call: Call) -> Result<(), String> {
+        let c = self.config(id);
+        if !c.on {
+            return Err("꺼 둔 자료원입니다".into());
+        }
+        if call == Call::Search && self.today(id)?.searches >= c.per_day {
+            return Err(format!("오늘 찾을 횟수({}번)를 다 썼습니다", c.per_day));
+        }
+        Ok(())
+    }
+
+    /// 되는지 보고, 부르고, 장부에 적는다. 장부에 적지 못해도 받은 답은 돌려준다
+    pub fn call<T>(
+        &self,
+        id: &str,
+        call: Call,
+        f: impl FnOnce() -> Result<T, String>,
+    ) -> Result<T, String> {
+        self.allow(id, call)?;
+        let result = f();
+        let error = result.as_ref().err().map(String::as_str);
+        let kept = self
+            .ledger
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .record(id, call, error);
+        if let Err(e) = kept {
+            eprintln!("자료원 장부에 적지 못했습니다: {e}");
+        }
+        result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn with(id: &str, on: bool, per_day: u32) -> Registry {
+        let r = Registry::default();
+        r.configure([(id.to_string(), SourceConfig { on, per_day })].into());
+        r
+    }
+
+    #[test]
+    fn off_means_nothing_is_sent() {
+        let r = with(ARXIV, false, 10);
+        for call in [Call::Search, Call::Lookup] {
+            let e = r
+                .call::<()>(ARXIV, call, || panic!("끈 자료원을 불렀다"))
+                .unwrap_err();
+            assert!(e.contains("꺼 둔"), "{e}");
+        }
+        assert_eq!(r.today(ARXIV).unwrap(), Tally::default());
+        assert!(r.config(CROSSREF).on, "적히지 않은 것은 기본값(켜짐)");
+    }
+
+    /// 하루 횟수는 찾기만 막는다. 실패한 찾기도 센다
+    #[test]
+    fn daily_count_stops_searches_but_not_checks() {
+        let r = with(CROSSREF, true, 2);
+        r.call(CROSSREF, Call::Search, || Ok(())).unwrap();
+        r.call::<()>(CROSSREF, Call::Search, || Err("HTTP 500".into()))
+            .unwrap_err();
+        let t = r.today(CROSSREF).unwrap();
+        assert_eq!((t.searches, t.lookups), (2, 0));
+        assert_eq!(t.last.unwrap().error.as_deref(), Some("HTTP 500"));
+        let e = r
+            .call::<()>(CROSSREF, Call::Search, || panic!("한도를 넘어 불렀다"))
+            .unwrap_err();
+        assert!(e.contains("2번"), "{e}");
+        r.call(CROSSREF, Call::Lookup, || Ok(())).unwrap();
+        let t = r.today(CROSSREF).unwrap();
+        assert_eq!((t.searches, t.lookups), (2, 1));
+        assert_eq!(t.last.unwrap().error, None);
+    }
+}

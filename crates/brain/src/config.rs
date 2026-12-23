@@ -22,6 +22,10 @@
 //! size = 17                # 글자 크기(px, 13~28)
 //! line_height = 1.9        # 줄 간격(1.2~2.6)
 //! width = 720              # 글 폭(px, 480~1200)
+//!
+//! [sources.arxiv]          # 자료원(crossref, arxiv). 적지 않으면 켜짐, 하루 200번
+//! on = false
+//! per_day = 50             # 하루에 찾는 횟수(1~1000)
 //! ```
 //!
 //! 앱이 이 파일을 고칠 때(첫 실행, 설정)는 바꾼 값만 바꾸고 주석과 다른 값은 그대로 둔다([`update`]).
@@ -33,6 +37,7 @@ use toml_edit::{DocumentMut, Item, value};
 
 use crate::Usage;
 use crate::proxy::Models;
+use crate::sources::{SourceConfig, Sources};
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
@@ -42,6 +47,7 @@ pub struct Config {
     pub library: LibraryConfig,
     pub import: ImportConfig,
     pub editor: Editor,
+    pub sources: Sources,
 }
 
 /// 쓰는 화면의 글씨(글꼴, 크기, 줄 간격, 폭). 내보낼 글꼴과는 따로다
@@ -123,6 +129,8 @@ pub enum Change {
     ImportClaudeCode(bool),
     /// [`Editor::checked`]를 지난 값만
     Editor(Editor),
+    /// 자료원 하나의 설정
+    Source(String, SourceConfig),
 }
 
 /// 하루 한도. 자동 수집에만 건다
@@ -219,6 +227,19 @@ pub fn apply(raw: &str, changes: &[Change]) -> Result<String, String> {
                 t["size"] = value(i64::from(e.size));
                 t["line_height"] = value(e.line_height);
                 t["width"] = value(i64::from(e.width));
+            }
+            Change::Source(id, c) => {
+                let all = table(&mut doc, "sources")?;
+                if all.is_empty() {
+                    all.set_implicit(true);
+                }
+                let t = all
+                    .entry(id)
+                    .or_insert(Item::Table(toml_edit::Table::new()))
+                    .as_table_like_mut()
+                    .ok_or_else(|| format!("설정의 [sources.{id}]가 표가 아닙니다"))?;
+                t.insert("on", value(c.on));
+                t.insert("per_day", value(i64::from(c.per_day)));
             }
         }
     }
@@ -354,6 +375,26 @@ mod tests {
         let c = parse(&out).unwrap();
         assert_eq!((c.editor.font.as_str(), c.editor.size), ("sans", 20));
         assert_eq!(c.editor.line_height, 1.9);
+    }
+
+    #[test]
+    fn sources_are_changed_one_at_a_time() {
+        assert!(parse("").unwrap().sources.is_empty());
+        let c = SourceConfig {
+            on: false,
+            per_day: 50,
+        };
+        let out = apply("# 내 설정\n", &[Change::Source("arxiv".into(), c)]).unwrap();
+        assert!(out.contains("# 내 설정"), "{out}");
+        assert!(out.contains("[sources.arxiv]\non = false"), "{out}");
+        assert!(!out.contains("[sources]\n"), "{out}");
+        let out = apply(
+            &out,
+            &[Change::Source("crossref".into(), SourceConfig::default())],
+        )
+        .unwrap();
+        let s = parse(&out).unwrap().sources;
+        assert_eq!((s["arxiv"], s["crossref"]), (c, SourceConfig::default()));
     }
 
     #[test]

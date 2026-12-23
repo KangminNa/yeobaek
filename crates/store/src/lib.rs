@@ -149,6 +149,20 @@ CREATE TABLE IF NOT EXISTS usage (
     PRIMARY KEY (day, brain, model)
 );
 
+-- 자료원을 부른 횟수(날마다)와 마지막 결과. 검색어는 남기지 않는다
+CREATE TABLE IF NOT EXISTS source_calls (
+    source   TEXT    NOT NULL,
+    day      TEXT    NOT NULL,
+    searches INTEGER NOT NULL DEFAULT 0,
+    lookups  INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (source, day)
+);
+CREATE TABLE IF NOT EXISTS source_last (
+    source TEXT PRIMARY KEY,
+    at     INTEGER NOT NULL,
+    error  TEXT
+);
+
 -- 곧 필요할 자료: 두뇌가 예측한 다음 주제. 예측한 때의 문단 열쇠(baseline)로 뒤에 새로 쓴 문단을 가린다
 CREATE TABLE IF NOT EXISTS predictions (
     id          INTEGER PRIMARY KEY,
@@ -432,6 +446,53 @@ impl Store {
             ))
         })?;
         rows.collect()
+    }
+
+    /// 자료원을 한 번 불렀다. `search`가 아니면 출처 확인
+    pub fn add_source_call(
+        &self,
+        source: &str,
+        day: &str,
+        at_ms: u64,
+        search: bool,
+        error: Option<&str>,
+    ) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO source_calls (source, day, searches, lookups) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT (source, day) DO UPDATE SET
+                 searches = searches + excluded.searches,
+                 lookups  = lookups  + excluded.lookups",
+            params![source, day, i64::from(search), i64::from(!search)],
+        )?;
+        self.conn.execute(
+            "INSERT INTO source_last (source, at, error) VALUES (?1, ?2, ?3)
+             ON CONFLICT (source) DO UPDATE SET at = excluded.at, error = excluded.error",
+            params![source, at_ms as i64, error],
+        )?;
+        Ok(())
+    }
+
+    /// 그날 자료원을 부른 횟수: (찾기, 확인)
+    pub fn source_calls(&self, source: &str, day: &str) -> Result<(u32, u32)> {
+        self.conn
+            .query_row(
+                "SELECT searches, lookups FROM source_calls WHERE source = ?1 AND day = ?2",
+                params![source, day],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map(Option::unwrap_or_default)
+    }
+
+    /// 마지막으로 부른 때와 오류(날과 상관없이)
+    pub fn source_last(&self, source: &str) -> Result<Option<(u64, Option<String>)>> {
+        self.conn
+            .query_row(
+                "SELECT at, error FROM source_last WHERE source = ?1",
+                params![source],
+                |r| Ok((r.get::<_, i64>(0)? as u64, r.get(1)?)),
+            )
+            .optional()
     }
 
     /// `since_ms` 뒤로 친 글자 수. 타이핑만 센다(붙여넣기·되돌리기는 kind나 via가 달라 빠진다)

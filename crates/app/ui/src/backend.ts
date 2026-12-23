@@ -341,6 +341,22 @@ export const saveModels = (models: Models) => invoke<SetupView>("save_models", {
 export const editorSettings = () => invoke<Editor>("editor_settings");
 /** 저장한 값(앱이 범위 안으로 맞춘 값)을 돌려준다 */
 export const saveEditor = (editor: Editor) => invoke<Editor>("save_editor", { editor });
+/** 자료원 하나(sources.rs): 설정, 오늘 부른 횟수, 마지막 결과 */
+export interface SourceView {
+  id: string;
+  name: string;
+  about: string;
+  home: string;
+  on: boolean;
+  /** 하루에 찾는 횟수 */
+  per_day: number;
+  today: { searches: number; lookups: number; last: { at_ms: number; error: string | null } | null };
+}
+export const sourcesView = () => invoke<SourceView[]>("sources_view");
+export const saveSource = (id: string, on: boolean, perDay: number) =>
+  invoke<SourceView[]>("save_source", { id, on, perDay });
+/** 한 번 물어 연결을 확인한다 */
+export const checkSource = (id: string) => invoke<SourceView[]>("check_source", { id });
 export const chooseLibrary = (path: string) => invoke<SetupView>("choose_library", { path });
 export const importSessions = () => invoke<Imported>("import_sessions");
 export const newDoc = (title: string) => invoke<string>("new_doc", { title });

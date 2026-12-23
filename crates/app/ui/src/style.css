@@ -294,3 +294,10 @@ ul.predictions { list-style: none; padding: 0; margin: 0; }
 .drop-menu { position: fixed; z-index: 30; display: flex; gap: 6px; align-items: center; padding: 6px 8px; background: #fff; border: 1px solid var(--ink); border-radius: 4px; font-size: 13px; }
 .drop-menu button { padding: 2px 10px; border: 1px solid var(--rule); border-radius: 4px; background: #fff; cursor: pointer; }
 .drop-menu button:focus-visible { outline: 2px solid var(--ink); }
+
+/* 자료원 */
+.source p { margin: 4px 0; }
+.source h2 label { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; }
+.source-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin: 8px 0; }
+.source-row input { width: 5.5em; padding: 4px 6px; font: inherit; border: 1px solid var(--rule); border-radius: 4px; }
+.source-row input:disabled { opacity: 0.4; }

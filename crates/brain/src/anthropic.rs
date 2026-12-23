@@ -66,9 +66,10 @@ impl AnthropicBrain {
 
     /// 수집·찾아 쓰기에 줄 도구: 학술 색인(있으면) 먼저, 웹 검색
     fn tools(&self, params: MessageCreateParams) -> MessageCreateParams {
-        let params = match self.scholar {
-            Some(_) => params.add_tool(paper_tool()),
-            None => params,
+        let params = match &self.scholar {
+            // 모두 껐거나 오늘 횟수를 다 썼으면 도구를 주지 않는다
+            Some(s) if s.ready() => params.add_tool(paper_tool()),
+            _ => params,
         };
         params.add_tool(WebSearchTool20260318::new().max_uses(MAX_SEARCHES))
     }
@@ -369,7 +370,7 @@ fn paper_tool() -> Tool {
         "required": ["query"]
     }));
     Tool::new(PAPER_TOOL, schema).description(
-        "학술 색인(Crossref, arXiv)에서 논문을 찾는다. 결과의 url, 제목, 연도, 학술지, 초록을 준다. \
+        "학술 색인에서 논문을 찾는다. 결과의 url, 제목, 연도, 학술지, 초록을 준다. \
          철회된 논문은 빠져 있다. 논문을 출처로 쓸 때는 결과의 url을 그대로 쓰고, quote는 초록에서 그대로 옮긴다."
             .to_string(),
     )

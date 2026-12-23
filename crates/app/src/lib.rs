@@ -9,6 +9,7 @@ pub mod reading;
 pub mod review;
 pub mod session;
 pub mod setup;
+pub mod sources;
 pub mod talk;
 pub mod write;
 
@@ -292,6 +293,39 @@ fn save_editor(
     let saved = config.editor.clone();
     state.config.lock().map_err(|e| e.to_string())?.editor = saved.clone();
     Ok(saved)
+}
+
+/// 자료원 화면
+#[tauri::command]
+fn sources_view() -> Result<Vec<sources::SourceView>, String> {
+    sources::view(&yeobaek_brain::sources::shared())
+}
+
+/// 자료원 하나를 켜고 끄거나 하루 횟수를 바꾼다. 바로 듣는다(두뇌를 다시 잇지 않는다)
+#[tauri::command]
+fn save_source(
+    id: String,
+    on: bool,
+    per_day: u32,
+    state: State<'_, AppState>,
+) -> Result<Vec<sources::SourceView>, String> {
+    let shared = yeobaek_brain::sources::shared();
+    let config = sources::save(&config_path()?, &shared, &id, on, per_day)?;
+    state.config.lock().map_err(|e| e.to_string())?.sources = config.sources;
+    sources::view(&shared)
+}
+
+/// 자료원에 한 번 물어 연결을 확인한다. 결과는 "마지막 결과"로 보인다
+#[tauri::command]
+async fn check_source(id: String) -> Result<Vec<sources::SourceView>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let shared = yeobaek_brain::sources::shared();
+        shared.allow(&id, yeobaek_brain::sources::Call::Lookup)?;
+        yeobaek_brain::scholar::probe(&id)?;
+        sources::view(&shared)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// 서재를 고른다. 동기화 폴더와 네트워크 드라이브는 까닭을 돌려준다
@@ -1066,6 +1100,15 @@ pub fn run() {
         eprintln!("설정을 읽지 못해 기본값을 씁니다: {e}");
     }
     let usage_db = config::data_dir().ok().map(|d| d.join("auto-usage.db"));
+    sources::start(
+        &yeobaek_brain::sources::shared(),
+        config_error.is_none().then(|| config.sources.clone()),
+        config::data_dir()
+            .ok()
+            .map(|d| d.join("sources.db"))
+            .as_deref(),
+        today,
+    );
     let chat = Lane::new(Role::Chat, &config.models);
     let writer = Lane::new(Role::Make, &config.models);
     // 서재는 설정에 적힌 것을 다시 검사하지 않고 연다(고를 때 검사했다). 폴더가 사라졌으면 첫 실행으로 돌아간다
@@ -1153,6 +1196,9 @@ pub fn run() {
             card_block,
             reading_view,
             save_editor,
+            sources_view,
+            save_source,
+            check_source,
             model_choices,
             save_key,
             delete_key,

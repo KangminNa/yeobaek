@@ -25,6 +25,7 @@ pub mod openai;
 pub mod proxy;
 pub mod reading;
 pub mod scholar;
+pub mod sources;
 pub mod verify;
 pub mod wire;
 
