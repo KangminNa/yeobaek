@@ -21,8 +21,8 @@ cargo test --workspace
 
 ```bash
 cd crates/app/ui && npm install
-npx tauri dev          # 개발: 화면을 고치면 바로 바뀐다
-npx tauri build        # 배포판(.app, .dmg 등)
+npm run app            # 개발: 화면을 고치면 바로 바뀐다
+npm run app:build      # 배포판(.app, .dmg 등)
 ```
 
 처음 열면 첫 실행 화면이 뜬다: Anthropic API 키(OS 키체인에만 저장), 역할별 모델, 서재 폴더(기본 `~/여백`. 동기화 폴더·네트워크 드라이브는 거부),
