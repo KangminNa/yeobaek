@@ -58,6 +58,27 @@ impl BlockKind {
     }
 }
 
+/// 카드를 끌어다 놓아 만드는 표(11-3). 근거는 그 카드의 원문 구절뿐이다. 제목은 앱이 비운다(해석을 담지 않는다)
+pub const CARD_TABLE: &str = "이 근거의 숫자를 원문 그대로 표로 옮긴다. 근거에 없는 행, 칸, 숫자를 더하지 않는다. \
+해석하거나 요약하지 않는다. 칸 이름은 원문의 말로 짧게. 제목은 비운다.";
+/// 카드를 끌어다 놓아 만드는 도표. 표와 같고, 데이터에 맞는 꼴(막대, 선)을 고른다
+pub const CARD_CHART: &str = "이 근거의 숫자를 원문 그대로 도표로 옮긴다. 근거에 없는 행, 칸, 숫자를 더하지 않는다. \
+해석하거나 요약하지 않는다. 칸 이름은 원문의 말로 짧게. 시간 순서면 선, 아니면 막대. 제목은 비운다.";
+/// 카드를 끌어다 놓아 만드는 인용(모델 없음). 요청 기록에만 쓴다
+pub const CARD_QUOTE: &str = "카드의 원문 구절을 그대로 인용으로.";
+
+/// 카드 인용 블록의 초안: 첫 근거의 글 전체(모델 없음). [`check`]를 지나야 블록이 된다
+pub fn card_quote(evidence: &[Evidence]) -> BlockDraft {
+    BlockDraft {
+        ok: true,
+        quote: evidence.first().map(|e| QuoteDraft {
+            text: e.text.trim().to_string(),
+            source: 1,
+        }),
+        ..Default::default()
+    }
+}
+
 /// 근거 하나. `text`는 확인을 지난 글(카드 인용 구절, 서재 조각, 본문 문단)이다
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Evidence {

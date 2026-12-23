@@ -226,6 +226,8 @@ export interface BlockView {
 
 export const newBlock = (kind: BlockKind) => invoke<number>("new_block", { kind });
 /** model이 있으면 그 모델로(없으면 역할의 모델), compare면 지금 버전을 두고 비교 후보로 */
+/** 카드를 놓은 블록을 채운다(11-3). 인용은 구절 그대로, 표·도표는 그 카드의 구절만 근거로 */
+export const cardBlock = (id: number, card: string) => invoke<BlockView>("card_block", { id, card });
 export const makeBlock = (
   id: number,
   instruction: string,

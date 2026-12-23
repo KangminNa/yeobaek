@@ -691,6 +691,36 @@ async fn make_block(
     .map_err(|e| e.to_string())?
 }
 
+/// 카드를 끌어다 놓은 블록(11-3). 인용은 모델 없이 카드의 구절 그대로, 표·도표는 그 카드의 구절만 근거로
+/// 블록 모델이 숫자를 옮기고 제목은 비운다(캡션은 사용자가 쓴다)
+#[tauri::command]
+async fn card_block(id: i64, card: String, app: AppHandle) -> Result<BlockView, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let (blocking, path) = with_session(&state, |s| {
+            Ok((
+                s.begin_card_block(id, &card, clock())?,
+                s.path().to_path_buf(),
+            ))
+        })?;
+        if blocking.req.kind == yeobaek_brain::block::BlockKind::Quote {
+            return with_session(&state, |s| {
+                s.finish_card_quote(&blocking, &today(), now_ms())
+            });
+        }
+        let mut result = state.writer.block(&blocking.req);
+        block::without_title(&mut result);
+        with_session(&state, |s| {
+            if s.path() != path {
+                return Err("그사이 다른 글을 열어 블록을 버렸습니다".into());
+            }
+            s.finish_block(&blocking, &result, &today(), now_ms(), false)
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 /// 글만 읽기(11-2): 맥락 없는 모델이 본문만 읽는다. 사용자가 부를 때만
 #[tauri::command]
 async fn read_draft(app: AppHandle) -> Result<reading::ReadingView, String> {
@@ -1120,6 +1150,7 @@ pub fn run() {
             setup_view,
             editor_settings,
             read_draft,
+            card_block,
             reading_view,
             save_editor,
             model_choices,

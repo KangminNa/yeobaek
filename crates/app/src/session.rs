@@ -451,8 +451,23 @@ impl Session {
     }
 
     /// 사람이 쓴 글만 남긴 본문. 신호와 초점은 여기서 센다
+    /// 블록 자리 줄도 늘 가린다: 예전 기록에서 자리 줄이 출처 "모름"으로 남았어도 사람 글로 세지 않게
     pub(crate) fn human_doc(&self) -> String {
-        self.prov.mask(self.tracker.doc())
+        let masked = self.prov.mask(self.tracker.doc());
+        if !masked.contains("[[블록 ") {
+            return masked;
+        }
+        masked
+            .split('\n')
+            .map(|l| {
+                if crate::block::marker_id(l).is_some() {
+                    " ".repeat(l.chars().count())
+                } else {
+                    l.to_string()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
     }
 
     /// 처음 나온 키워드. 모두 아는 것으로 넣되, 신호는 [`MAX_NEW_KEYWORDS`]개까지만 낸다.

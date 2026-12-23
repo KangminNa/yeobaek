@@ -23,6 +23,18 @@ use yeobaek_store::{BlockRow, BlockVersionRow, UsageRow, kind};
 
 use crate::session::{Clock, Session};
 
+/// 카드 인용 블록 버전의 "모델" 칸(모델을 부르지 않았다)
+pub const CARD_MODEL: &str = "카드 그대로";
+
+/// 카드로 만든 표·도표는 제목을 비운다: 해석은 담지 않고 캡션은 사용자가 쓴다
+pub fn without_title(result: &mut Result<Routed<Checked>, BrainError>) {
+    if let Ok(r) = result
+        && let Some(d) = r.answer.data.as_mut()
+    {
+        d.title.clear();
+    }
+}
+
 /// 본문의 블록 자리 줄
 pub fn marker(id: i64) -> String {
     format!("[[블록 {id}]]")
@@ -301,6 +313,92 @@ impl Session {
         Ok(out)
     }
 
+    /// 카드를 끌어다 놓은 블록(11-3). 근거는 그 카드의 원문 구절뿐이고, 목적·대화·본문은 보내지 않는다.
+    /// 이미 버전이 있는 블록에는 하지 않는다(고치기는 블록 대화로)
+    pub fn begin_card_block(
+        &mut self,
+        id: i64,
+        card: &str,
+        clock: Clock,
+    ) -> Result<Blocking, String> {
+        let row = self.block_row(id)?;
+        let kind = kind_of(&row);
+        let instruction = match kind {
+            BlockKind::Table => yeobaek_brain::block::CARD_TABLE,
+            BlockKind::Chart => yeobaek_brain::block::CARD_CHART,
+            BlockKind::Quote => yeobaek_brain::block::CARD_QUOTE,
+            BlockKind::Photo => return Err("카드로는 표, 도표, 인용만 만듭니다".into()),
+        };
+        if row.current_version > 0 {
+            return Err("이미 내용이 있는 블록입니다. 블록 대화로 고쳐 주세요".into());
+        }
+        let c = self
+            .all_cards()?
+            .into_iter()
+            .find(|c| c.id == card && c.status != CardStatus::Bad)
+            .ok_or("카드를 찾지 못했습니다")?;
+        let evidence: Vec<Evidence> = c
+            .sources
+            .iter()
+            .filter_map(|s| {
+                let q = s.quote.as_deref()?.trim();
+                (!q.is_empty()).then(|| Evidence {
+                    title: s.title.clone(),
+                    locator: s.locator.clone(),
+                    text: q.to_string(),
+                })
+            })
+            .collect();
+        if evidence.is_empty() {
+            return Err("이 카드에는 원문 구절이 없어 블록으로 만들 수 없습니다".into());
+        }
+        if kind != BlockKind::Quote
+            && evidence
+                .iter()
+                .all(|e| yeobaek_brain::scholar::numbers(&e.text).is_empty())
+        {
+            return Err(
+                "이 카드의 원문 구절에는 숫자가 없어 표나 도표로 만들 수 없습니다. 인용으로 놓아 주세요"
+                    .into(),
+            );
+        }
+        let req = BlockRequest {
+            kind,
+            instruction: instruction.to_string(),
+            evidence,
+            ..Default::default()
+        };
+        let data = json!({
+            "block": id, "instruction": instruction, "card": c.id, "context": [],
+            "evidence": req.evidence.len(), "version": row.current_version, "compare": false,
+        });
+        self.store
+            .append_event(clock.now_ms, kind::BLOCK, &data.to_string())
+            .map_err(err)?;
+        Ok(Blocking {
+            id,
+            at: clock.now_ms,
+            req,
+        })
+    }
+
+    /// 카드 인용 블록: 모델 없이 카드의 첫 원문 구절 그대로. 구절 확인(`check`)은 똑같이 지난다
+    pub fn finish_card_quote(
+        &mut self,
+        b: &Blocking,
+        day: &str,
+        at_ms: u64,
+    ) -> Result<BlockView, String> {
+        let draft = yeobaek_brain::block::card_quote(&b.req.evidence);
+        let checked = yeobaek_brain::block::check(BlockKind::Quote, &draft, &b.req.evidence);
+        let routed = Routed {
+            answer: checked,
+            brain: "여백".into(),
+            model: CARD_MODEL.into(),
+        };
+        self.finish_block(b, &Ok(routed), day, at_ms, false)
+    }
+
     /// 앞선 요청들: 지금 버전까지(되돌려 버린 뒤 버전은 빼고), 이어진 같은 요청은 하나로.
     /// 비교면 지금 버전의 요청은 뺀다(그것이 이번 요청이다)
     fn history(&self, row: &BlockRow, compare: bool) -> Result<Vec<String>, String> {
@@ -394,7 +492,10 @@ impl Session {
                     cache_read: u.cache_read,
                     searches: u.searches,
                 };
-                if let Err(e) = self.store.add_usage(day, &r.brain, &r.model, &row) {
+                // 모델을 부르지 않은 블록(카드 인용)은 사용량이 없다
+                if *u != Default::default()
+                    && let Err(e) = self.store.add_usage(day, &r.brain, &r.model, &row)
+                {
                     eprintln!("사용량을 기록하지 못했습니다: {e}");
                 }
                 match &r.answer.data {
@@ -525,9 +626,13 @@ impl Session {
     }
 
     /// 자리 줄 넣기가 맞는가: 빈 곳에, 있는 블록의 자리 줄 그대로
+    /// 블록 자리 줄 넣기인가: 지우는 것 없이, 있는 블록의 자리 줄 한 줄과 그 앞뒤 줄바꿈만 넣는다.
+    /// 화면은 줄을 나누려고 `"\n[[블록 3]]\n"`처럼 넣는다
     pub(crate) fn is_block_insert(&self, deleted: &str, inserted: &str) -> bool {
+        let line = inserted.trim_matches('\n');
         deleted.is_empty()
-            && marker_id(inserted).is_some_and(|id| self.store.block(id).ok().flatten().is_some())
+            && !line.contains('\n')
+            && marker_id(line).is_some_and(|id| self.store.block(id).ok().flatten().is_some())
     }
 }
 
@@ -586,6 +691,125 @@ mod tests {
         });
         s.finish_block(b, &result, "2026-12-20", 5_000, compare)
             .unwrap()
+    }
+
+    fn add_card(s: &Session, id: &str, status: &str, quote: Option<&str>) {
+        let sources = json!([{ "title": "도시 기온 조사", "locator": "https://example.org/heat", "quote": quote }]);
+        s.store
+            .add_card(&yeobaek_store::CardRow {
+                id: id.into(),
+                kind: "evidence".into(),
+                about: "도시 기온".into(),
+                summary: "가 도시가 가장 많이 낮아졌다는 해석".into(),
+                sources: sources.to_string(),
+                keywords: "[]".into(),
+                anchor_text: String::new(),
+                status: status.into(),
+                trigger_reason: "{}".into(),
+                created_at: 1,
+            })
+            .unwrap();
+    }
+
+    const NUMBERS: &str = "가 도시는 2.1도, 나 도시는 1.4도, 다 도시는 0.8도 낮았다.";
+
+    /// 11-3: 카드를 놓으면 그 카드의 원문 구절만 근거가 된다. 인용은 모델 없이 구절 그대로,
+    /// 표는 숫자가 구절에 있는 행만, 제목은 비운다(해석 없음). 목적과 본문은 가지 않는다
+    #[test]
+    fn dropped_cards_become_blocks_without_interpretation() {
+        let dir = temp_dir("block-card");
+        let mut s = open(&dir, "비밀 문단 숫자 42.\n\n");
+        s.purpose = yeobaek_core::purpose::Purpose::parse("## 한 문장으로\n비밀 목적\n");
+        add_card(&s, "c1", "new", Some(NUMBERS));
+        add_card(&s, "c2", "new", Some("나무 그늘은 걷는 사람을 쉬게 한다."));
+        add_card(&s, "c3", "bad", Some(NUMBERS));
+        add_card(&s, "c4", "new", None);
+
+        // 인용: 모델 없음, 구절 그대로, 사용량 없음
+        let id = s.new_block(BlockKind::Quote, 1).unwrap();
+        let b = s.begin_card_block(id, "c1", clock(2)).unwrap();
+        let v = s.finish_card_quote(&b, "2026-12-23", 3).unwrap();
+        let d = v.data.as_ref().unwrap();
+        assert_eq!(d.quote.as_ref().unwrap().text, NUMBERS);
+        assert_eq!(d.title, "");
+        assert_eq!(d.sources[0].locator, "https://example.org/heat");
+        assert_eq!(v.versions[0].model, format!("여백/{CARD_MODEL}"));
+        assert!(s.store.usage_on("2026-12-23").unwrap().is_empty());
+        // 이미 버전이 있으면 다시 놓지 않는다
+        assert!(
+            s.begin_card_block(id, "c1", clock(4))
+                .unwrap_err()
+                .contains("이미 내용이")
+        );
+
+        // 표: 근거는 카드 구절 하나뿐, 목적·본문 없음
+        let id = s.new_block(BlockKind::Table, 5).unwrap();
+        let b = s.begin_card_block(id, "c1", clock(6)).unwrap();
+        assert_eq!(b.req.evidence.len(), 1);
+        assert_eq!(b.req.evidence[0].text, NUMBERS);
+        assert!(b.req.purpose.is_empty() && b.req.context.is_empty() && b.req.pins.is_empty());
+        assert_eq!(b.req.instruction, yeobaek_brain::block::CARD_TABLE);
+        let mut brain = MockBrain::from_model("m");
+        let mut result = yeobaek_brain::make_block(&mut brain, &b.req).map(|answer| Routed {
+            answer,
+            brain: "mock".into(),
+            model: "m".into(),
+        });
+        assert!(
+            !result
+                .as_ref()
+                .unwrap()
+                .answer
+                .data
+                .as_ref()
+                .unwrap()
+                .title
+                .is_empty(),
+            "시험 두뇌는 제목을 단다"
+        );
+        without_title(&mut result);
+        let v = s.finish_block(&b, &result, "2026-12-23", 7, false).unwrap();
+        let d = v.data.as_ref().unwrap();
+        assert_eq!(d.title, "");
+        for row in &d.rows {
+            for n in yeobaek_brain::scholar::numbers(&row.join(" ")) {
+                assert!(NUMBERS.contains(&n), "{n}");
+            }
+        }
+        assert!(!d.rows.is_empty());
+        // 요청 기록에 카드가 남는다
+        let ev = s.store.recent_events(&[kind::BLOCK], 1).unwrap();
+        assert!(ev[0].data.contains("\"card\":\"c1\""), "{}", ev[0].data);
+
+        // 놓을 수 없는 경우
+        let t = s.new_block(BlockKind::Table, 8).unwrap();
+        assert!(
+            s.begin_card_block(t, "c2", clock(9))
+                .unwrap_err()
+                .contains("숫자가 없어")
+        );
+        assert!(
+            s.begin_card_block(t, "c3", clock(9))
+                .unwrap_err()
+                .contains("찾지 못했")
+        );
+        assert!(
+            s.begin_card_block(t, "c4", clock(9))
+                .unwrap_err()
+                .contains("원문 구절이 없어")
+        );
+        assert!(s.begin_card_block(t, "없음", clock(9)).is_err());
+        let q = s.new_block(BlockKind::Quote, 10).unwrap();
+        assert!(
+            s.begin_card_block(q, "c2", clock(11)).is_ok(),
+            "숫자 없는 구절도 인용은 된다"
+        );
+        let p = s.new_block(BlockKind::Photo, 12).unwrap();
+        assert!(
+            s.begin_card_block(p, "c1", clock(13))
+                .unwrap_err()
+                .contains("표, 도표, 인용만")
+        );
     }
 
     /// 10-6: 사진은 그림 파일로 남고, 화면에는 data 주소로 간다. 본문·목적은 이미지 모델로 가지 않는다
@@ -729,6 +953,50 @@ mod tests {
         ] {
             assert_eq!(marker_id(bad), None, "{bad}");
         }
+    }
+
+    /// 화면이 넣는 꼴(앞뒤 줄바꿈)도 자리 줄 넣기다. 자리 줄은 사람 글로 세지 않는다(초점 낱말, 신호)
+    #[test]
+    fn markers_with_line_breaks_are_block_inserts() {
+        let dir = temp_dir("block-lines");
+        let text = "Street trees cool the walkway.\n\nSo cities should plant trees first.";
+        let mut s = open(&dir, text);
+        let a = s.new_block(BlockKind::Quote, 1).unwrap();
+        let b = s.new_block(BlockKind::Table, 1).unwrap();
+        let end = text.encode_utf16().count();
+        insert(&mut s, end, &format!("\n{}\n", marker(a)), Via::Block);
+        insert(&mut s, 30, &format!("\n{}", marker(b)), Via::Block);
+        assert_eq!(s.store().event_count(kind::BLOCK_INSERT).unwrap(), 2);
+        assert_eq!(s.store().event_count(kind::AI_UNVERIFIED).unwrap(), 0);
+        assert!(!s.human_doc().contains("블록"), "{:?}", s.human_doc());
+        // 자리 줄 둘이나 다른 글이 섞이면 넣기가 아니다
+        let end = s.tracker.doc().encode_utf16().count();
+        insert(
+            &mut s,
+            end,
+            &format!("{}\n{}", marker(a), marker(b)),
+            Via::Block,
+        );
+        insert(&mut s, end, &format!("x\n{}", marker(a)), Via::Block);
+        assert_eq!(s.store().event_count(kind::BLOCK_INSERT).unwrap(), 2);
+    }
+
+    /// 예전 기록: 자리 줄이 출처 "모름"(사람으로 셈)으로 남은 글을 다시 열어도 자리 줄은 사람 글이 아니다
+    #[test]
+    fn old_marker_lines_are_never_human_text() {
+        let dir = temp_dir("block-old");
+        let mut s = open(&dir, "앞 문단.\n[[블록 7]]\n\n뒤 문단.");
+        let h = s.human_doc();
+        assert!(!h.contains("블록"), "{h:?}");
+        assert_eq!(
+            h.chars().count(),
+            s.tracker.doc().chars().count(),
+            "자리는 그대로"
+        );
+        assert!(h.starts_with("앞 문단.\n") && h.ends_with("뒤 문단."));
+        // 줄 전체가 자리 줄일 때만: 글 속의 같은 글자는 사람 글이다
+        insert(&mut s, 0, "본문에 [[블록 7]]이라고 쓴다.\n", Via::Type);
+        assert!(s.human_doc().contains("[[블록 7]]이라고"));
     }
 
     #[test]

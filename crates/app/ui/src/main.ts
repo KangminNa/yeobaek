@@ -34,6 +34,7 @@ import {
 } from "./panel";
 import { renderReading } from "./reading";
 import { claimMarks, setClaimMarks } from "./review-mark";
+import { CARD_MIME, cardDrop, closeKindMenu, type DraggedCard, encodeCard, kindsFor, openKindMenu } from "./card-drop";
 import { applyEditor } from "./editor-style";
 import { createLibrary } from "./library";
 import { recorder } from "./recorder";
@@ -146,6 +147,7 @@ function newState(doc: string): EditorState {
         ...historyKeymap,
       ]),
       EditorView.lineWrapping,
+      cardDrop((card, pos, x, y) => chooseCardKind(card, pos, x, y)),
       contextMarks,
       blocks,
       claims.extension(reviewing),
@@ -229,6 +231,7 @@ async function openPath(path: string) {
     writer?.close();
     opened = true;
     queue = [];
+    closeKindMenu();
     view.setState(newState(doc.text));
     picked = null;
     $("block-section").hidden = true;
@@ -492,16 +495,24 @@ function blockPos(id: number): number | null {
 
 /** 쓰는 칸의 /도표 등: 그 자리에 자리 줄을 넣고, 뒤에서 만든다(계속 쓸 수 있다) */
 async function makeBlock(kind: backend.BlockKind, instruction: string, at: number, exclude: string[]) {
-  if (!opened) return;
+  const id = await placeBlock(kind, at);
+  if (id === null) return;
+  blockExclude.set(id, exclude);
+  await runBlock(id, instruction, exclude);
+}
+
+/** 블록을 하나 만들고 그 자리 줄을 본문에 넣는다. 만들지 못했으면 null */
+async function placeBlock(kind: backend.BlockKind, at: number): Promise<number | null> {
+  if (!opened) return null;
   const seq = openSeq;
   let id: number;
   try {
     id = await backend.newBlock(kind);
   } catch (e) {
     notice(`블록을 만들지 못했습니다: ${e}`);
-    return;
+    return null;
   }
-  if (seq !== openSeq) return;
+  if (seq !== openSeq) return null;
   // 자리 줄은 한 줄을 다 쓴다: 빈 줄이면 그 줄에, 글이 있는 줄이면 그 줄 뒤에
   const doc = view.state.doc;
   const line = doc.lineAt(Math.min(at, doc.length));
@@ -517,13 +528,50 @@ async function makeBlock(kind: backend.BlockKind, instruction: string, at: numbe
     effects: setBlocks.of({ blocks: [[id, blockUI.get(id)!]] }),
   });
   view.focus();
-  blockExclude.set(id, exclude);
-  await runBlock(id, instruction, exclude);
+  return id;
+}
+
+/** 놓은 카드로 무엇을 만들지 고른다. 인용밖에 안 되면 바로 만든다 */
+function chooseCardKind(card: DraggedCard, pos: number, x: number, y: number) {
+  if (!opened) return;
+  const kinds = kindsFor(card.numbers);
+  if (kinds.length === 1) return void dropCard(card.id, kinds[0], pos);
+  openKindMenu(x, y, kinds, (k) => void dropCard(card.id, k, pos));
+}
+
+// 카드 끌기: 패널이 다시 그려져도 되게 위임으로 받는다
+$("panel").addEventListener("dragstart", (e) => {
+  const li = (e.target as HTMLElement).closest?.(".card[data-card]") as HTMLElement | null;
+  if (!li || !e.dataTransfer) return;
+  e.dataTransfer.setData(CARD_MIME, encodeCard({ id: li.dataset.card!, numbers: li.dataset.numbers === "true" }));
+  e.dataTransfer.effectAllowed = "copy";
+});
+// 끌지 않고: 커서가 있는 문단 뒤에
+$("panel").addEventListener("click", (e) => {
+  const btn = (e.target as HTMLElement).closest?.(".card-insert");
+  const li = btn?.closest(".card[data-card]") as HTMLElement | null;
+  if (!btn || !li || !opened) return;
+  const pos = view.state.selection.main.head;
+  const c = view.coordsAtPos(pos);
+  const r = btn.getBoundingClientRect();
+  chooseCardKind({ id: li.dataset.card!, numbers: li.dataset.numbers === "true" }, pos, c?.left ?? r.left, c?.bottom ?? r.bottom);
+});
+
+/** 카드를 끌어다 놓았다(11-3): 그 자리에 블록을 만들고 카드의 원문 구절로 채운다 */
+async function dropCard(card: string, kind: backend.BlockKind, at: number) {
+  const id = await placeBlock(kind, at);
+  if (id === null) return;
+  await runWith(id, () => backend.cardBlock(id, card));
 }
 
 /** 만들거나 고친다. 쓰는 동안 돈다. 답이 오면 그 블록만 다시 그린다.
  * 블록에 고른 모델이 있으면 그 모델로, `compare`면 지금 버전을 두고 비교 후보를 만든다 */
 async function runBlock(id: number, instruction: string, exclude: string[], compare = false) {
+  await runWith(id, () => backend.makeBlock(id, instruction, blockPos(id), exclude, blockModels.get(id) || null, compare));
+}
+
+/** 블록을 만드는 호출 하나를 돌리고 그 블록만 다시 그린다 */
+async function runWith(id: number, call: () => Promise<backend.BlockView>) {
   const seq = openSeq;
   const path = $("title").textContent;
   const before = blockUI.get(id);
@@ -539,7 +587,7 @@ async function runBlock(id: number, instruction: string, exclude: string[], comp
       .catch(() => {});
   };
   try {
-    const v = await backend.makeBlock(id, instruction, blockPos(id), exclude, blockModels.get(id) || null, compare);
+    const v = await call();
     if (seq !== openSeq) return reread();
     setBlock(id, { view: v, making: false, note: v.declined });
   } catch (e) {

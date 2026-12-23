@@ -286,3 +286,11 @@ ul.predictions { list-style: none; padding: 0; margin: 0; }
 .read-claim { all: unset; display: block; cursor: pointer; line-height: 1.5; overflow-wrap: anywhere; }
 .read-claim:hover, .read-claim:focus-visible { text-decoration: underline; }
 .panel h3 { font-size: 12px; margin: 10px 0 4px; color: var(--muted); font-weight: 600; }
+
+/* 11-3: 끌어다 놓기 */
+.card[draggable="true"] { cursor: grab; }
+.card .card-insert { float: right; font-size: 12px; }
+.drop-line { position: fixed; height: 2px; background: var(--ink); pointer-events: none; z-index: 20; }
+.drop-menu { position: fixed; z-index: 30; display: flex; gap: 6px; align-items: center; padding: 6px 8px; background: #fff; border: 1px solid var(--ink); border-radius: 4px; font-size: 13px; }
+.drop-menu button { padding: 2px 10px; border: 1px solid var(--rule); border-radius: 4px; background: #fff; cursor: pointer; }
+.drop-menu button:focus-visible { outline: 2px solid var(--ink); }

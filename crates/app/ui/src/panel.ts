@@ -172,11 +172,34 @@ export function renderCards(target: HTMLElement, cards: Card[]) {
   target.replaceChildren(el("ul", { class: "cards" }, ...cards.map(cardEl)));
 }
 
+/** 끌어다 놓을 수 있는 카드: 원문 구절이 있어야 한다. 구절에 숫자가 있으면 표·도표도 된다 */
+export function droppable(c: Card): { numbers: boolean } | null {
+  const quotes = c.sources.map((s) => s.quote ?? "").filter((q) => q.trim());
+  return quotes.length ? { numbers: quotes.some((q) => /\d/.test(q)) } : null;
+}
+
 function cardEl(c: Card): HTMLElement {
+  const drop = droppable(c);
+  const attrs: Record<string, string> = { class: "card", "data-kind": c.kind };
+  if (drop) {
+    Object.assign(attrs, {
+      draggable: "true",
+      "data-card": c.id,
+      "data-numbers": String(drop.numbers),
+      title: "본문의 문단 사이로 끌어다 놓으면 블록이 됩니다",
+    });
+  }
   return el(
     "li",
-    { class: "card", "data-kind": c.kind },
-    el("p", {}, el("span", { class: "kind" }, KIND_TEXT[c.kind] ?? c.kind), " ", el("strong", {}, c.about)),
+    attrs,
+    el(
+      "p",
+      {},
+      el("span", { class: "kind" }, KIND_TEXT[c.kind] ?? c.kind),
+      " ",
+      el("strong", {}, c.about),
+      drop ? el("button", { type: "button", class: "link card-insert", title: "커서가 있는 문단 뒤에 블록으로 넣습니다" }, "본문에 넣기") : null,
+    ),
     el("p", {}, c.summary),
     ...c.sources.map((s) =>
       el(
