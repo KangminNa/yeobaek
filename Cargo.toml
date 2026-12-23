@@ -39,3 +39,5 @@ regex = "1"
 feed-rs = "3"
 # 그림(사진 블록) 바이트를 주고받는다. 이미 다른 의존성이 쓰는 판
 base64 = "0.23"
+# 변환 결과의 마크다운을 표준 해석기로 풀어 확인하고 미리 본다
+pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }

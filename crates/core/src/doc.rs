@@ -1,0 +1,325 @@
+//! 본문(글자 그대로의 txt)을 형식으로 바꾸기 위한 구조로 읽는다. 변환(11-4)이 쓴다.
+//!
+//! 사용자가 분명히 표시한 것만 구조로 본다: `# 제목`(셋까지), `- 목록`, 블록 자리 줄, `[1] 제목, 주소`가 이어진 출처 목록.
+//! "1. 서론" 같은 줄이나 `**굵게**`는 짐작하지 않고 글자 그대로 둔다. 문장은 어디서도 고치지 않는다.
+
+/// 출처 목록 바로 위에 있으면 목록의 제목으로 보는 말
+const REF_TITLES: &[&str] = &[
+    "참고문헌",
+    "참고 문헌",
+    "참고자료",
+    "참고 자료",
+    "출처",
+    "References",
+];
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Part {
+    /// 1에서 3
+    Heading(usize, String),
+    /// 문단. 줄바꿈은 줄로 나뉜 채 남는다
+    Para(Vec<String>),
+    List(Vec<String>),
+    /// 블록 자리 줄의 번호
+    Block(i64),
+    Refs {
+        /// 사용자가 목록 위에 적은 제목
+        title: Option<String>,
+        /// 번호와 글. 번호는 1부터 이어진다
+        items: Vec<(usize, String)>,
+    },
+}
+
+/// 글 한 줄의 조각
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Span {
+    Text(String),
+    /// `[1]`, `[1, 3]`, `[2-4]`
+    Cite(Vec<usize>),
+    Url(String),
+}
+
+/// 블록 자리 줄이면 블록 번호
+/// 화면(`block-mark.ts`의 `MARKER`)과 같은 규칙: 줄 전체가 정확히 `[[블록 N]]`(N은 0으로 시작하지 않는 숫자).
+/// 앞뒤 공백, `+3`, `03`은 자리 줄이 아니다(화면이 글로 보이는 줄을 앱이 블록으로 세지 않게)
+pub fn marker_id(line: &str) -> Option<i64> {
+    let n = line.strip_prefix("[[블록 ")?.strip_suffix("]]")?;
+    if n.is_empty() || n.starts_with('0') || !n.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    n.parse().ok()
+}
+
+/// `[…]` 안이 출처 번호인가: `1`, `1, 3`, `1-3`, `1–3`, `^1`. 범위는 펼친다(많아야 50개)
+pub fn citation_numbers(inner: &str) -> Option<Vec<usize>> {
+    let mut out = Vec::new();
+    for part in inner.split(',') {
+        let part = part.trim().trim_start_matches('^').trim();
+        let range: Vec<&str> = part
+            .split(['-', '\u{2013}', '\u{2014}', '~'])
+            .map(str::trim)
+            .collect();
+        match range.as_slice() {
+            [n] => out.push(n.parse::<usize>().ok()?),
+            [a, b] => {
+                let (a, b) = (a.parse::<usize>().ok()?, b.parse::<usize>().ok()?);
+                if b < a || b - a > 50 {
+                    return None;
+                }
+                out.extend(a..=b);
+            }
+            _ => return None,
+        }
+    }
+    Some(out)
+}
+
+pub fn heading(line: &str) -> Option<(usize, &str)> {
+    let level = line.bytes().take_while(|b| *b == b'#').count();
+    let text = line[level..].strip_prefix(' ')?.trim();
+    ((1..=3).contains(&level) && !text.is_empty()).then_some((level, text))
+}
+
+pub fn list_item(line: &str) -> Option<&str> {
+    line.strip_prefix("- ")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
+fn numbered(line: &str) -> Option<(usize, String)> {
+    let (n, text) = line.trim().strip_prefix('[')?.split_once("] ")?;
+    if n.is_empty() || !n.bytes().all(|b| b.is_ascii_digit()) || text.trim().is_empty() {
+        return None;
+    }
+    Some((n.parse().ok()?, text.trim().to_string()))
+}
+
+/// 출처 목록인가: 줄마다 `[1]`, `[2]` …로 이어진다. 한 줄뿐이면 주소로 끝나야 한다("[1] 이 말은"으로 시작한 문단일 수 있다)
+fn refs(lines: &[&str]) -> Option<Vec<(usize, String)>> {
+    let items: Vec<_> = lines.iter().map(|l| numbered(l)).collect::<Option<_>>()?;
+    let in_order = items.iter().enumerate().all(|(i, (n, _))| *n == i + 1);
+    let sure = items.len() > 1
+        || items.first().is_some_and(|(_, t)| {
+            t.split_whitespace()
+                .last()
+                .is_some_and(|w| url_len(w) == Some(w.len()))
+        });
+    (in_order && sure).then_some(items)
+}
+
+pub fn parse(doc: &str) -> Vec<Part> {
+    let mut out = Vec::new();
+    let mut chunk: Vec<&str> = Vec::new();
+    for line in doc.lines() {
+        let line = line.trim_end();
+        let block = marker_id(line);
+        if block.is_some() || line.trim().is_empty() {
+            flush(&mut chunk, &mut out);
+            out.extend(block.map(Part::Block));
+        } else {
+            chunk.push(line);
+        }
+    }
+    flush(&mut chunk, &mut out);
+    out
+}
+
+fn flush(chunk: &mut Vec<&str>, out: &mut Vec<Part>) {
+    let mut lines = std::mem::take(chunk);
+    // 목록 제목이 같은 덩이의 첫 줄에 있을 수도, 바로 앞 문단일 수도 있다
+    let named = |l: &str| {
+        let t = heading(l).map_or(l.trim(), |(_, t)| t);
+        REF_TITLES.contains(&t).then(|| t.to_string())
+    };
+    if lines.len() > 1
+        && let Some(title) = named(lines[0])
+        && let Some(items) = refs(&lines[1..])
+    {
+        out.push(Part::Refs {
+            title: Some(title),
+            items,
+        });
+        return;
+    }
+    if !lines.is_empty()
+        && let Some(items) = refs(&lines)
+    {
+        let title = match out.last() {
+            Some(Part::Heading(_, t)) => named(t),
+            Some(Part::Para(p)) if p.len() == 1 => named(&p[0]),
+            _ => None,
+        };
+        if title.is_some() {
+            out.pop();
+        }
+        out.push(Part::Refs { title, items });
+        return;
+    }
+    while !lines.is_empty() {
+        if let Some((level, text)) = heading(lines[0]) {
+            out.push(Part::Heading(level, text.to_string()));
+            lines.remove(0);
+            continue;
+        }
+        let listed = list_item(lines[0]).is_some();
+        let n = lines
+            .iter()
+            .take_while(|l| heading(l).is_none() && list_item(l).is_some() == listed)
+            .count();
+        let part: Vec<&str> = lines.drain(..n).collect();
+        out.push(if listed {
+            Part::List(
+                part.iter()
+                    .filter_map(|l| list_item(l))
+                    .map(String::from)
+                    .collect(),
+            )
+        } else {
+            Part::Para(part.iter().map(|l| l.trim().to_string()).collect())
+        });
+    }
+}
+
+/// `s`가 http(s) 주소로 시작하면 그 길이(바이트). 뒤에 붙은 구두점과 조사("…/a를")는 뺀다
+fn url_len(s: &str) -> Option<usize> {
+    let scheme = ["https://", "http://"]
+        .into_iter()
+        .find(|p| s.starts_with(p))?;
+    let end = s
+        .find(|c: char| !c.is_ascii_graphic() || "<>\"'`[]".contains(c))
+        .unwrap_or(s.len());
+    let mut url = &s[..end];
+    loop {
+        let cut = url.trim_end_matches(['.', ',', ';', ':', '!', '?']);
+        // 괄호로 감싼 주소의 닫는 괄호. 주소 안에서 연 괄호는 남긴다
+        let cut = if cut.ends_with(')') && cut.matches(')').count() > cut.matches('(').count() {
+            &cut[..cut.len() - 1]
+        } else {
+            cut
+        };
+        if cut.len() == url.len() {
+            break;
+        }
+        url = cut;
+    }
+    (url.len() > scheme.len()).then_some(url.len())
+}
+
+pub fn spans(line: &str) -> Vec<Span> {
+    let mut out: Vec<Span> = Vec::new();
+    let mut text = String::new();
+    let mut i = 0;
+    while let Some(c) = line[i..].chars().next() {
+        let rest = &line[i..];
+        let found = if c == '[' {
+            rest.find(']').and_then(|close| {
+                citation_numbers(&rest[1..close]).map(|n| (Span::Cite(n), close + 1))
+            })
+        } else if c == 'h' {
+            url_len(rest).map(|n| (Span::Url(rest[..n].to_string()), n))
+        } else {
+            None
+        };
+        match found {
+            Some((span, n)) => {
+                if !text.is_empty() {
+                    out.push(Span::Text(std::mem::take(&mut text)));
+                }
+                out.push(span);
+                i += n;
+            }
+            None => {
+                text.push(c);
+                i += c.len_utf8();
+            }
+        }
+    }
+    if !text.is_empty() {
+        out.push(Span::Text(text));
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn s(v: &[&str]) -> Vec<String> {
+        v.iter().map(|x| x.to_string()).collect()
+    }
+
+    #[test]
+    fn only_marked_structure_is_read() {
+        let doc = "# 서론\n첫 문장이다.\n둘째 줄이다.\n\n1. 번호는 글자 그대로\n\n- 하나\n- 둘\n끝 문장.\n[[블록 3]]\n#태그 아님\n\n#### 넷은 제목 아님";
+        assert_eq!(
+            parse(doc),
+            [
+                Part::Heading(1, "서론".into()),
+                Part::Para(s(&["첫 문장이다.", "둘째 줄이다."])),
+                Part::Para(s(&["1. 번호는 글자 그대로"])),
+                Part::List(s(&["하나", "둘"])),
+                Part::Para(s(&["끝 문장."])),
+                Part::Block(3),
+                Part::Para(s(&["#태그 아님"])),
+                Part::Para(s(&["#### 넷은 제목 아님"])),
+            ]
+        );
+    }
+
+    #[test]
+    fn source_lists_and_paragraphs_that_look_like_them() {
+        let items = |v: &[&str]| {
+            v.iter()
+                .enumerate()
+                .map(|(i, t)| (i + 1, t.to_string()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            parse("## 참고 문헌\n\n[1] 가, https://a.kr/1\n[2] 나"),
+            [Part::Refs {
+                title: Some("참고 문헌".into()),
+                items: items(&["가, https://a.kr/1", "나"])
+            }]
+        );
+        assert_eq!(
+            parse("출처\n[1] 가, https://a.kr/1"),
+            [Part::Refs {
+                title: Some("출처".into()),
+                items: items(&["가, https://a.kr/1"])
+            }]
+        );
+        for not in [
+            "[1] 이 말은 문단의 시작이다.",
+            "[2] 가, https://a.kr\n[3] 나",
+            "[1] 가\n이어진 줄",
+        ] {
+            assert!(matches!(parse(not)[0], Part::Para(_)), "{not}");
+        }
+    }
+
+    #[test]
+    fn citations_and_urls_in_a_line() {
+        assert_eq!(
+            spans("가[1]나[2, 4-5] [확인 필요] (https://a.kr/x_(y)). http://b.kr를 [ 끝"),
+            [
+                Span::Text("가".into()),
+                Span::Cite(vec![1]),
+                Span::Text("나".into()),
+                Span::Cite(vec![2, 4, 5]),
+                Span::Text(" [확인 필요] (".into()),
+                Span::Url("https://a.kr/x_(y)".into()),
+                Span::Text("). ".into()),
+                Span::Url("http://b.kr".into()),
+                Span::Text("를 [ 끝".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn marker_must_be_the_whole_line() {
+        assert_eq!(marker_id("[[블록 12]]"), Some(12));
+        for no in ["[[블록 0]]", "[[블록 03]]", " [[블록 1]]", "[[블록 +3]]"] {
+            assert_eq!(marker_id(no), None);
+        }
+    }
+}

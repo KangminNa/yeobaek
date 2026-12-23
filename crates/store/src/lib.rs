@@ -68,6 +68,8 @@ pub mod kind {
     pub const SUGGESTED: &str = "suggested";
     /// 추천을 치움(`suggested` 번호와 차례)
     pub const SUGGEST_OFF: &str = "suggest_off";
+    /// 변환해 파일로 저장함(형식, 문장 수, 폴더)
+    pub const CONVERTED: &str = "converted";
 }
 
 const SCHEMA: &str = r#"

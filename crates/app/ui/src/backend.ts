@@ -297,6 +297,27 @@ export interface ReadingView {
   min_chars: number;
 }
 
+// 변환(convert.rs)
+
+export type ConvertFormat = "html" | "markdown";
+export interface ConvertView {
+  /** 스크립트 없는 HTML 문서. sandbox 틀에만 넣는다 */
+  preview: string;
+  /** 붙여 넣을 조각(HTML일 때) */
+  rich: string;
+  plain: string;
+  source: string;
+  audit: { sentences: number; changed: number; examples: string[] };
+  changes: string[];
+  blanks: string[];
+  before: string[];
+  saved: string | null;
+}
+/** charts: 도표 블록 번호 → 화면이 그린 PNG(base64) */
+export const convertDoc = (format: ConvertFormat, title: string, charts: Record<number, string>, save: boolean) =>
+  invoke<ConvertView>("convert_doc", { ask: { format, title, charts, save } });
+export const convertTitle = () => invoke<string>("convert_title");
+
 // 쓸거리 추천(suggest.rs)
 
 /** 추천의 근거. 모델의 글이 아니라 앱이 보낸 재료다 */

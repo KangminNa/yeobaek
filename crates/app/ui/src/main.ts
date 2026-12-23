@@ -40,6 +40,7 @@ import { applyEditor } from "./editor-style";
 import { createLibrary } from "./library";
 import { recorder } from "./recorder";
 import { createSetup } from "./setup";
+import { createConvert } from "./convert";
 import { createSources } from "./sources";
 import { createWriter } from "./write";
 
@@ -261,6 +262,7 @@ async function openPath(path: string) {
     renderPrevious($("previous-section"), $("previous"), doc.chat.previous);
     $("ask").hidden = false;
     $("review-toggle").hidden = false;
+    $("convert-open").hidden = false;
     // 앱을 새로 켰으면 앱은 아직 검토 보기를 모른다. 이 컴퓨터에 남긴 대로 맞춘다
     showReview(doc.review.on === reviewing ? doc.review : await backend.setReview(reviewing));
     notice("");
@@ -872,6 +874,19 @@ const setup = createSetup($("setup"), {
   },
 });
 
+const convert = createConvert($("convert"), {
+  // 쓴 것까지 앱에 보낸 뒤 바꾼다
+  sync: async () => {
+    await flush(null);
+    if (queue.length) throw new Error("방금 쓴 글을 앱에 보내지 못했습니다");
+  },
+  charts: () =>
+    findMarkers(view.state.doc)
+      .map(([, , id]) => blockUI.get(id)?.view)
+      .filter((v): v is backend.BlockView => !!v?.data && v.kind === "chart"),
+  closed: () => $("convert-open").focus(),
+});
+$("convert-open").addEventListener("click", () => void convert.show());
 const sources = createSources($("sources"), () => $("sources-open").focus());
 $("sources-open").addEventListener("click", () => void sources.show());
 $("settings").addEventListener("click", () => void showSetup());

@@ -41,15 +41,7 @@ pub fn marker(id: i64) -> String {
 }
 
 /// 자리 줄이면 블록 번호
-/// 화면(`block-mark.ts`의 `MARKER`)과 같은 규칙: 줄 전체가 정확히 `[[블록 N]]`(N은 0으로 시작하지 않는 숫자).
-/// 앞뒤 공백, `+3`, `03`은 자리 줄이 아니다(화면이 글로 보이는 줄을 앱이 블록으로 세지 않게)
-pub fn marker_id(line: &str) -> Option<i64> {
-    let n = line.strip_prefix("[[블록 ")?.strip_suffix("]]")?;
-    if n.is_empty() || n.starts_with('0') || !n.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    n.parse().ok()
-}
+pub use yeobaek_core::doc::marker_id;
 
 /// 자리 줄을 뺀 본문(글자 수 등)
 pub fn without_markers(doc: &str) -> String {

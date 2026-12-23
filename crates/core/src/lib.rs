@@ -3,6 +3,7 @@
 
 pub mod card;
 pub mod claim;
+pub mod doc;
 pub mod edit;
 pub mod guard;
 pub mod keyword;

@@ -3,6 +3,7 @@
 
 pub mod block;
 pub mod collect;
+pub mod convert;
 pub mod feeds;
 mod library;
 pub mod predict;
@@ -1053,6 +1054,20 @@ async fn suggest_now(app: AppHandle) -> Result<suggest::SuggestView, String> {
     .map_err(|e| e.to_string())?
 }
 
+/// 변환(11-4): 형식만 바꾼다. 모델도 네트워크도 쓰지 않는다. `save`면 글 폴더 `변환/`에 쓴다
+#[tauri::command]
+fn convert_doc(
+    ask: convert::ConvertAsk,
+    state: State<'_, AppState>,
+) -> Result<convert::ConvertView, String> {
+    with_session(&state, |s| s.convert(&ask, now_ms()))
+}
+
+#[tauri::command]
+fn convert_title(state: State<'_, AppState>) -> Result<String, String> {
+    with_session(&state, |s| Ok(s.default_title()))
+}
+
 #[tauri::command]
 fn suggest_view(state: State<'_, AppState>) -> Result<suggest::SuggestView, String> {
     with_session(&state, |s| s.suggest_view())
@@ -1465,6 +1480,8 @@ pub fn run() {
             close_ack,
             close_now,
             close_cancel,
+            convert_doc,
+            convert_title,
             suggest_now,
             suggest_view,
             dismiss_suggestion,

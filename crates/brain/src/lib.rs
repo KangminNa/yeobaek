@@ -702,30 +702,6 @@ pub fn make(
     Ok(made)
 }
 
-/// `[…]` 안이 출처 번호인가: `1`, `1, 3`, `1-3`, `1–3`, `^1`. 범위는 펼친다(많아야 50개)
-fn citation_numbers(inner: &str) -> Option<Vec<usize>> {
-    let mut out = Vec::new();
-    for part in inner.split(',') {
-        let part = part.trim().trim_start_matches('^').trim();
-        let range: Vec<&str> = part
-            .split(['-', '\u{2013}', '\u{2014}', '~'])
-            .map(str::trim)
-            .collect();
-        match range.as_slice() {
-            [n] => out.push(n.parse::<usize>().ok()?),
-            [a, b] => {
-                let (a, b) = (a.parse::<usize>().ok()?, b.parse::<usize>().ok()?);
-                if b < a || b - a > 50 {
-                    return None;
-                }
-                out.extend(a..=b);
-            }
-            _ => return None,
-        }
-    }
-    Some(out)
-}
-
 /// 확인하지 않은 출처 표시: 확인한 출처(`kept`의 `seen_key`) 밖의 주소는 `[확인 필요]`로 바꾸고,
 /// 저자·연도 인용(`(김 외, 2020)`, `(Smith et al., 2020)`) 뒤에는 `[확인 필요]`를 붙인다
 fn unchecked_citations(text: &str, kept: &[String]) -> String {
@@ -760,7 +736,7 @@ fn renumber(text: &str, map: &[Option<usize>]) -> String {
             return out;
         };
         let inner = &after[..close];
-        let nums = citation_numbers(inner);
+        let nums = yeobaek_core::doc::citation_numbers(inner);
         match nums {
             Some(ns) if !inner.trim().is_empty() => {
                 let mut new: Vec<usize> = Vec::new();
