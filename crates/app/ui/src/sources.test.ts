@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 
-import type { SourceView } from "./backend";
+import type { SourceChange, SourceView } from "./backend";
 import { preview } from "./sourceForm";
+import { describe as tell } from "./sourceTalk";
 import { perDay, status } from "./sources";
 
 const s = (last: SourceView["today"]["last"]): SourceView => ({
@@ -28,5 +29,15 @@ describe("preview", () => {
     expect(preview(f, "C1", ["YR"])).toBe("서울, 2024");
     expect(preview(f, "C1", ["YR", "note"])).toBe("서울, 2024, 그늘 조사 결과");
     expect(preview(f, "C1", [])).toBe("서울");
+  });
+});
+
+describe("말로 바꾸기", () => {
+  it("지금 값에서 무엇이 바뀌는지 적는다", () => {
+    const c = (action: SourceChange["action"], value = 0, url = "") => ({ action, id: "arxiv", name: "arXiv", value, url });
+    expect(tell(c("per_day", 20), s(null))).toBe("arXiv: 하루에 찾는 횟수 50번 → 20번");
+    expect(tell(c("every", 24), s(null))).toBe("arXiv: 새 글 가져오기 안 함 → 하루마다");
+    expect(tell(c("remove"), s(null))).toContain("키");
+    expect(tell(c("add", 0, "https://a.kr/rss"), undefined)).toContain("https://a.kr/rss");
   });
 });

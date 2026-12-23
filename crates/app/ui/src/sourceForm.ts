@@ -209,5 +209,20 @@ export function createSourceForm(added: (next: backend.SourceView[]) => void) {
   }
   forget();
 
-  return { root, reset, said: (s: string) => void (msg.textContent = s) };
+  /** 말로 바꾸기에서 온 주소를 넣는다. 검색어나 키가 필요 없으면 바로 불러와 본다(등록은 사용자가 누른다) */
+  function fill(address: string, called: string) {
+    reset();
+    url.value = address;
+    name.value = called;
+    forget();
+    root.scrollIntoView({ block: "center" });
+    if (/\{(q|key)\}/.test(address)) {
+      msg.textContent = "나머지 칸을 채우고 불러와 보세요.";
+      (address.includes("{q}") ? query : key).focus();
+    } else {
+      form.requestSubmit();
+    }
+  }
+
+  return { root, reset, fill, said: (s: string) => void (msg.textContent = s) };
 }

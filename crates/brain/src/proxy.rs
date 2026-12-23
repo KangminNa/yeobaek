@@ -224,6 +224,17 @@ impl Proxy {
         finish(self.chat.as_ref(), reading, &usage, sink)
     }
 
+    /// 말로 자료원 관리. 대화 두뇌로 부르고 제안만 돌려준다
+    pub fn manage(
+        &mut self,
+        req: &crate::manage::ManageRequest,
+        sink: &mut dyn UsageSink,
+    ) -> Result<Routed<crate::manage::Plan>, BrainError> {
+        let plan = crate::manage::manage(self.chat.as_mut(), req)?;
+        let usage = plan.usage;
+        finish(self.chat.as_ref(), plan, &usage, sink)
+    }
+
     /// 차면 보내기. `draft`는 차단 함수의 비교용이고 두뇌로 가지 않는다.
     /// 카드 요약은 차단 함수를, 출처는 `check`를 지난다
     pub fn collect(

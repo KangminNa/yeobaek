@@ -381,6 +381,24 @@ export const inspectSource = (draft: CustomSource, key: string, query: string) =
   invoke<Inspection>("inspect_source", { draft, key, query });
 export const addSource = (draft: CustomSource, key: string) => invoke<SourceView[]>("add_source", { draft, key });
 export const removeSource = (id: string) => invoke<SourceView[]>("remove_source", { id });
+/** 말로 바꾸기의 제안(manage.rs). 받기만 해서는 아무것도 바뀌지 않는다 */
+export interface SourceChange {
+  action: "on" | "off" | "per_day" | "every" | "remove" | "add";
+  id: string;
+  name: string;
+  value: number;
+  url: string;
+}
+export interface SourcePlan {
+  changes: SourceChange[];
+  /** 버린 제안의 까닭 */
+  dropped: string[];
+  /** 모델이 덧붙인 말 */
+  note: string;
+  model: string;
+  usage: { input: number; output: number };
+}
+export const planSources = (ask: string) => invoke<SourcePlan>("plan_sources", { ask });
 /** 한 번 물어 연결을 확인한다 */
 export const checkSource = (id: string) => invoke<SourceView[]>("check_source", { id });
 export const chooseLibrary = (path: string) => invoke<SetupView>("choose_library", { path });

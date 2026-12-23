@@ -310,3 +310,7 @@ ul.predictions { list-style: none; padding: 0; margin: 0; }
 .source-texts { max-height: 220px; overflow: auto; margin: 8px 0; padding: 8px; border: 1px solid var(--rule); border-radius: 4px; }
 .source-texts label { display: block; }
 .source-preview { padding: 6px 10px; background: #f3f3f3; border-radius: 4px; }
+#source-talk textarea { width: 100%; box-sizing: border-box; padding: 6px 8px; font: inherit; resize: vertical; border: 1px solid var(--rule); border-radius: 4px; }
+.source-plan { overflow-wrap: anywhere; }
+.source-plan ul { margin: 8px 0; padding-left: 18px; }
+.source-plan li { margin: 6px 0; }

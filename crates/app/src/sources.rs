@@ -9,6 +9,7 @@ use serde::Serialize;
 use yeobaek_brain::config::{Change, Config};
 use yeobaek_brain::custom::{self, Custom, Inspection, Kind, MAX_CUSTOM};
 use yeobaek_brain::keys::KeyStore;
+use yeobaek_brain::manage::{Known, Plan};
 use yeobaek_brain::sources::{BUILTIN, Call, Last, Ledger, Registry, SourceConfig, Tally, info};
 use yeobaek_store::Store;
 
@@ -66,6 +67,38 @@ pub fn view(registry: &Registry) -> Result<Vec<SourceView>, String> {
             row(id, c.name, format!("{what}{key}"), c.url, Some(watchable))
         }))
         .collect()
+}
+
+/// 두뇌에게 알릴 목록. 등록한 주소는 호스트만 보낸다(주소에 열쇠가 든 피드가 있다)
+pub fn known(registry: &Registry) -> Result<Vec<Known>, String> {
+    let host = |url: &str| {
+        let rest = url.split_once("://").map_or(url, |(_, r)| r);
+        rest.split(['/', '?', '#']).next().unwrap_or("").to_string()
+    };
+    Ok(view(registry)?
+        .into_iter()
+        .map(|v| Known {
+            host: registry
+                .custom(&v.id)
+                .and_then(|c| c.host())
+                .unwrap_or_else(|| host(&v.home)),
+            id: v.id,
+            name: v.name,
+            custom: v.custom,
+            on: v.config.on,
+            per_day: v.config.per_day,
+            every_hours: v.config.every_hours,
+            watchable: v.watchable,
+        })
+        .collect())
+}
+
+/// 말로 바꾸기의 제안. 아무것도 바꾸지 않는다
+#[derive(Debug, Clone, Serialize)]
+pub struct PlanView {
+    #[serde(flatten)]
+    pub plan: Plan,
+    pub model: String,
 }
 
 /// 앱을 켤 때: 설정과 파일 장부를 건다. 설정을 읽지 못했으면(`None`) 꺼 둔 것이 켜지지 않게 모두 끈다.
@@ -346,6 +379,14 @@ mod tests {
                 .contains("SECRETKEY1")
         );
         save(&cfg, &r, &id, conf(false, 7, 6)).unwrap();
+
+        // 두뇌에게는 호스트만 알린다
+        let told = serde_json::to_string(&known(&r).unwrap()).unwrap();
+        assert!(
+            told.contains("\"a.example\"") && !told.contains("apiKey"),
+            "{told}"
+        );
+        assert!(told.contains("\"www.crossref.org\""), "{told}");
 
         let again = Registry::default();
         let config = yeobaek_brain::config::parse(&std::fs::read_to_string(&cfg).unwrap()).unwrap();

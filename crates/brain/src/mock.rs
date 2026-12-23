@@ -319,6 +319,59 @@ impl Brain for MockBrain {
         })
     }
 
+    /// 자료원 관리: 이름이 말에 있으면 뒤따르는 낱말로 짐작한다. 일부러 섞는다: 없는 자료원(→ 버림)
+    fn manage(
+        &mut self,
+        req: &crate::manage::ManageRequest,
+    ) -> Result<crate::manage::ManageMade, BrainError> {
+        use crate::manage::{Action, ManageDraft, ManageMade, RawChange};
+        self.calls += 1;
+        let raw = |action, source: &str, value, address| RawChange {
+            action,
+            source: source.into(),
+            value,
+            address,
+            name: String::new(),
+        };
+        let has = |w: &str| req.ask.contains(w);
+        let mut changes = Vec::new();
+        for s in &req.sources {
+            if !has(&s.name) {
+                continue;
+            }
+            for (word, action, value) in [
+                ("꺼", Action::Off, 0),
+                ("켜", Action::On, 0),
+                ("지워", Action::Remove, 0),
+                ("하루마다", Action::Every, 24),
+            ] {
+                if has(word) {
+                    changes.push(raw(action, &s.id, value, 0));
+                }
+            }
+        }
+        for n in 1..=req.urls.len() {
+            changes.push(raw(Action::Add, "", 0, n as i64));
+        }
+        let note = if changes.is_empty() {
+            "어느 자료원을 어떻게 바꿀지 알려 주세요."
+        } else {
+            ""
+        };
+        changes.push(raw(Action::Off, "지어낸-자료원", 0, 0));
+        Ok(ManageMade {
+            draft: ManageDraft {
+                changes,
+                note: note.into(),
+            },
+            usage: Usage {
+                input: char_len(&req.ask) as u64,
+                output: 40,
+                ..Default::default()
+            },
+        })
+    }
+
     fn review(&mut self, req: &ReviewRequest) -> Result<Reviewed, BrainError> {
         self.calls += 1;
         let critiques = req

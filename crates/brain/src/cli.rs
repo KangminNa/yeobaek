@@ -571,4 +571,39 @@ mod tests {
             assert!(find_quote(draft, &c.quote).is_some());
         }
     }
+
+    /// 진짜 CLI로 자료원 관리. `cargo test -p yeobaek-brain real_cli_manage -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn real_cli_manage() {
+        use crate::manage::{Action, ManageRequest, manage, tests::known};
+        let model = std::env::var("YEOBAEK_CLI_MODEL").unwrap_or_else(|_| "haiku".into());
+        let mut b = Engine(Cli::new(model));
+        let mut ask = |words: &str| {
+            let p = manage(&mut b, &ManageRequest::new(words, known()).unwrap()).unwrap();
+            println!(
+                "{words}\n  {:?}\n  버림 {:?}\n  {}",
+                p.changes, p.dropped, p.note
+            );
+            p
+        };
+        let acts = |p: &crate::manage::Plan| -> Vec<(Action, String, u32)> {
+            p.changes
+                .iter()
+                .map(|c| (c.action, c.id.clone(), c.value))
+                .collect()
+        };
+        let p = ask("논문은 당분간 필요 없고, 나무 소식은 아침마다 한 번씩 새 글 가져와 줘");
+        assert_eq!(
+            acts(&p),
+            [
+                (Action::Off, "arxiv".into(), 0),
+                (Action::Every, "my-1".into(), 24)
+            ]
+        );
+        let p = ask("https://blog.example/rss 이것도 '도시숲'이라는 이름으로 넣어줘");
+        assert_eq!(p.changes[0].url, "https://blog.example/rss");
+        let p = ask("한겨레 신문도 등록해 줘");
+        assert!(p.changes.is_empty() && !p.note.is_empty());
+    }
 }

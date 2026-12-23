@@ -176,6 +176,22 @@ impl<B: Backend> Brain for Engine<B> {
         })
     }
 
+    fn manage(
+        &mut self,
+        req: &crate::manage::ManageRequest,
+    ) -> Result<crate::manage::ManageMade, BrainError> {
+        let raw = self.structured(
+            crate::manage::MANAGE_SYSTEM,
+            crate::manage::manage_message(req),
+            "manage",
+            crate::manage::manage_schema(),
+        )?;
+        Ok(crate::manage::ManageMade {
+            draft: crate::manage::parse_manage(&raw.text)?,
+            usage: raw.usage,
+        })
+    }
+
     fn paint(&mut self, prompt: &str) -> Result<crate::block::Painted, BrainError> {
         self.0.paint(prompt)
     }
@@ -320,6 +336,7 @@ mod tests {
         assert_strict(&wire::review_schema(), "review");
         assert_strict(&crate::reading::read_schema(), "reading");
         assert_strict(&crate::block::block_schema(), "block");
+        assert_strict(&crate::manage::manage_schema(), "manage");
         assert_strict(&wire::cards_schema(), "cards");
         assert_strict(&wire::made_schema(), "made");
     }

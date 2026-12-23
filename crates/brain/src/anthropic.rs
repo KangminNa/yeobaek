@@ -197,25 +197,27 @@ impl AnthropicBrain {
         })
     }
 
-    /// 맥락 없이 읽기: 구조화 출력으로 받는다(검색 없음)
-    fn read_cold(&mut self, user: String) -> Result<crate::reading::ReadMade, BrainError> {
+    /// 도구 없이 한 번 묻고 구조화 출력으로 받는다(글만 읽기, 자료원 관리)
+    fn structured(
+        &mut self,
+        system: &str,
+        user: String,
+        schema: serde_json::Value,
+    ) -> Result<(String, Usage), BrainError> {
         let params =
             MessageCreateParams::new(self.model.clone(), [MessageParam::user(user)], MAX_TOKENS)
-                .system(crate::reading::READ_SYSTEM)
+                .system(system)
                 .output_config(
                     OutputConfig::new()
                         .effort(self.effort.clone())
-                        .format(JsonOutputFormat::new(crate::reading::read_schema())),
+                        .format(JsonOutputFormat::new(schema)),
                 );
         let message = self
             .rt
             .block_on(async { self.client.messages().create(&params).await })
             .map_err(map_error)?;
         stopped(&message)?;
-        Ok(crate::reading::ReadMade {
-            draft: crate::reading::parse_read(&final_text(&message))?,
-            usage: usage(&message),
-        })
+        Ok((final_text(&message), usage(&message)))
     }
 
     /// 써줘: 그냥 쓰기는 형식 없이 글을 받는다. 찾아 쓰기는 웹 검색을 켜고 JSON(글 + 출처)을 받는다
@@ -567,7 +569,32 @@ impl Brain for AnthropicBrain {
         &mut self,
         req: &crate::reading::ReadRequest,
     ) -> Result<crate::reading::ReadMade, BrainError> {
-        self.read_cold(crate::reading::read_message(req))
+        use crate::reading;
+        let (text, usage) = self.structured(
+            reading::READ_SYSTEM,
+            reading::read_message(req),
+            reading::read_schema(),
+        )?;
+        Ok(reading::ReadMade {
+            draft: reading::parse_read(&text)?,
+            usage,
+        })
+    }
+
+    fn manage(
+        &mut self,
+        req: &crate::manage::ManageRequest,
+    ) -> Result<crate::manage::ManageMade, BrainError> {
+        use crate::manage;
+        let (text, usage) = self.structured(
+            manage::MANAGE_SYSTEM,
+            manage::manage_message(req),
+            manage::manage_schema(),
+        )?;
+        Ok(manage::ManageMade {
+            draft: manage::parse_manage(&text)?,
+            usage,
+        })
     }
 
     fn ask(&mut self, req: &AskRequest) -> Result<Reply, BrainError> {
@@ -815,6 +842,22 @@ mod tests {
             sent["messages"][0]["content"],
             json!("<draft>\n본문 한 줄\n</draft>")
         );
+    }
+
+    /// 자료원 관리: 도구 없이, 목록과 말만. 답은 제안으로 온다
+    #[test]
+    fn managing_sources_sends_words_and_the_list_without_tools() {
+        use crate::manage::{Action, ManageRequest, manage, tests::known};
+        let text = r#"{"changes":[{"action":"off","source":"arxiv","value":0,"address":0,"name":""}],"note":""}"#;
+        let (url, server) = serve_once(200, message(text, "end_turn"));
+        let req = ManageRequest::new("arXiv 꺼 줘", known()).unwrap();
+        let got = manage(&mut brain(&url), &req).unwrap();
+        let sent = server.join().unwrap();
+        assert_eq!(got.changes[0].action, Action::Off);
+        assert!(got.usage.output > 0);
+        assert!(sent.get("tools").is_none());
+        assert!(sent["system"].to_string().contains("제안만 한다"));
+        assert!(sent["messages"][0].to_string().contains("arXiv 꺼 줘"));
     }
 
     #[test]

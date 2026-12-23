@@ -147,6 +147,14 @@ impl Lane {
         self.with(|p| p.read(req, &mut NoUsage))
     }
 
+    /// 말로 자료원 관리. 제안만 받는다
+    fn manage(
+        &self,
+        req: &yeobaek_brain::manage::ManageRequest,
+    ) -> Result<Routed<yeobaek_brain::manage::Plan>, BrainError> {
+        self.with(|p| p.manage(req, &mut NoUsage))
+    }
+
     /// 찾아 쓰기의 출처는 링크를 열어 구절을 확인한다. 시험 두뇌(`mock/`)일 때만 이 컴퓨터 안쪽 주소를 연다
     fn make(&self, req: &MakeRequest) -> Result<Routed<Made>, BrainError> {
         let check = Checker::standard(self.models()?.make.starts_with("mock/"))?;
@@ -311,6 +319,30 @@ fn source_views(state: &AppState) -> Result<Vec<sources::SourceView>, String> {
         v.waiting = state.feeds.waiting(&v.id);
     }
     Ok(all)
+}
+
+/// 말로 바꾸기: 대화 모델이 말을 바꿀 내용으로 옮긴다. 여기서는 아무것도 바꾸지 않는다.
+/// 적용은 사용자가 누를 때 `save_source`, `add_source`, `remove_source`로만 한다
+#[tauri::command]
+async fn plan_sources(ask: String, app: AppHandle) -> Result<sources::PlanView, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        if yeobaek_library::redact::scrub(&ask).1 > 0 {
+            return Err("키나 비밀번호처럼 보이는 글이 있어 보내지 않았습니다".into());
+        }
+        let known = sources::known(&yeobaek_brain::sources::shared())?;
+        let req = yeobaek_brain::manage::ManageRequest::new(&ask, known)?;
+        let routed = app
+            .state::<AppState>()
+            .chat
+            .manage(&req)
+            .map_err(|e| e.to_string())?;
+        Ok(sources::PlanView {
+            plan: routed.answer,
+            model: routed.model,
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// 때가 된 자료원에서 새 글을 가져온다. 새 글이 있으면 지금 글과 견주어 카드로 만들고 화면에 알린다
@@ -1332,6 +1364,7 @@ pub fn run() {
             save_source,
             check_source,
             inspect_source,
+            plan_sources,
             add_source,
             remove_source,
             model_choices,

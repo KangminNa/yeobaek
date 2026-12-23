@@ -85,7 +85,7 @@ pub fn of_page(url: &str) -> Option<&'static str> {
 }
 
 pub const PER_DAY: (u32, u32) = (1, 1000);
-const MAX_EVERY_HOURS: u32 = 24 * 7;
+pub const MAX_EVERY_HOURS: u32 = 24 * 7;
 
 /// 자료원 하나의 설정(`[sources.<id>]`)
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

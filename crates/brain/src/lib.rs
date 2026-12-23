@@ -22,6 +22,7 @@ mod fake_http;
 mod fetch;
 pub mod google;
 pub mod keys;
+pub mod manage;
 pub mod mock;
 pub mod openai;
 pub mod proxy;
@@ -321,6 +322,12 @@ pub trait Brain: Send {
     fn read(&mut self, _req: &reading::ReadRequest) -> Result<reading::ReadMade, BrainError> {
         Err(BrainError::Unavailable(
             "이 두뇌는 글을 읽지 않습니다".into(),
+        ))
+    }
+    /// 말로 자료원 관리. 제안만 낸다. 밖에서는 [`manage::manage`]로 부른다
+    fn manage(&mut self, _req: &manage::ManageRequest) -> Result<manage::ManageMade, BrainError> {
+        Err(BrainError::Unavailable(
+            "이 두뇌는 자료원을 다루지 않습니다".into(),
         ))
     }
     /// 사진 블록의 그림. 이미지 모델만 한다. 밖에서는 [`make_block`]으로 부른다

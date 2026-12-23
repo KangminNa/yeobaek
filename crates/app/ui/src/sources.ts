@@ -4,6 +4,7 @@
 import * as backend from "./backend";
 import { el } from "./panel";
 import { createSourceForm } from "./sourceForm";
+import { createSourceTalk } from "./sourceTalk";
 
 const PER_DAY = { min: 1, max: 1000 };
 
@@ -53,6 +54,7 @@ export function createSources(root: HTMLElement, closed: () => void) {
   let list: backend.SourceView[] = [];
   const box = el("div", {});
   const form = createSourceForm((next) => draw(next));
+  const talk = createSourceTalk({ list: () => list, draw: (next) => draw(next), register: form.fill });
   const fail = el("p", { class: "setup-msg", "aria-live": "polite" });
   const close = el("button", { type: "button" }, "닫기") as HTMLButtonElement;
   root.replaceChildren(
@@ -70,6 +72,7 @@ export function createSources(root: HTMLElement, closed: () => void) {
         { class: "muted" },
         "끄면 그곳에는 아무것도 보내지 않습니다. 출처 확인도 할 수 없어서, 그곳의 논문과 쪽은 카드로 나오지 않습니다. 모델 회사의 웹 검색과 내 서재는 여기서 바뀌지 않습니다.",
       ),
+      talk.root,
       box,
       el(
         "p",
@@ -208,19 +211,22 @@ export function createSources(root: HTMLElement, closed: () => void) {
   }
 
   function hide() {
+    talk.reset();
     form.reset(); // 키를 화면에 남기지 않는다
     root.hidden = true;
     closed();
   }
   close.addEventListener("click", hide);
-  root.addEventListener("keydown", (e) => {
-    if (e.key === "Escape") hide();
+  // 누른 단추가 잠기면 초점이 화면 밖(body)으로 빠지므로 문서에서 듣는다. 한글을 조합하는 중의 Esc는 조합을 그만두는 것이다
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && !e.isComposing && !root.hidden) hide();
   });
 
   return {
     async show() {
       fail.textContent = "";
       form.reset();
+      talk.reset();
       for (const r of rows.values()) r.msg.textContent = "";
       root.hidden = false;
       close.focus();
