@@ -23,28 +23,34 @@ pub struct SourceView {
     pub home: String,
     /// 직접 등록한 곳인가(지울 수 있다)
     pub custom: bool,
+    /// 새 글을 계속 가져올 수 있는 곳인가
+    pub watchable: bool,
+    /// 들고 있는 새 글 수([`crate::feeds::Feeds::waiting`])
+    pub waiting: usize,
     #[serde(flatten)]
     pub config: SourceConfig,
     pub today: Tally,
 }
 
 pub fn view(registry: &Registry) -> Result<Vec<SourceView>, String> {
-    let row = |id: String, name: String, about: String, home: String, custom: bool| {
+    let row = |id: String, name: String, about: String, home: String, custom: Option<bool>| {
         Ok(SourceView {
+            waiting: 0,
             config: registry.config(&id),
             today: registry.today(&id)?,
             id,
             name,
             about,
             home,
-            custom,
+            custom: custom.is_some(),
+            watchable: custom == Some(true),
         })
     };
     BUILTIN
         .iter()
         .map(|s| {
             let [id, name, about, home] = [s.id, s.name, s.about, s.home].map(String::from);
-            row(id, name, about, home, false)
+            row(id, name, about, home, None)
         })
         .chain(registry.customs().into_iter().map(|(id, c)| {
             let what = match c.kind {
@@ -56,7 +62,8 @@ pub fn view(registry: &Registry) -> Result<Vec<SourceView>, String> {
             } else {
                 ""
             };
-            row(id, c.name, format!("{what}{key}"), c.url, true)
+            let watchable = c.watchable();
+            row(id, c.name, format!("{what}{key}"), c.url, Some(watchable))
         }))
         .collect()
 }
@@ -93,13 +100,15 @@ pub fn save(
     config_path: &Path,
     registry: &Registry,
     id: &str,
-    on: bool,
-    per_day: u32,
+    c: SourceConfig,
 ) -> Result<Config, String> {
     if info(id).is_none() && registry.custom(id).is_none() {
         return Err("모르는 자료원입니다".into());
     }
-    let c = SourceConfig { on, per_day }.checked();
+    let mut c = c.checked();
+    if !registry.custom(id).is_some_and(|c| c.watchable()) {
+        c.every_hours = 0;
+    }
     let config = yeobaek_brain::config::update_at(config_path, &[Change::Source(id.into(), c)])?;
     registry.configure(config.sources.clone());
     Ok(config)
@@ -238,6 +247,14 @@ mod tests {
     use yeobaek_brain::custom::Map;
     use yeobaek_brain::keys::MemoryKeys;
 
+    fn conf(on: bool, per_day: u32, every_hours: u32) -> SourceConfig {
+        SourceConfig {
+            on,
+            per_day,
+            every_hours,
+        }
+    }
+
     #[test]
     fn switches_and_counts_survive_a_restart() {
         let dir = temp_dir("sources");
@@ -245,8 +262,8 @@ mod tests {
         let day = || "2026-12-23".to_string();
         let r = Registry::default();
         r.keep_in(Box::new(FileLedger::open(&db, day).unwrap()));
-        save(&cfg, &r, "arxiv", false, 5000).unwrap();
-        assert!(save(&cfg, &r, "없는곳", true, 1).is_err());
+        save(&cfg, &r, "arxiv", conf(false, 5000, 6)).unwrap();
+        assert!(save(&cfg, &r, "없는곳", conf(true, 1, 0)).is_err());
         assert!(r.allow("arxiv", Call::Search).is_err(), "바로 듣는다");
         r.call("crossref", Call::Search, || Ok(())).unwrap();
         r.call::<()>("crossref", Call::Lookup, || Err("시간 초과".into()))
@@ -264,6 +281,10 @@ mod tests {
         let get = |id: &str| v.iter().find(|s| s.id == id).unwrap();
         let (c, a) = (get("crossref"), get("arxiv"));
         assert_eq!((a.config.on, a.config.per_day), (false, 1000));
+        assert_eq!(
+            a.config.every_hours, 0,
+            "들어 있는 곳은 계속 가져오지 않는다"
+        );
         assert_eq!((c.today.searches, c.today.lookups), (1, 1));
         assert_eq!(
             c.today.last.as_ref().unwrap().error.as_deref(),
@@ -324,7 +345,7 @@ mod tests {
                 .unwrap()
                 .contains("SECRETKEY1")
         );
-        save(&cfg, &r, &id, false, 7).unwrap();
+        save(&cfg, &r, &id, conf(false, 7, 6)).unwrap();
 
         let again = Registry::default();
         let config = yeobaek_brain::config::parse(&std::fs::read_to_string(&cfg).unwrap()).unwrap();

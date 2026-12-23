@@ -85,6 +85,7 @@ pub fn of_page(url: &str) -> Option<&'static str> {
 }
 
 pub const PER_DAY: (u32, u32) = (1, 1000);
+const MAX_EVERY_HOURS: u32 = 24 * 7;
 
 /// 자료원 하나의 설정(`[sources.<id>]`)
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -93,6 +94,8 @@ pub struct SourceConfig {
     pub on: bool,
     /// 하루에 찾는 횟수
     pub per_day: u32,
+    /// 새 글을 가져오는 주기(시간). 0이면 안 한다. 직접 등록한 곳 가운데 검색어가 필요 없는 곳만 쓴다
+    pub every_hours: u32,
 }
 
 impl Default for SourceConfig {
@@ -100,6 +103,7 @@ impl Default for SourceConfig {
         Self {
             on: true,
             per_day: 200,
+            every_hours: 0,
         }
     }
 }
@@ -108,6 +112,7 @@ impl SourceConfig {
     pub fn checked(self) -> Self {
         Self {
             per_day: self.per_day.clamp(PER_DAY.0, PER_DAY.1),
+            every_hours: self.every_hours.min(MAX_EVERY_HOURS),
             ..self
         }
     }
@@ -262,6 +267,18 @@ impl Registry {
             .cloned()
     }
 
+    /// 새 글을 계속 가져올 곳: (id, 주기). 켜져 있고 주기를 정한 곳만
+    pub fn watched(&self) -> Vec<(String, u32)> {
+        self.customs()
+            .into_iter()
+            .filter(|(_, c)| c.watchable())
+            .filter_map(|(id, _)| {
+                let c = self.config(&id);
+                (c.on && c.every_hours > 0).then_some((id, c.every_hours))
+            })
+            .collect()
+    }
+
     pub fn set_keys(&self, keys: Arc<dyn KeyStore>) {
         *self.keys.write().unwrap_or_else(|e| e.into_inner()) = Some(keys);
     }
@@ -339,7 +356,17 @@ mod tests {
 
     fn with(id: &str, on: bool, per_day: u32) -> Registry {
         let r = Registry::default();
-        r.configure([(id.to_string(), SourceConfig { on, per_day })].into());
+        r.configure(
+            [(
+                id.to_string(),
+                SourceConfig {
+                    on,
+                    per_day,
+                    every_hours: 0,
+                },
+            )]
+            .into(),
+        );
         r
     }
 

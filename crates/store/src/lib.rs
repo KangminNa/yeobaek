@@ -163,6 +163,27 @@ CREATE TABLE IF NOT EXISTS source_last (
     error  TEXT
 );
 
+-- 계속 가져오는 자료원(sources.db에서만 쓴다). started는 기준으로 삼을 첫 목록을 받았는가
+CREATE TABLE IF NOT EXISTS feed_state (
+    source  TEXT PRIMARY KEY,
+    at      INTEGER NOT NULL,
+    ok      INTEGER NOT NULL,
+    started INTEGER NOT NULL DEFAULT 0
+);
+-- 본 글. fresh가 0이면 기준이라 열쇠만 남긴다
+CREATE TABLE IF NOT EXISTS feed_items (
+    source     TEXT    NOT NULL,
+    key        TEXT    NOT NULL,
+    first_at   INTEGER NOT NULL,
+    last_at    INTEGER NOT NULL,
+    fresh      INTEGER NOT NULL,
+    title      TEXT    NOT NULL DEFAULT '',
+    url        TEXT    NOT NULL DEFAULT '',
+    text       TEXT    NOT NULL DEFAULT '',
+    whole_line INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (source, key)
+);
+
 -- 곧 필요할 자료: 두뇌가 예측한 다음 주제. 예측한 때의 문단 열쇠(baseline)로 뒤에 새로 쓴 문단을 가린다
 CREATE TABLE IF NOT EXISTS predictions (
     id          INTEGER PRIMARY KEY,
@@ -205,6 +226,20 @@ pub struct UsageRow {
     pub output: u64,
     pub cache_read: u64,
     pub searches: u64,
+}
+
+/// 목록에서 사라진 글을 들고 있는 기간(30일)
+const FEED_KEEP_MS: i64 = 30 * 24 * 3_600_000;
+
+/// 계속 가져오는 자료원의 글 하나
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FeedItem {
+    pub key: String,
+    pub title: String,
+    pub url: String,
+    pub text: String,
+    /// 값을 담은 한 줄이라 전체를 옮겨야 하나
+    pub whole_line: bool,
 }
 
 /// cards 표의 한 줄. `core::card::Card`를 모르도록 출처와 키워드는 JSON 글로 받는다
@@ -493,6 +528,98 @@ impl Store {
                 |r| Ok((r.get::<_, i64>(0)? as u64, r.get(1)?)),
             )
             .optional()
+    }
+
+    /// 마지막으로 가져오려 한 때와 성공했는지
+    pub fn feed_last(&self, source: &str) -> Result<Option<(u64, bool)>> {
+        self.conn
+            .query_row(
+                "SELECT at, ok FROM feed_state WHERE source = ?1",
+                params![source],
+                |r| Ok((r.get::<_, i64>(0)?.max(0) as u64, r.get(1)?)),
+            )
+            .optional()
+    }
+
+    pub fn feed_failed(&self, source: &str, at_ms: u64) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO feed_state (source, at, ok) VALUES (?1, ?2, 0)
+             ON CONFLICT (source) DO UPDATE SET at = excluded.at, ok = 0",
+            params![source, at_ms as i64],
+        )?;
+        Ok(())
+    }
+
+    /// 받은 목록을 넣는다. 처음 받은 목록은 기준이고, 그 뒤에 처음 보인 글이 새 글이다. 새 글 수.
+    /// 목록에서 사라지고 [`FEED_KEEP_MS`]가 지난 글은 지운다
+    pub fn put_feed(&self, source: &str, at_ms: u64, items: &[FeedItem]) -> Result<usize> {
+        let at = at_ms as i64;
+        let tx = self.conn.unchecked_transaction()?;
+        let started: bool = tx
+            .query_row(
+                "SELECT started FROM feed_state WHERE source = ?1",
+                params![source],
+                |r| r.get(0),
+            )
+            .optional()?
+            .unwrap_or(false);
+        let mut fresh = 0;
+        for i in items {
+            let seen = tx.execute(
+                "UPDATE feed_items SET last_at = ?3 WHERE source = ?1 AND key = ?2",
+                params![source, i.key, at],
+            )?;
+            if seen > 0 {
+                continue;
+            }
+            let (title, url, text) = if started {
+                (i.title.as_str(), i.url.as_str(), i.text.as_str())
+            } else {
+                ("", "", "")
+            };
+            tx.execute(
+                "INSERT INTO feed_items (source, key, first_at, last_at, fresh, title, url, text, whole_line)
+                 VALUES (?1, ?2, ?3, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params![source, i.key, at, started, title, url, text, i.whole_line],
+            )?;
+            fresh += usize::from(started);
+        }
+        tx.execute(
+            "DELETE FROM feed_items WHERE source = ?1 AND last_at < ?2",
+            params![source, at - FEED_KEEP_MS],
+        )?;
+        tx.execute(
+            "INSERT INTO feed_state (source, at, ok, started) VALUES (?1, ?2, 1, 1)
+             ON CONFLICT (source) DO UPDATE SET at = excluded.at, ok = 1, started = 1",
+            params![source, at],
+        )?;
+        tx.commit()?;
+        Ok(fresh)
+    }
+
+    /// 들고 있는 새 글, 최근에 보인 것부터
+    pub fn fresh_items(&self, source: &str) -> Result<Vec<FeedItem>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT key, title, url, text, whole_line FROM feed_items
+             WHERE source = ?1 AND fresh = 1 ORDER BY first_at DESC, rowid",
+        )?;
+        let rows = stmt.query_map(params![source], |r| {
+            Ok(FeedItem {
+                key: r.get(0)?,
+                title: r.get(1)?,
+                url: r.get(2)?,
+                text: r.get(3)?,
+                whole_line: r.get(4)?,
+            })
+        })?;
+        rows.collect()
+    }
+
+    pub fn drop_feed(&self, source: &str) -> Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute("DELETE FROM feed_items WHERE source = ?1", params![source])?;
+        tx.execute("DELETE FROM feed_state WHERE source = ?1", params![source])?;
+        tx.commit()
     }
 
     /// `since_ms` 뒤로 친 글자 수. 타이핑만 센다(붙여넣기·되돌리기는 kind나 via가 달라 빠진다)
@@ -1318,5 +1445,33 @@ mod tests {
         assert!(made.data.contains("첫 답"));
         assert_eq!(s.event(id).unwrap().unwrap().kind, kind::MAKE);
         assert!(s.event_by(kind::MADE, "make", 9999).unwrap().is_none());
+    }
+
+    #[test]
+    fn feed_items_are_new_only_after_the_first_list() {
+        let s = Store::open_in_memory().unwrap();
+        let item = |k: &str| FeedItem {
+            key: k.into(),
+            title: k.into(),
+            url: String::new(),
+            text: "글".into(),
+            whole_line: false,
+        };
+        let day = 24 * 3_600_000;
+        // 첫 시도가 실패해도 그다음 첫 목록이 기준이다
+        s.feed_failed("a", 1).unwrap();
+        assert_eq!(s.feed_last("a").unwrap(), Some((1, false)));
+        assert_eq!(s.put_feed("a", 2, &[item("1"), item("2")]).unwrap(), 0);
+        assert_eq!(s.put_feed("a", day, &[item("2"), item("3")]).unwrap(), 1);
+        assert_eq!(s.fresh_items("a").unwrap(), [item("3")]);
+        assert_eq!(s.fresh_items("b").unwrap(), []);
+        // 목록에 남아 있는 옛 글은 오래되어도 새 글이 되지 않는다. 사라진 글만 지운다
+        for d in [20, 40, 60] {
+            assert_eq!(s.put_feed("a", d * day, &[item("2")]).unwrap(), 0);
+        }
+        assert_eq!(s.fresh_items("a").unwrap(), []);
+        s.drop_feed("a").unwrap();
+        assert_eq!(s.feed_last("a").unwrap(), None);
+        assert_eq!(s.put_feed("a", 61 * day, &[item("9")]).unwrap(), 0);
     }
 }

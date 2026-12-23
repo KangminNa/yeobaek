@@ -179,6 +179,17 @@ impl References {
 
     /// 직접 등록한 곳. 키는 부를 때 키체인에서 꺼낸다
     fn custom(&self, id: &str, query: &str, call: Call) -> Result<Vec<Entry>, String> {
+        self.custom_with(id, call, |c, key| {
+            custom::search(id, c, key, query, self.allow_local)
+        })
+    }
+
+    fn custom_with(
+        &self,
+        id: &str,
+        call: Call,
+        f: impl FnOnce(&custom::Custom, Option<&crate::keys::Secret>) -> Result<Vec<Entry>, String>,
+    ) -> Result<Vec<Entry>, String> {
         let c = self.sources.custom(id).ok_or("찾을 곳이 목록에 없습니다")?;
         self.sources.call(id, call, || {
             let key = if c.needs_key() {
@@ -186,7 +197,7 @@ impl References {
             } else {
                 None
             };
-            custom::search(id, &c, key.as_ref(), query, self.allow_local)
+            f(&c, key.as_ref())
         })
     }
 
@@ -425,6 +436,14 @@ pub fn results_for_brain(entries: &[Entry]) -> String {
     serde_json::json!({ "results": list }).to_string()
 }
 
+/// 등록한 곳의 지금 목록 전부(계속 가져오기). 찾기 한 번으로 센다
+pub fn latest(id: &str) -> Result<Vec<Entry>, String> {
+    let r = References::new().map_err(|e| e.to_string())?;
+    r.custom_with(id, Call::Search, |c, key| {
+        custom::list(id, c, key, "", r.allow_local)
+    })
+}
+
 /// 이 자료원에 한 번 물어 연결을 확인한다. 하루 찾기 횟수는 쓰지 않는다
 pub fn probe(id: &str) -> Result<(), String> {
     let r = References::new().map_err(|e| e.to_string())?;
@@ -571,6 +590,7 @@ pub(crate) mod tests {
         let off = SourceConfig {
             on: false,
             per_day: 5,
+            every_hours: 0,
         };
         r.sources.configure(
             [
@@ -668,6 +688,7 @@ pub(crate) mod tests {
         let off = SourceConfig {
             on: false,
             per_day: 5,
+            every_hours: 0,
         };
         r.sources.configure([("my-1".to_string(), off)].into());
         assert!(r.search("my-1", "그늘").unwrap_err().contains("꺼 둔"));

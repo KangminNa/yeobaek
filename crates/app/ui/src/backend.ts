@@ -349,14 +349,20 @@ export interface SourceView {
   home: string;
   /** 직접 등록한 곳(지울 수 있다) */
   custom: boolean;
+  /** 새 글을 계속 가져올 수 있는 곳인가 */
+  watchable: boolean;
+  /** 새 글을 가져오는 주기(시간). 0이면 안 한다 */
+  every_hours: number;
+  /** 들고 있는 새 글 수 */
+  waiting: number;
   on: boolean;
   /** 하루에 찾는 횟수 */
   per_day: number;
   today: { searches: number; lookups: number; last: { at_ms: number; error: string | null } | null };
 }
 export const sourcesView = () => invoke<SourceView[]>("sources_view");
-export const saveSource = (id: string, on: boolean, perDay: number) =>
-  invoke<SourceView[]>("save_source", { id, on, perDay });
+export const saveSource = (id: string, on: boolean, perDay: number, everyHours: number) =>
+  invoke<SourceView[]>("save_source", { id, on, perDay, everyHours });
 /** 직접 등록할 자료원(custom.rs). 키는 따로 건넨다 */
 export interface CustomSource {
   name: string;

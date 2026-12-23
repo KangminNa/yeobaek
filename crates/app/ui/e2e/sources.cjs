@@ -12,8 +12,8 @@ const assert = require('assert');
     window.__calls = [];
     window.__fail = null;
     let id = 0;
-    const src = (id, name, about) => ({ id, name, about, home: `https://${id}.org`, on: true, per_day: 200, today: { searches: 3, lookups: 5, last: null } });
-    const v = [src('crossref', 'Crossref', '논문 <img src=x onerror="window.__xss=1">'), src('arxiv', 'arXiv', '초고')];
+    const src = (id, name, about) => ({ id, name, about, home: `https://${id}.org`, custom: false, watchable: id === 'my-1', every_hours: 0, waiting: 0, on: true, per_day: 200, today: { searches: 3, lookups: 5, last: null } });
+    const v = [src('crossref', 'Crossref', '논문 <img src=x onerror="window.__xss=1">'), src('arxiv', 'arXiv', '초고'), src('my-1', '나무 소식', '직접 등록한 RSS')];
     const copy = () => JSON.parse(JSON.stringify(v));
     window.__TAURI_INTERNALS__ = {
       transformCallback: () => ++id,
@@ -24,7 +24,7 @@ const assert = require('assert');
         const s = v.find((x) => x.id === args?.id);
         if (cmd === 'save_source') {
           if (window.__fail) throw window.__fail;
-          Object.assign(s, { on: args.on, per_day: args.perDay });
+          Object.assign(s, { on: args.on, per_day: args.perDay, every_hours: args.everyHours });
           return copy();
         }
         if (cmd === 'check_source') {
@@ -52,7 +52,7 @@ const assert = require('assert');
   await page.fill(`${A} input[type=number]`, '5000');
   await page.press(`${A} input[type=number]`, 'Tab');
   await msg(A, '저장했습니다');
-  assert.deepStrictEqual(await saves(), [{ id: 'arxiv', on: true, perDay: 1000 }]);
+  assert.deepStrictEqual(await saves(), [{ id: 'arxiv', on: true, perDay: 1000, everyHours: 0 }]);
   assert.strictEqual(await page.inputValue(`${A} input[type=number]`), '1000');
   await page.fill(`${A} input[type=number]`, '');
   await page.press(`${A} input[type=number]`, 'Tab');
@@ -64,7 +64,7 @@ const assert = require('assert');
   await page.focus(`${A} input[type=checkbox]`);
   await page.keyboard.press('Space');
   await msg(A, '아무것도 보내지 않습니다');
-  assert.deepStrictEqual((await saves()).at(-1), { id: 'arxiv', on: false, perDay: 1000 });
+  assert.deepStrictEqual((await saves()).at(-1), { id: 'arxiv', on: false, perDay: 1000, everyHours: 0 });
   assert.strictEqual(await page.isDisabled(`${A} button`), true);
   assert.strictEqual(await page.isDisabled(`${C} button`), false);
 
@@ -77,6 +77,24 @@ const assert = require('assert');
   await page.click(`${C} button`);
   await msg(C, '연결하지 못했습니다: 시간 초과');
   await page.waitForFunction((s) => /실패\(시간 초과\)/.test(document.querySelector(`${s} .setup-state`).textContent), C);
+
+  // 새 글 가져오기: 등록한 곳에만 있다. 고르면 바로 저장하고, 그만두면 알린다
+  const M = '[data-source=my-1]';
+  await page.evaluate(() => (window.__fail = null));
+  assert.strictEqual(await page.locator(`${A} select`).count(), 0);
+  assert.strictEqual(await page.inputValue(`${M} select`), '0', '처음에는 가져오지 않는다');
+  await page.selectOption(`${M} select`, '6');
+  await msg(M, '앞으로 올라오는 글부터');
+  assert.deepStrictEqual((await saves()).at(-1), { id: 'my-1', on: true, perDay: 200, everyHours: 6 });
+  assert.match(await page.textContent(`${M} .setup-state`), /새 글 0개 모아 둠/);
+  await page.click(`${M} input[type=checkbox]`);
+  await msg(M, '껐습니다');
+  assert.deepStrictEqual((await saves()).at(-1), { id: 'my-1', on: false, perDay: 200, everyHours: 6 });
+  assert.strictEqual(await page.isDisabled(`${M} select`), true);
+  await page.click(`${M} input[type=checkbox]`);
+  await page.selectOption(`${M} select`, '0');
+  await msg(M, '그만 가져옵니다');
+  await page.evaluate(() => (window.__fail = '시간 초과'));
 
   // 저장 실패: 켜진 채로 되돌린다
   await page.click(`${C} input[type=checkbox]`);

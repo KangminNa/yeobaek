@@ -27,6 +27,8 @@
 //! on = false
 //! per_day = 50             # 하루에 찾는 횟수(1~1000)
 //!
+//! # every_hours = 6       # 새 글을 가져오는 주기(직접 등록한 곳만)
+//!
 //! [custom.my-1]            # 직접 등록한 자료원(RSS, JSON API). 키는 여기 없다(키체인)
 //! name = "나무 소식"
 //! kind = "feed"            # feed(RSS·Atom), json
@@ -283,6 +285,11 @@ pub fn apply(raw: &str, changes: &[Change]) -> Result<String, String> {
                     .ok_or_else(|| format!("설정의 [sources.{id}]가 표가 아닙니다"))?;
                 t.insert("on", value(c.on));
                 t.insert("per_day", value(i64::from(c.per_day)));
+                if c.every_hours > 0 {
+                    t.insert("every_hours", value(i64::from(c.every_hours)));
+                } else {
+                    t.remove("every_hours");
+                }
             }
         }
     }
@@ -426,6 +433,7 @@ mod tests {
         let c = SourceConfig {
             on: false,
             per_day: 50,
+            every_hours: 6,
         };
         let out = apply("# 내 설정\n", &[Change::Source("arxiv".into(), c)]).unwrap();
         assert!(out.contains("# 내 설정"), "{out}");

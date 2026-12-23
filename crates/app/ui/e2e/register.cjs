@@ -12,7 +12,7 @@ const assert = require('assert');
     window.__calls = [];
     let id = 0;
     const today = { searches: 0, lookups: 0, last: null };
-    let v = [{ id: 'arxiv', name: 'arXiv', about: '초고', home: 'https://arxiv.org', custom: false, on: true, per_day: 200, today }];
+    let v = [{ id: 'arxiv', name: 'arXiv', about: '초고', home: 'https://arxiv.org', custom: false, watchable: false, every_hours: 0, waiting: 0, on: true, per_day: 200, today }];
     const copy = () => JSON.parse(JSON.stringify(v));
     const evil = '<img src=x onerror="window.__xss=1">';
     window.__TAURI_INTERNALS__ = {
@@ -38,7 +38,7 @@ const assert = require('assert');
           };
         }
         if (cmd === 'add_source') {
-          v.push({ id: 'my-1', name: args.draft.name, about: '직접 등록한 곳', home: args.draft.url, custom: true, on: true, per_day: 200, today });
+          v.push({ id: 'my-1', name: args.draft.name, about: '직접 등록한 곳', home: args.draft.url, custom: true, watchable: false, every_hours: 0, waiting: 0, on: true, per_day: 200, today });
           return copy();
         }
         if (cmd === 'remove_source') {

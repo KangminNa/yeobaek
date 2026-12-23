@@ -66,6 +66,11 @@ pub fn key_account(id: &str) -> String {
 }
 
 impl Custom {
+    /// 검색어 없이 목록을 주는 곳이라 새 글을 계속 가져올 수 있나
+    pub fn watchable(&self) -> bool {
+        !self.url.contains("{q}")
+    }
+
     pub fn needs_key(&self) -> bool {
         self.header.is_some() || self.url.contains("{key}")
     }
@@ -257,13 +262,24 @@ pub(crate) fn search(
     query: &str,
     allow_local: bool,
 ) -> Result<Vec<Entry>, String> {
+    let all = list(id, c, key, query, allow_local)?;
+    Ok(pick(all, if c.url.contains("{q}") { "" } else { query }))
+}
+
+/// 받은 항목 전부
+pub(crate) fn list(
+    id: &str,
+    c: &Custom,
+    key: Option<&Secret>,
+    query: &str,
+    allow_local: bool,
+) -> Result<Vec<Entry>, String> {
     let body = fetch(c, key, query, allow_local)?;
     let base = c.fill("", "")?;
-    let all = match c.kind {
-        Kind::Feed => feed_entries(id, c, &base, &body)?.1,
-        Kind::Json => json_entries(id, c, &base, &parse_json(&body)?, allow_local)?,
-    };
-    Ok(pick(all, if c.url.contains("{q}") { "" } else { query }))
+    match c.kind {
+        Kind::Feed => Ok(feed_entries(id, c, &base, &body)?.1),
+        Kind::Json => json_entries(id, c, &base, &parse_json(&body)?, allow_local),
+    }
 }
 
 /// 검색어의 낱말이 많이 든 순서로. 하나도 없는 것은 뺀다. 검색어가 비면 온 순서 그대로

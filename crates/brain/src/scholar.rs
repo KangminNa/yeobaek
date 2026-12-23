@@ -962,7 +962,11 @@ pub(crate) mod tests {
 
         // 끈 자료원에는 가지 않고 켠 쪽만으로 찾는다. 끈 색인의 논문은 확인할 수 없다(없음이 아니라 오류)
         let set = |crossref: bool, arxiv: bool| {
-            let c = |on| sources::SourceConfig { on, per_day: 5 };
+            let c = |on| sources::SourceConfig {
+                on,
+                per_day: 5,
+                every_hours: 0,
+            };
             ix.sources.configure(
                 [
                     (sources::CROSSREF.to_string(), c(crossref)),

@@ -549,7 +549,7 @@ impl Session {
     }
 
     /// 카드를 만든 계기 문단: 망설인 문장, 없으면 사람이 쓴 마지막 문단
-    fn anchor(&self, now: &Now) -> String {
+    pub(crate) fn anchor(&self, now: &Now) -> String {
         now.hesitations
             .iter()
             .map(|h| h.sentence.clone())

@@ -19,8 +19,17 @@ export function status(s: backend.SourceView): string {
       `마지막 ${t.getMonth() + 1}월 ${t.getDate()}일 ${two(t.getHours())}:${two(t.getMinutes())} ${last.error ? `실패(${last.error})` : "성공"}`,
     );
   }
+  if (s.every_hours) parts.push(`새 글 ${s.waiting}개 모아 둠`);
   return parts.join(" · ");
 }
+
+/** 새 글을 가져오는 주기(시간) */
+const EVERY: [number, string][] = [
+  [0, "안 함"],
+  [1, "1시간마다"],
+  [6, "6시간마다"],
+  [24, "하루마다"],
+];
 
 /** 하루 횟수 칸의 값. 숫자가 아니면 null */
 export function perDay(raw: string): number | null {
@@ -33,6 +42,7 @@ interface Row {
   root: HTMLElement;
   on: HTMLInputElement;
   count: HTMLInputElement;
+  every: HTMLSelectElement;
   check: HTMLButtonElement;
   state: HTMLElement;
   msg: HTMLElement;
@@ -61,6 +71,11 @@ export function createSources(root: HTMLElement, closed: () => void) {
         "끄면 그곳에는 아무것도 보내지 않습니다. 출처 확인도 할 수 없어서, 그곳의 논문과 쪽은 카드로 나오지 않습니다. 모델 회사의 웹 검색과 내 서재는 여기서 바뀌지 않습니다.",
       ),
       box,
+      el(
+        "p",
+        { class: "muted" },
+        "직접 등록한 곳은 새 글을 계속 가져올 수 있습니다. 앱이 켜져 있는 동안 정한 주기로 새 글을 이 컴퓨터에 모으고, 지금 쓰는 문단과 낱말이 두 개 이상 맞으면 카드로 보여줍니다. 모델은 쓰지 않습니다.",
+      ),
       form.root,
       fail,
       el("div", { class: "setup-foot" }, close),
@@ -84,7 +99,11 @@ export function createSources(root: HTMLElement, closed: () => void) {
       }
       r.on.checked = s.on;
       if (document.activeElement !== r.count) r.count.value = String(s.per_day);
-      r.count.disabled = r.check.disabled = !s.on;
+      if (![...r.every.options].some((o) => o.value === String(s.every_hours))) {
+        r.every.append(el("option", { value: String(s.every_hours) }, `${s.every_hours}시간마다`)); // 설정 파일에 손으로 적은 값
+      }
+      r.every.value = String(s.every_hours);
+      r.count.disabled = r.check.disabled = r.every.disabled = !s.on;
       r.state.textContent = status(s);
     }
   }
@@ -97,6 +116,11 @@ export function createSources(root: HTMLElement, closed: () => void) {
       max: String(PER_DAY.max),
       "aria-label": `${s.name} 하루에 찾는 횟수`,
     }) as HTMLInputElement;
+    const every = el(
+      "select",
+      { "aria-label": `${s.name} 새 글 가져오기` },
+      ...EVERY.map(([h, t]) => el("option", { value: String(h) }, t)),
+    ) as HTMLSelectElement;
     const check = el("button", { type: "button" }, "연결 확인") as HTMLButtonElement;
     const state = el("p", { class: "setup-state" });
     const msg = el("p", { class: "setup-msg", "aria-live": "polite" });
@@ -107,6 +131,7 @@ export function createSources(root: HTMLElement, closed: () => void) {
       el("p", {}, s.about),
       el("p", { class: "muted" }, s.home),
       el("div", { class: "source-row" }, el("label", {}, "하루에 ", count, " 번까지 찾기"), check),
+      s.watchable ? el("p", {}, el("label", {}, "새 글 가져오기 ", every)) : null,
       state,
       s.custom ? removal() : null,
       msg,
@@ -140,11 +165,15 @@ export function createSources(root: HTMLElement, closed: () => void) {
     }
     const now = () => list.find((x) => x.id === s.id)!;
 
-    async function save(isOn: boolean, n: number) {
+    async function save(isOn: boolean, n: number, hours = now().every_hours) {
+      const before = now().every_hours;
       try {
-        draw(await backend.saveSource(s.id, isOn, n));
+        draw(await backend.saveSource(s.id, isOn, n, hours));
         count.value = String(now().per_day);
-        msg.textContent = isOn ? "저장했습니다." : "껐습니다. 이제 이곳에는 아무것도 보내지 않습니다.";
+        if (!isOn) msg.textContent = "껐습니다. 이제 이곳에는 아무것도 보내지 않습니다.";
+        else if (hours && !before) msg.textContent = "저장했습니다. 지금 있는 글은 두고, 앞으로 올라오는 글부터 봅니다.";
+        else if (!hours && before) msg.textContent = "그만 가져옵니다. 모아 둔 새 글을 지웠습니다. 카드는 그대로 있습니다.";
+        else msg.textContent = "저장했습니다.";
       } catch (err) {
         draw(list); // 저장된 값으로 되돌린다
         count.value = String(now().per_day);
@@ -161,6 +190,7 @@ export function createSources(root: HTMLElement, closed: () => void) {
       }
       void save(now().on, n);
     });
+    every.addEventListener("change", () => void save(now().on, now().per_day, Number(every.value)));
     check.addEventListener("click", async () => {
       check.disabled = true;
       msg.textContent = "확인하는 중…";
@@ -174,7 +204,7 @@ export function createSources(root: HTMLElement, closed: () => void) {
         check.disabled = !now().on;
       }
     });
-    return { root, on, count, check, state, msg };
+    return { root, on, count, every, check, state, msg };
   }
 
   function hide() {

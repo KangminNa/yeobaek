@@ -3,7 +3,8 @@
 
 pub mod block;
 pub mod collect;
-pub mod library;
+pub mod feeds;
+mod library;
 pub mod predict;
 pub mod reading;
 pub mod review;
@@ -42,11 +43,14 @@ use crate::setup::{KeySaved, SetupView};
 use crate::talk::{ChatView, ContextItem, Turn};
 use crate::write::{MakeAsk, Preview};
 
+const FEED_TICK: std::time::Duration = std::time::Duration::from_secs(60);
+
 struct AppState {
     session: Mutex<Option<Session>>,
     /// 실행할 때 준 글 경로(`yeobaek-app 본문.txt`). 화면이 처음 뜰 때 연다
     initial: Option<PathBuf>,
     collector: Arc<Collector>,
+    feeds: feeds::Feeds,
     chat: Lane,
     writer: Lane,
     /// 지금 설정(첫 실행·설정 화면에서 바뀐다)
@@ -297,8 +301,40 @@ fn save_editor(
 
 /// 자료원 화면
 #[tauri::command]
-fn sources_view() -> Result<Vec<sources::SourceView>, String> {
-    sources::view(&yeobaek_brain::sources::shared())
+fn sources_view(state: State<'_, AppState>) -> Result<Vec<sources::SourceView>, String> {
+    source_views(&state)
+}
+
+fn source_views(state: &AppState) -> Result<Vec<sources::SourceView>, String> {
+    let mut all = sources::view(&yeobaek_brain::sources::shared())?;
+    for v in all.iter_mut().filter(|v| v.watchable) {
+        v.waiting = state.feeds.waiting(&v.id);
+    }
+    Ok(all)
+}
+
+/// 때가 된 자료원에서 새 글을 가져온다. 새 글이 있으면 지금 글과 견주어 카드로 만들고 화면에 알린다
+fn poll_feeds(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    let shared = yeobaek_brain::sources::shared();
+    if state
+        .feeds
+        .poll(&shared, &yeobaek_brain::reference::latest, now_ms)
+        == 0
+    {
+        return;
+    }
+    // 열어 둔 글이 없으면 모아 두기만 한다
+    let added = with_session(&state, |s| {
+        let ask = s.feed_ask(clock())?;
+        let found = state.feeds.matching(&shared, &ask.terms);
+        s.add_feed_cards(&ask, &found, now_ms())
+    });
+    if let Ok(added) = added
+        && added > 0
+    {
+        let _ = app.emit("collected", CollectedNote { added, error: None });
+    }
 }
 
 /// 자료원 하나를 켜고 끄거나 하루 횟수를 바꾼다. 바로 듣는다(두뇌를 다시 잇지 않는다)
@@ -307,12 +343,29 @@ fn save_source(
     id: String,
     on: bool,
     per_day: u32,
+    every_hours: u32,
+    app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<Vec<sources::SourceView>, String> {
     let shared = yeobaek_brain::sources::shared();
-    let config = sources::save(&config_path()?, &shared, &id, on, per_day)?;
+    let config = sources::save(
+        &config_path()?,
+        &shared,
+        &id,
+        yeobaek_brain::sources::SourceConfig {
+            on,
+            per_day,
+            every_hours,
+        },
+    )?;
     keep_sources(&state, config)?;
-    sources::view(&shared)
+    if shared.config(&id).every_hours == 0 {
+        state.feeds.forget(&id)?;
+    } else {
+        // 기준이 될 첫 목록을 바로 받아 둔다(그 뒤에 올라온 글이 새 글이 되게)
+        std::thread::spawn(move || poll_feeds(&app));
+    }
+    source_views(&state)
 }
 
 /// 등록하기 전에 불러와 본다. 키는 이 요청에만 쓰고 남기지 않는다
@@ -337,7 +390,7 @@ fn add_source(
     let shared = yeobaek_brain::sources::shared();
     let config = sources::add(&config_path()?, &shared, state.keys.as_ref(), &draft, &key)?;
     keep_sources(&state, config)?;
-    sources::view(&shared)
+    source_views(&state)
 }
 
 /// 등록한 자료원과 그 키를 지운다
@@ -349,7 +402,8 @@ fn remove_source(
     let shared = yeobaek_brain::sources::shared();
     let config = sources::remove(&config_path()?, &shared, state.keys.as_ref(), &id)?;
     keep_sources(&state, config)?;
-    sources::view(&shared)
+    state.feeds.forget(&id)?;
+    source_views(&state)
 }
 
 fn keep_sources(state: &AppState, config: Config) -> Result<(), String> {
@@ -361,7 +415,7 @@ fn keep_sources(state: &AppState, config: Config) -> Result<(), String> {
 
 /// 자료원에 한 번 물어 연결을 확인한다. 결과는 "마지막 결과"로 보인다
 #[tauri::command]
-async fn check_source(id: String) -> Result<Vec<sources::SourceView>, String> {
+async fn check_source(id: String, app: AppHandle) -> Result<Vec<sources::SourceView>, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let shared = yeobaek_brain::sources::shared();
         shared.allow(&id, yeobaek_brain::sources::Call::Lookup)?;
@@ -371,7 +425,7 @@ async fn check_source(id: String) -> Result<Vec<sources::SourceView>, String> {
         } else {
             yeobaek_brain::reference::probe(&id)?;
         }
-        sources::view(&shared)
+        source_views(&app.state::<AppState>())
     })
     .await
     .map_err(|e| e.to_string())?
@@ -883,7 +937,7 @@ fn record_edits(
         Ok((status, pending, s.take_library_due(), review))
     })?;
     // 서재 카드는 모델 없이 바로 만든다(색인이 바쁘면 이번은 건너뛴다)
-    if let Some(ask) = due
+    if let Some(ask) = &due
         && let Some(lib) = current_library(&state)
     {
         let exclude = current_locator(&lib, &state);
@@ -895,7 +949,7 @@ fn record_edits(
         ) && !hits.is_empty()
         {
             let cards = with_session(&state, |s| {
-                if s.add_library_cards(&ask, &hits, now_ms())? > 0 {
+                if s.add_library_cards(ask, &hits, now_ms())? > 0 {
                     s.cards().map(Some)
                 } else {
                     Ok(None)
@@ -904,6 +958,20 @@ fn record_edits(
             if cards.is_some() {
                 status.cards = cards;
             }
+        }
+    }
+    // 모아 둔 새 글도 모델 없이 견준다
+    if let Some(ask) = &due {
+        let found = state
+            .feeds
+            .matching(&yeobaek_brain::sources::shared(), &ask.terms);
+        if !found.is_empty() {
+            let cards = with_session(&state, |s| {
+                (s.add_feed_cards(ask, &found, now_ms())? > 0)
+                    .then(|| s.cards())
+                    .transpose()
+            })?;
+            status.cards = cards.or(status.cards);
         }
     }
     if let Some(p) = pending {
@@ -1174,6 +1242,12 @@ pub fn run() {
         .manage(AppState {
             session: Mutex::new(None),
             initial: std::env::args_os().nth(1).map(PathBuf::from),
+            feeds: feeds::Feeds::open(
+                config::data_dir()
+                    .ok()
+                    .map(|d| d.join("sources.db"))
+                    .as_deref(),
+            ),
             collector: Arc::new(Collector::new(config.clone(), usage_db.as_deref())),
             chat,
             writer,
@@ -1198,6 +1272,14 @@ pub fn run() {
             }
         })
         .setup(move |app| {
+            // 앱이 켜져 있는 동안 1분마다 때가 된 자료원이 있는지 본다
+            let handle = app.handle().clone();
+            std::thread::spawn(move || {
+                loop {
+                    std::thread::sleep(FEED_TICK);
+                    poll_feeds(&handle);
+                }
+            });
             // 서재를 뒤에서 훑는다(처음이면 전부, 다음부터는 바뀐 파일만)
             if has_library {
                 spawn_reindex(app.handle().clone());
