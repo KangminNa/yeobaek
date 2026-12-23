@@ -269,3 +269,20 @@ ul.predictions { list-style: none; padding: 0; margin: 0; }
 .setup-type .setup-font { display: flex; gap: 8px; grid-column: 2 / 4; }
 .setup-type .setup-font input { flex: 1; min-width: 0; }
 .setup-sample { border: 1px solid var(--rule); border-radius: 4px; padding: 10px 14px; margin: 8px 0; font-family: var(--edit-font, inherit); font-size: var(--edit-size, 17px); line-height: var(--edit-line, 1.9); }
+
+/* 11-2: 글만 읽으면 */
+#reading-status.stale { color: var(--ink); }
+.read-head, .read-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.read-head { font-size: 11px; color: var(--muted); margin-bottom: 4px; }
+.read-row { border-top: 1px solid var(--rule); padding: 6px 0; }
+.read-field { margin: 0 0 2px; font-size: 12px; color: var(--muted); }
+.read-pair > div { font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
+.read-own .kind { font-size: 11px; }
+.read-fit { margin: 8px 0; font-size: 13px; }
+.read-fit p { margin: 2px 0; }
+.read-claims { padding-left: 1.2em; margin: 4px 0; font-size: 13px; }
+.read-claims li { margin: 4px 0; }
+.read-claims li.gone { color: var(--muted); }
+.read-claim { all: unset; display: block; cursor: pointer; line-height: 1.5; overflow-wrap: anywhere; }
+.read-claim:hover, .read-claim:focus-visible { text-decoration: underline; }
+.panel h3 { font-size: 12px; margin: 10px 0 4px; color: var(--muted); font-weight: 600; }

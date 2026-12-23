@@ -165,6 +165,27 @@ impl AnthropicBrain {
         })
     }
 
+    /// 맥락 없이 읽기: 구조화 출력으로 받는다(검색 없음)
+    fn read_cold(&mut self, user: String) -> Result<crate::reading::ReadMade, BrainError> {
+        let params =
+            MessageCreateParams::new(self.model.clone(), [MessageParam::user(user)], MAX_TOKENS)
+                .system(crate::reading::READ_SYSTEM)
+                .output_config(
+                    OutputConfig::new()
+                        .effort(self.effort.clone())
+                        .format(JsonOutputFormat::new(crate::reading::read_schema())),
+                );
+        let message = self
+            .rt
+            .block_on(async { self.client.messages().create(&params).await })
+            .map_err(map_error)?;
+        stopped(&message)?;
+        Ok(crate::reading::ReadMade {
+            draft: crate::reading::parse_read(&final_text(&message))?,
+            usage: usage(&message),
+        })
+    }
+
     /// 써줘: 그냥 쓰기는 형식 없이 글을 받는다. 찾아 쓰기는 웹 검색을 켜고 JSON(글 + 출처)을 받는다
     fn write(&mut self, user: String, research: bool) -> Result<Made, BrainError> {
         if !research {
@@ -421,6 +442,13 @@ impl Brain for AnthropicBrain {
         self.shape(crate::block::block_message(req))
     }
 
+    fn read(
+        &mut self,
+        req: &crate::reading::ReadRequest,
+    ) -> Result<crate::reading::ReadMade, BrainError> {
+        self.read_cold(crate::reading::read_message(req))
+    }
+
     fn ask(&mut self, req: &AskRequest) -> Result<Reply, BrainError> {
         self.call(wire::ask_message(req))
     }
@@ -647,6 +675,25 @@ mod tests {
         assert!(sent.get("fallbacks").is_none(), "다른 모델로 넘기지 않는다");
         let user = sent["messages"][0]["content"].to_string();
         assert!(user.contains("<purpose>") && user.contains("<question>"));
+    }
+
+    /// 맥락 없이 읽기는 본문만 보내고 검색하지 않는다
+    #[test]
+    fn reading_sends_only_the_draft() {
+        let text = r#"{"reader":"연구자","after":"원인을 안다","gist":"위치가 원인이다","question":"","contribution":"","feeling":"","claims":[]}"#;
+        let (url, server) = serve_once(200, message(text, "end_turn"));
+        let req = crate::reading::ReadRequest {
+            draft: "본문 한 줄".into(),
+        };
+        let got = brain(&url).read(&req).unwrap();
+        let sent = server.join().unwrap();
+        assert_eq!(got.draft.reader, "연구자");
+        assert!(sent["system"].to_string().contains("처음 보는 독자"));
+        assert!(sent.get("tools").is_none(), "읽기는 검색하지 않는다");
+        assert_eq!(
+            sent["messages"][0]["content"],
+            json!("<draft>\n본문 한 줄\n</draft>")
+        );
     }
 
     #[test]

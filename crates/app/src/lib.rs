@@ -5,6 +5,7 @@ pub mod block;
 pub mod collect;
 pub mod library;
 pub mod predict;
+pub mod reading;
 pub mod review;
 pub mod session;
 pub mod setup;
@@ -131,6 +132,14 @@ impl Lane {
 
     fn ask(&self, req: &AskRequest) -> Result<Routed, BrainError> {
         self.with(|p| p.ask(req, &mut NoUsage))
+    }
+
+    /// 글만 읽기(11-2). 대화 두뇌로 본문만 보낸다
+    fn read(
+        &self,
+        req: &yeobaek_brain::reading::ReadRequest,
+    ) -> Result<Routed<yeobaek_brain::reading::Reading>, BrainError> {
+        self.with(|p| p.read(req, &mut NoUsage))
     }
 
     /// 찾아 쓰기의 출처는 링크를 열어 구절을 확인한다. 시험 두뇌(`mock/`)일 때만 이 컴퓨터 안쪽 주소를 연다
@@ -682,6 +691,31 @@ async fn make_block(
     .map_err(|e| e.to_string())?
 }
 
+/// 글만 읽기(11-2): 맥락 없는 모델이 본문만 읽는다. 사용자가 부를 때만
+#[tauri::command]
+async fn read_draft(app: AppHandle) -> Result<reading::ReadingView, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let (pending, path) = with_session(&state, |s| {
+            Ok((s.begin_reading(now_ms())?, s.path().to_path_buf()))
+        })?;
+        let result = state.chat.read(&pending.req);
+        with_session(&state, |s| {
+            if s.path() != path {
+                return Err("그사이 다른 글을 열어 읽기를 버렸습니다".into());
+            }
+            s.finish_reading(&pending, &result, &today(), now_ms())
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn reading_view(state: State<'_, AppState>) -> Result<reading::ReadingView, String> {
+    with_session(&state, |s| s.reading_view())
+}
+
 #[tauri::command]
 fn block_view(id: i64, state: State<'_, AppState>) -> Result<BlockView, String> {
     with_session(&state, |s| s.block_view(id))
@@ -1085,6 +1119,8 @@ pub fn run() {
             initial_path,
             setup_view,
             editor_settings,
+            read_draft,
+            reading_view,
             save_editor,
             model_choices,
             save_key,

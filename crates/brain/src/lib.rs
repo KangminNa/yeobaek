@@ -23,6 +23,7 @@ pub mod keys;
 pub mod mock;
 pub mod openai;
 pub mod proxy;
+pub mod reading;
 pub mod scholar;
 pub mod verify;
 pub mod wire;
@@ -306,6 +307,12 @@ pub trait Brain: Send {
     fn block(&mut self, _req: &block::BlockRequest) -> Result<block::BlockMade, BrainError> {
         Err(BrainError::Unavailable(
             "이 두뇌는 블록을 만들지 않습니다".into(),
+        ))
+    }
+    /// 맥락 없이 읽기(글만으로 전해지는가). 밖에서는 [`reading::read`]로 부른다
+    fn read(&mut self, _req: &reading::ReadRequest) -> Result<reading::ReadMade, BrainError> {
+        Err(BrainError::Unavailable(
+            "이 두뇌는 글을 읽지 않습니다".into(),
         ))
     }
     /// 사진 블록의 그림. 이미지 모델만 한다. 밖에서는 [`make_block`]으로 부른다

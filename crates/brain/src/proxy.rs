@@ -213,6 +213,17 @@ impl Proxy {
         finish(self.auto.as_ref(), judged, &usage, sink)
     }
 
+    /// 맥락 없이 읽기(글만으로 전해지는가). 대화 두뇌로 부른다(사용자가 부를 때만). 차단 함수를 지나고, 사용량을 남긴다
+    pub fn read(
+        &mut self,
+        req: &crate::reading::ReadRequest,
+        sink: &mut dyn UsageSink,
+    ) -> Result<Routed<crate::reading::Reading>, BrainError> {
+        let reading = crate::reading::read(self.chat.as_mut(), req, &self.guard)?;
+        let usage = reading.usage;
+        finish(self.chat.as_ref(), reading, &usage, sink)
+    }
+
     /// 차면 보내기. `draft`는 차단 함수의 비교용이고 두뇌로 가지 않는다.
     /// 카드 요약은 차단 함수를, 출처는 `check`를 지난다
     pub fn collect(

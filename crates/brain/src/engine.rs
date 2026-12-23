@@ -159,6 +159,22 @@ impl<B: Backend> Brain for Engine<B> {
         })
     }
 
+    fn read(
+        &mut self,
+        req: &crate::reading::ReadRequest,
+    ) -> Result<crate::reading::ReadMade, BrainError> {
+        let raw = self.structured(
+            crate::reading::READ_SYSTEM,
+            crate::reading::read_message(req),
+            "reading",
+            crate::reading::read_schema(),
+        )?;
+        Ok(crate::reading::ReadMade {
+            draft: crate::reading::parse_read(&raw.text)?,
+            usage: raw.usage,
+        })
+    }
+
     fn paint(&mut self, prompt: &str) -> Result<crate::block::Painted, BrainError> {
         self.0.paint(prompt)
     }
@@ -301,6 +317,7 @@ mod tests {
     fn schemas_are_strict() {
         assert_strict(&wire::schema(), "items");
         assert_strict(&wire::review_schema(), "review");
+        assert_strict(&crate::reading::read_schema(), "reading");
         assert_strict(&crate::block::block_schema(), "block");
         assert_strict(&wire::cards_schema(), "cards");
         assert_strict(&wire::made_schema(), "made");

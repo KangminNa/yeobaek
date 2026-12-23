@@ -277,6 +277,24 @@ export interface Editor {
   width: number;
 }
 
+/** 글만 읽기(11-2) */
+export interface Said {
+  text: string;
+  /** 모델 글이 본문을 되풀이해서 사용자의 본문 문장을 대신 보여준다 */
+  own: boolean;
+}
+
+export interface ReadingView {
+  done: { at: number; brain: string; model: string } | null;
+  rows: { field: string; purpose: string | null; read: Said | null }[];
+  claims: { said: Said; quote: string; range: [number, number] | null }[];
+  unquoted: number;
+  fit: { has_topic: boolean; covered: string[]; missing: string[]; avoided: string[] };
+  stale: boolean;
+  chars: number;
+  min_chars: number;
+}
+
 export interface ProviderKey {
   provider: string;
   name: string;
@@ -339,6 +357,9 @@ export const onCollected = (f: (note: CollectedNote) => void) =>
 /** 검토 보기를 켜고 끈다. 켜면 앱이 바로 한 번 검토한다 */
 export const setReview = (on: boolean) => invoke<ReviewView>("set_review", { on });
 export const reviewView = () => invoke<ReviewView>("review_view");
+/** 맥락 없는 모델에게 본문만 읽힌다(사용자가 부를 때만) */
+export const readDraft = () => invoke<ReadingView>("read_draft");
+export const readingView = () => invoke<ReadingView>("reading_view");
 export const predictionsView = () => invoke<PredictView>("predictions_view");
 /** 검토가 끝났다는 알림(added: 반박이나 견딤을 받은 주장 수) */
 export const onReviewed = (f: (note: CollectedNote) => void) =>

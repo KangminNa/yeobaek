@@ -262,6 +262,62 @@ impl Brain for MockBrain {
         Ok(BlockMade { draft, usage })
     }
 
+    /// 맥락 없이 읽기: 본문에서 낱말과 문장을 짚는다. 일부러 섞는다:
+    /// 첫 문장을 되풀이한 주장(→ 본문 문장으로), 본문에 없는 구절을 단 주장(→ 버림), 빈 칸(물음)
+    fn read(
+        &mut self,
+        req: &crate::reading::ReadRequest,
+    ) -> Result<crate::reading::ReadMade, BrainError> {
+        use crate::reading::{RawClaim, ReadDraft, ReadMade};
+        self.calls += 1;
+        let words = yeobaek_core::keyword::keywords(&req.draft);
+        let top: Vec<&str> = words.iter().take(3).map(String::as_str).collect();
+        let long: Vec<String> = sentences(&req.draft)
+            .into_iter()
+            .filter(|s| char_len(s) >= 15)
+            .take(3)
+            .collect();
+        let mut claims: Vec<RawClaim> = long
+            .iter()
+            .enumerate()
+            .map(|(i, s)| RawClaim {
+                claim: if i == 0 {
+                    s.clone()
+                } else {
+                    let kw = yeobaek_core::keyword::keywords(s);
+                    format!(
+                        "{}에 대해 말한다",
+                        kw.first().map_or("무언가", String::as_str)
+                    )
+                },
+                quote: s.chars().take(30).collect(),
+            })
+            .collect();
+        claims.push(RawClaim {
+            claim: "본문에 없는 주장".into(),
+            quote: "이 구절은 본문 어디에도 없습니다".into(),
+        });
+        Ok(ReadMade {
+            draft: ReadDraft {
+                reader: "이 주제를 처음 접하는 독자".into(),
+                after: format!(
+                    "{}이(가) 무엇인지 알게 된다.",
+                    top.first().unwrap_or(&"주제")
+                ),
+                gist: long.first().cloned().unwrap_or_default(),
+                question: String::new(),
+                contribution: format!("{} 사이의 관계를 보여 준다.", top.join(", ")),
+                feeling: "더 읽어 보고 싶다.".into(),
+                claims,
+            },
+            usage: Usage {
+                input: char_len(&req.draft) as u64,
+                output: 120,
+                ..Default::default()
+            },
+        })
+    }
+
     fn review(&mut self, req: &ReviewRequest) -> Result<Reviewed, BrainError> {
         self.calls += 1;
         let critiques = req

@@ -32,6 +32,7 @@ import {
   renderReview,
   renderTurns,
 } from "./panel";
+import { renderReading } from "./reading";
 import { claimMarks, setClaimMarks } from "./review-mark";
 import { applyEditor } from "./editor-style";
 import { createLibrary } from "./library";
@@ -193,6 +194,8 @@ async function flush(idleAt: number | null) {
       showBlock(picked);
     }
     if (st.review) showReview(st.review);
+    // 읽힌 뒤로 글이 바뀌었는지, 주장 자리가 그대로인지 멈출 때 다시 본다(모델 호출 없음)
+    if (idleAt !== null && !readingBusy) void refreshReading();
     notice(idleAt !== null ? takeNotice() : "");
   } catch (e) {
     queue = batch.concat(queue); // 다음에 다시 보낸다
@@ -240,6 +243,8 @@ async function openPath(path: string) {
     renderPredictions($("predictions"), $("predict-status"), doc.predictions);
     showPurpose(doc.purpose);
     $("purpose-edit").hidden = false;
+    $("reading-section").hidden = false;
+    await refreshReading();
     openSeq += 1;
     asking = false;
     turns = doc.chat.turns;
@@ -277,6 +282,7 @@ function editPurpose() {
           purpose = saved.purpose;
           if (saved.status.now) renderNow($("now"), saved.status.now);
           back();
+          void refreshReading(); // 목적 칸이 바뀌었다
         } catch (e) {
           notice(`목적을 저장하지 못했습니다: ${e}`);
         }
@@ -395,6 +401,59 @@ async function sendQuestion() {
   void refreshContext();
   box.focus();
 }
+
+// 글만 읽으면(11-2)
+let readingBusy = false;
+
+function showReading(v: backend.ReadingView) {
+  const go = $("reading-go") as HTMLButtonElement;
+  renderReading($("reading"), $("reading-status"), go, v, {
+    jump: ([from, to]) => {
+      const end = view.state.doc.length;
+      view.dispatch({ selection: { anchor: Math.min(from, end), head: Math.min(to, end) }, scrollIntoView: true });
+      view.focus();
+    },
+  });
+  if (readingBusy) {
+    go.disabled = true;
+    go.textContent = "읽는 중…";
+  }
+}
+
+async function refreshReading() {
+  if (!opened) return;
+  const seq = openSeq;
+  try {
+    const v = await backend.readingView();
+    if (seq === openSeq) showReading(v);
+  } catch {
+    // 다음 멈춤에 다시 그린다
+  }
+}
+
+async function readDraft() {
+  if (!opened || readingBusy) return;
+  const seq = openSeq;
+  readingBusy = true;
+  const go = $("reading-go") as HTMLButtonElement;
+  go.disabled = true;
+  go.textContent = "읽는 중…";
+  $("reading-status").textContent = "본문만 보냅니다. 목적, 제목, 대화, 모은 자료는 보내지 않습니다.";
+  try {
+    await flush(null); // 읽힐 본문을 앱과 맞춘다
+    const v = await backend.readDraft();
+    readingBusy = false;
+    if (seq === openSeq) showReading(v);
+  } catch (e) {
+    readingBusy = false;
+    if (seq === openSeq) {
+      notice(`읽히지 못했습니다: ${e}`);
+      await refreshReading();
+    }
+  }
+}
+
+$("reading-go").addEventListener("click", () => void readDraft());
 
 /** 검토 보기를 그린다: 패널 "반박"과 여백의 점. 끄면 둘 다 지운다 */
 function showReview(v: backend.ReviewView) {

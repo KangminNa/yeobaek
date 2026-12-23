@@ -106,7 +106,9 @@ fn last_paragraphs(doc: &str, n: usize) -> String {
     ps[ps.len().saturating_sub(n)..].join("\n\n")
 }
 
-fn purpose_fit(p: &Purpose, recent: &str) -> PurposeFit {
+/// 목적의 낱말이 `text`에 나왔나. "지금"은 최근 문단에, 글만 읽기(11-2)는 모델이 읽어 낸 글에 쓴다
+pub fn purpose_fit(p: &Purpose, text: &str) -> PurposeFit {
+    let recent = text;
     let field_words = |names: &[&str]| -> Vec<String> {
         let mut seen = HashSet::new();
         names

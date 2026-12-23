@@ -58,6 +58,10 @@ pub mod kind {
     pub const BLOCK_VERSION: &str = "block_version";
     /// 블록 표시 줄을 본문에 넣음
     pub const BLOCK_INSERT: &str = "block_insert";
+    /// 글만 읽기 요청: 보낸 본문의 해시와 글자 수(본문은 편집 이벤트에 이미 있다). 이 이벤트 번호가 요청 번호다
+    pub const READ: &str = "read";
+    /// 글만 읽기 답(거른 읽기, 걸러 낸 글) 또는 실패(오류 종류 이름). `read`에 요청 번호
+    pub const READ_DONE: &str = "read_done";
 }
 
 const SCHEMA: &str = r#"

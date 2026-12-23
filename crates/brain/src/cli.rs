@@ -545,4 +545,30 @@ mod tests {
         let c = b.collect(&packet).unwrap();
         println!("collect {} cards, seen {:?}", c.cards.len(), c.seen);
     }
+
+    /// 진짜 CLI로 글만 읽기. 구절이 본문에 있는지, 되풀이가 사용자 문장이 되는지 본다.
+    /// `cargo test -p yeobaek-brain real_cli_reading -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn real_cli_reading() {
+        use crate::reading::{ReadRequest, check, find_quote};
+        let model = std::env::var("YEOBAEK_CLI_MODEL").unwrap_or_else(|_| "haiku".into());
+        let mut b = Engine(Cli::new(model));
+        let draft = "도시의 여름 기온은 해마다 오르고, 그늘 없는 길을 걷는 사람이 가장 먼저 더위를 겪는다. \
+            이 글은 가로수를 늘리는 것이 에어컨을 늘리는 것보다 보행자에게 더 큰 도움이 된다고 본다.\n\n\
+            서울의 한 조사에서 가로수 그늘 아래 보도의 표면 온도는 햇볕 아래보다 15도 낮았다. \
+            체감 온도도 3도가량 낮았다. 에어컨은 실내를 식히지만 실외기의 열을 길로 내보낸다.\n\n\
+            따라서 구청은 냉방 쉼터를 늘리기 전에 보도마다 가로수를 심을 자리를 먼저 찾아야 한다.";
+        let req = ReadRequest {
+            draft: draft.into(),
+        };
+        let made = b.read(&req).unwrap();
+        println!("raw {:#?}", made.draft);
+        let r = check(draft, made, &yeobaek_core::guard::GuardConfig::default());
+        println!("checked {r:#?}");
+        assert!(!r.claims.is_empty(), "주장을 하나도 남기지 못했다");
+        for c in &r.claims {
+            assert!(find_quote(draft, &c.quote).is_some());
+        }
+    }
 }
