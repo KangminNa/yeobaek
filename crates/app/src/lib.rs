@@ -1054,13 +1054,31 @@ async fn suggest_now(app: AppHandle) -> Result<suggest::SuggestView, String> {
     .map_err(|e| e.to_string())?
 }
 
-/// 변환(11-4): 형식만 바꾼다. 모델도 네트워크도 쓰지 않는다. `save`면 글 폴더 `변환/`에 쓴다
+/// 변환(11-4): 형식만 바꾼다. 모델도 네트워크도 쓰지 않는다. `save`면 글 폴더 `변환/`에 쓴다.
+/// 조판은 몇 초 걸릴 수 있어 글을 붙들지 않고 따로 돌린다
 #[tauri::command]
-fn convert_doc(
+async fn convert_doc(
     ask: convert::ConvertAsk,
-    state: State<'_, AppState>,
+    app: AppHandle,
 ) -> Result<convert::ConvertView, String> {
-    with_session(&state, |s| s.convert(&ask, now_ms()))
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let (path, job) = with_session(&state, |s| {
+            Ok((s.path().to_path_buf(), s.convert_job(&ask)?))
+        })?;
+        let made = job.run()?;
+        if !ask.save {
+            return Ok(made.view);
+        }
+        with_session(&state, |s| {
+            if s.path() != path {
+                return Err("그사이 다른 글을 열어 저장하지 않았습니다".into());
+            }
+            s.save_converted(made, now_ms())
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]

@@ -9,7 +9,7 @@ publish.workspace = true
 [dependencies]
 yeobaek-core.workspace = true
 pdf-extract = "0.12"
-zip = { version = "9", default-features = false, features = ["deflate"] }
+zip.workspace = true
 rusqlite.workspace = true
 blake3.workspace = true
 dirs.workspace = true

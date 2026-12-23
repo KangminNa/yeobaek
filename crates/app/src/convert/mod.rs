@@ -1,19 +1,24 @@
-//! 변환(11-4): 본문의 형식만 바꾼다. 블로그용 HTML과 마크다운.
+//! 변환(11-4, 11-5): 본문의 형식만 바꾼다. 블로그용 HTML과 마크다운, PDF([`pdf`]), Word([`docx`]).
 //!
 //! - 모델을 부르지 않고 네트워크로 나가는 것도 없다. 문장은 바꾸지 않는다. 바꾸는 것은 표시(`# `, `- `)와 출처 번호,
 //!   흩어진 출처 목록(하나로 모음), 블록(표·그림·인용)이다.
 //! - "문장 변경 0곳"은 만든 결과를 다시 읽어서 센다([`audit`]). 마크다운은 표준 해석기로 풀어서 읽는다. 원문의 모든 줄이
 //!   차례대로 있고, 그 밖의 줄은 앱이 더했다고 밝힌 것(캡션, 표의 칸, 출처)뿐이어야 한다. 하나라도 어긋나면 저장하지 않는다.
+//!   PDF는 만든 파일에서 글자를 뽑아 견준다. 줄이 쪽의 폭에 맞춰 나뉘므로 띄어쓰기는 보지 못한다([`audit_stream`]).
 //! - 도표는 화면이 그려 PNG로 준다(글꼴이 화면에 있다). 앱은 그림 꼴인지, 본문에 있는 도표 블록인지 본다.
 //! - 저장은 글 폴더 `변환/<형식>/`에. 이미 있으면 번호를 붙여 새로 만들고 덮어쓰지 않는다.
 //! - 블록 제목은 모델이 지은 글이라 넣지 않는다. 사용자가 쓴 캡션만 나간다. AI 그림 표시는 늘 붙는다.
 
-use std::collections::HashMap;
+mod docx;
+mod pdf;
+
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use unicode_normalization::UnicodeNormalization;
 use yeobaek_brain::block::{BlockData, BlockKind, picture_ext, picture_mime};
 use yeobaek_core::doc::{self, Part, Span};
 use yeobaek_core::text::sentences;
@@ -32,6 +37,8 @@ figcaption,.source{color:#555;font-size:.85em}blockquote{margin:0;padding-left:1
 pub enum Format {
     Html,
     Markdown,
+    Pdf,
+    Docx,
 }
 
 impl Format {
@@ -39,13 +46,21 @@ impl Format {
         match self {
             Self::Html => "블로그-HTML",
             Self::Markdown => "블로그-마크다운",
+            Self::Pdf => "PDF",
+            Self::Docx => "Word",
         }
     }
     fn file(self) -> &'static str {
         match self {
             Self::Html => "글.html",
             Self::Markdown => "글.md",
+            Self::Pdf => "글.pdf",
+            Self::Docx => "글.docx",
         }
+    }
+    /// 붙여 넣어 쓰는 형식인가. 아니면 파일로만 나간다
+    fn is_blog(self) -> bool {
+        matches!(self, Self::Html | Self::Markdown)
     }
 }
 
@@ -67,7 +82,7 @@ pub struct ConvertView {
     /// 붙여 넣을 조각(제목 없음, 그림은 `data:`)
     pub rich: String,
     pub plain: String,
-    /// 파일에 저장할 글(HTML 문서나 마크다운)
+    /// 파일에 저장할 글(HTML 문서나 마크다운). PDF와 Word는 비어 있다
     pub source: String,
     pub audit: Audit,
     pub changes: Vec<String>,
@@ -124,6 +139,51 @@ struct Pic {
     file: String,
     mime: &'static str,
     bytes: Vec<u8>,
+    /// 점의 수. 읽지 못하면 없다
+    size: Option<(u32, u32)>,
+}
+
+impl Pic {
+    /// 종이에 놓을 크기(mm): 화면 크기(96dpi)대로, 본문 폭과 한 쪽을 넘지 않게
+    fn size_mm(&self) -> (f64, f64) {
+        let (w, h) = self.size.unwrap_or((4, 3));
+        let (w, h) = (f64::from(w.max(1)), f64::from(h.max(1)));
+        let k = (25.4_f64 / 96.0).min(160.0 / w).min(190.0 / h);
+        (w * k, h * k)
+    }
+
+    /// Word의 옛 판은 WebP를 모른다. PNG로 바꾼다(그림은 그대로)
+    fn for_word(&mut self) -> Result<(), String> {
+        if self.mime != "image/webp" {
+            return Ok(());
+        }
+        let fail = |e: image::ImageError| format!("그림을 Word에 맞게 바꾸지 못했습니다: {e}");
+        let mut out = std::io::Cursor::new(Vec::new());
+        image::load_from_memory(&self.bytes)
+            .and_then(|i| i.write_to(&mut out, image::ImageFormat::Png))
+            .map_err(fail)?;
+        self.bytes = out.into_inner();
+        self.mime = "image/png";
+        self.file = self.file.replace(".webp", ".png");
+        Ok(())
+    }
+}
+
+fn picture_size(bytes: &[u8]) -> Option<(u32, u32)> {
+    image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?
+        .into_dimensions()
+        .ok()
+}
+
+/// 표의 칸 수. 짧은 줄은 빈칸으로 채운다
+fn width(cols: &[String], rows: &[Vec<String>]) -> usize {
+    rows.iter()
+        .map(Vec::len)
+        .chain([cols.len(), 1])
+        .max()
+        .unwrap_or(1)
 }
 
 struct Built {
@@ -223,7 +283,7 @@ impl Refs<'_> {
     }
 }
 
-fn build(text: &str, blocks: &HashMap<i64, BlockIn>) -> Built {
+fn build(text: &str, blocks: &HashMap<i64, BlockIn>, format: Format) -> Built {
     let parts = doc::parse(text);
     let mut refs = Refs {
         lists: parts
@@ -292,6 +352,7 @@ fn build(text: &str, blocks: &HashMap<i64, BlockIn>) -> Built {
                         b.pictures.push(Pic {
                             file: format!("image-{}.{}", b.pictures.len() + 1, picture_ext(mime)),
                             mime,
+                            size: picture_size(bytes),
                             bytes: bytes.clone(),
                         });
                         f.picture = Some(b.pictures.len() - 1);
@@ -422,7 +483,7 @@ fn build(text: &str, blocks: &HashMap<i64, BlockIn>) -> Built {
         b.before
             .push("서재 자료의 이름이 블록 출처로 나갑니다. 공개해도 되는 이름인지 보세요".into());
     }
-    if !b.pictures.is_empty() {
+    if !b.pictures.is_empty() && format.is_blog() {
         b.before.push(
             "붙여 넣을 때 그림을 받지 않는 블로그가 있습니다. 빠졌으면 저장한 폴더의 그림을 올리세요".into(),
         );
@@ -705,6 +766,11 @@ fn visible_lines(html: &str) -> Vec<String> {
     let body = html
         .split_once("<body>")
         .map_or(html, |(_, b)| b.trim_end());
+    text_lines(body, |tag| !INLINE.contains(&tag.trim_start_matches('/')))
+}
+
+/// 태그를 떼고 글자를 풀어 줄로. `breaks`는 줄을 가르는 태그인가(닫는 태그는 `/`로 시작)
+fn text_lines(body: &str, breaks: impl Fn(&str) -> bool) -> Vec<String> {
     let mut text = String::new();
     let mut rest = body;
     while let Some(open) = rest.find('<') {
@@ -713,11 +779,11 @@ fn visible_lines(html: &str) -> Vec<String> {
             break;
         };
         let name = rest[open + 1..open + close]
-            .trim_start_matches('/')
-            .split([' ', '/'])
+            .trim_end_matches('/')
+            .split(' ')
             .next()
             .unwrap_or("");
-        if !INLINE.contains(&name) {
+        if breaks(name) {
             text.push('\n');
         }
         rest = &rest[open + close + 1..];
@@ -737,6 +803,13 @@ fn visible_lines(html: &str) -> Vec<String> {
         .collect()
 }
 
+/// 보이지 않는 글자(제어 글자, 폭 없는 글자)는 견주지 않는다. 형식에 따라 넣을 수 없는 것이 있다
+fn is_hidden(c: char) -> bool {
+    (c.is_control() && !c.is_whitespace())
+        || matches!(c, '\u{ad}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}'
+            | '\u{fe00}'..='\u{fe0f}' | '\u{feff}' | '\u{fffe}' | '\u{ffff}')
+}
+
 /// 바뀌어도 되는 출처 번호를 지운다. 같은 자료의 번호가 하나로 합쳐질 수 있어 개수도 보지 않는다
 fn without_numbers(line: &str) -> String {
     let s: String = doc::spans(line)
@@ -747,7 +820,7 @@ fn without_numbers(line: &str) -> String {
             Span::Cite(_) => "[#]".into(),
         })
         .collect();
-    squash(&s)
+    squash(&s.replace(is_hidden, ""))
 }
 
 /// 원문에서 결과에 그대로 있어야 할 줄. 구조로 읽은 것([`doc::parse`])과 따로 원문 줄에서 바로 뽑는다:
@@ -778,7 +851,8 @@ fn own_lines(text: &str, parts: &[Part]) -> Vec<String> {
 }
 
 /// 앱이 더했다고 밝히는 줄(차례대로)
-fn added_lines(title: &str, out: &[Out]) -> Vec<String> {
+/// `numbered`면 출처 앞에 번호를 글로 적고, `bullets`면 목록의 점이 글자로 나온다
+fn added_lines(title: &str, out: &[Out], numbered: bool, bullets: bool) -> Vec<String> {
     let mut v = vec![title.to_string()];
     for o in out {
         match o {
@@ -793,20 +867,118 @@ fn added_lines(title: &str, out: &[Out]) -> Vec<String> {
             }
             Out::Refs(t, items) => {
                 v.push(t.clone());
-                v.extend(items.iter().cloned());
+                v.extend(items.iter().enumerate().map(|(i, t)| {
+                    if numbered {
+                        format!("[{}] {t}", i + 1)
+                    } else {
+                        t.clone()
+                    }
+                }));
             }
+            Out::List(items) if bullets => v.extend(items.iter().map(|_| "•".to_string())),
             _ => {}
         }
     }
     v.iter()
-        .map(|s| without_numbers(&squash(s)))
-        .filter(|s| !s.is_empty())
+        .map(|s| squash(s))
+        .filter(|s| !without_numbers(s).is_empty())
         .collect()
 }
 
+fn count(line: &str) -> usize {
+    sentences(line).len().max(1)
+}
+
+/// 빈 곳과 보이지 않는 글자를 뺀 글자들. 풀어쓴 한글은 모아쓴 것과 같게 본다(PDF에서는 모아쓴 꼴로 읽힌다)
+fn solid(t: &str) -> Vec<char> {
+    t.nfc()
+        .filter(|c| !c.is_whitespace() && !is_hidden(*c))
+        .collect()
+}
+
+/// 이어진 글에서 찾을 한 줄: 글자(빈 곳 없이)와, 새 번호로 바뀐 자리(`None`)
+fn tokens(line: &str) -> Vec<Option<Vec<char>>> {
+    doc::spans(line)
+        .into_iter()
+        .map(|s| match s {
+            Span::Text(t) => Some(solid(&t)),
+            Span::Url(u) => Some(solid(&u)),
+            Span::Cite(_) => None,
+        })
+        .collect()
+}
+
+/// `at`에서 이 줄이 이어지면 끝난 자리
+fn follow(stream: &[char], mut at: usize, line: &[Option<Vec<char>>]) -> Option<usize> {
+    for t in line {
+        match t {
+            Some(t) => {
+                if !stream[at..].starts_with(t) {
+                    return None;
+                }
+                at += t.len();
+            }
+            None => {
+                let rest = stream[at..].strip_prefix(&['['])?;
+                let n = rest
+                    .iter()
+                    .take_while(|c| c.is_ascii_digit() || **c == ',')
+                    .count();
+                if n == 0 || rest.get(n) != Some(&']') {
+                    return None;
+                }
+                at += n + 2;
+            }
+        }
+    }
+    Some(at)
+}
+
+/// PDF에서 뽑은 글을 원문과 견준다. 줄과 띄어쓰기는 쪽의 폭에 따라 달라지므로, 빈 곳을 뺀 글자가 처음부터 끝까지
+/// 원문의 줄과 앱이 더한 줄로 차례대로 남김없이 이어지는지 본다. 쪽 번호는 쪽마다 끝에서 하나 뺀다
+fn audit_stream(own: &[String], added: &[String], pages: &[String]) -> Audit {
+    let mut stream: Vec<char> = Vec::new();
+    for (i, p) in pages.iter().enumerate() {
+        let p = solid(p);
+        let n: Vec<char> = (i + 1).to_string().chars().collect();
+        stream.extend(p.strip_suffix(n.as_slice()).unwrap_or(&p));
+    }
+    let lines: Vec<_> = own.iter().map(|l| tokens(l)).collect();
+    let extra: Vec<_> = added.iter().map(|l| tokens(l)).collect();
+    let mut a = Audit {
+        sentences: own.iter().map(|l| count(l)).sum(),
+        ..Default::default()
+    };
+    // 원문의 줄과 더한 줄의 머리가 같을 수 있어 갈림길을 모두 따라간다
+    let mut ways = BTreeSet::from([(0, 0, 0)]);
+    while let Some((i, k, at)) = ways.pop_last() {
+        if i == lines.len() && k == extra.len() && at == stream.len() {
+            return a;
+        }
+        if let Some(to) = extra.get(k).and_then(|l| follow(&stream, at, l)) {
+            ways.insert((i, k + 1, to));
+        }
+        if let Some(to) = lines.get(i).and_then(|l| follow(&stream, at, l)) {
+            ways.insert((i + 1, k, to));
+        }
+    }
+    for (line, t) in own.iter().zip(&lines) {
+        if !(0..=stream.len()).any(|at| follow(&stream, at, t).is_some()) {
+            a.changed += count(line);
+            a.examples.push(short(line));
+        }
+    }
+    a.examples.truncate(5);
+    if a.changed == 0 {
+        a.changed = 1;
+        a.examples
+            .push("줄의 차례가 바뀌었거나 없던 글이 끼었습니다".into());
+    }
+    a
+}
+
 /// 결과를 다시 읽어 원문과 한 줄씩 견준다
-fn audit(own: &[String], added: &[String], result: &str) -> Audit {
-    let count = |l: &str| sentences(l).len().max(1);
+fn audit(own: &[String], added: &[String], result: &[String]) -> Audit {
     let mut a = Audit {
         sentences: own.iter().map(|l| count(l)).sum(),
         ..Default::default()
@@ -817,10 +989,15 @@ fn audit(own: &[String], added: &[String], result: &str) -> Audit {
             a.examples.push(short(line));
         }
     };
-    let own: Vec<String> = own.iter().map(|l| without_numbers(l)).collect();
+    let plain = |v: &[String]| -> Vec<String> {
+        v.iter()
+            .map(|l| without_numbers(l))
+            .filter(|l| !l.is_empty())
+            .collect()
+    };
+    let (own, added) = (plain(own), plain(added));
     let (mut i, mut k) = (0, 0);
-    for line in visible_lines(result) {
-        let line = without_numbers(&line);
+    for line in plain(result) {
         if own.get(i) == Some(&line) {
             i += 1;
         } else if added.get(k) == Some(&line) {
@@ -844,35 +1021,81 @@ fn audit(own: &[String], added: &[String], result: &str) -> Audit {
     a
 }
 
-/// 변환. 파일은 쓰지 않는다. 저장할 그림을 함께 돌려준다
+/// 저장할 파일들: 이름과 내용
+type Files = Vec<(String, Vec<u8>)>;
+
+/// 변환할 거리. 글의 사본이라 오래 걸려도 쓰기를 막지 않는다
+pub struct Job {
+    text: String,
+    title: String,
+    format: Format,
+    blocks: HashMap<i64, BlockIn>,
+}
+
+/// 변환한 결과. 아직 파일로 쓰지 않았다
+pub struct Made {
+    pub view: ConvertView,
+    format: Format,
+    files: Files,
+}
+
+impl Job {
+    pub fn run(&self) -> Result<Made, String> {
+        let (view, files) = convert(&self.text, &self.title, self.format, &self.blocks)?;
+        Ok(Made {
+            view,
+            format: self.format,
+            files,
+        })
+    }
+}
+
+fn data_url(mime: &str, bytes: &[u8]) -> String {
+    format!("data:{mime};base64,{}", B64.encode(bytes))
+}
+
 fn convert(
     text: &str,
     title: &str,
     format: Format,
     blocks: &HashMap<i64, BlockIn>,
-) -> (ConvertView, Vec<(String, Vec<u8>)>) {
+) -> Result<(ConvertView, Files), String> {
     let title = squash(title);
-    let mut b = build(text, blocks);
+    let mut b = build(text, blocks, format);
     if title.is_empty() {
         b.blanks.insert(0, "글 제목이 비었습니다".into());
     }
-    let file = |i: usize| b.pictures[i].file.clone();
-    let inline = |i: usize| {
-        let p = &b.pictures[i];
-        format!("data:{};base64,{}", p.mime, B64.encode(&p.bytes))
-    };
     let own = own_lines(text, &doc::parse(text));
-    let added = added_lines(&title, &b.out);
-    let (source, rich, preview, checked) = match format {
+    let added = |numbered, bullets| added_lines(&title, &b.out, numbered, bullets);
+    let file = |i: usize| b.pictures[i].file.clone();
+    let inline = |i: usize| data_url(b.pictures[i].mime, &b.pictures[i].bytes);
+    let mut v = ConvertView {
+        preview: String::new(),
+        rich: String::new(),
+        plain: String::new(),
+        source: String::new(),
+        audit: Audit::default(),
+        changes: vec![],
+        blanks: vec![],
+        before: vec![],
+        saved: None,
+    };
+    let pictures = || b.pictures.iter().map(|p| (p.file.clone(), p.bytes.clone()));
+    let mut files: Files;
+    match format {
         Format::Html => {
-            let source = page(&title, &html(&b.out, file));
-            let rich = html(&b.out, inline);
-            let preview = page(&title, &rich);
-            (source.clone(), rich, preview, source)
+            v.source = page(&title, &html(&b.out, file));
+            v.rich = html(&b.out, inline);
+            v.preview = page(&title, &v.rich);
+            v.plain = visible_lines(&v.rich).join("\n\n");
+            v.audit = audit(&own, &added(false, false), &visible_lines(&v.source));
+            files = pictures().collect();
+            files.push((format.file().into(), v.source.clone().into_bytes()));
         }
         Format::Markdown => {
-            let source = markdown(&title, &b.out, file);
-            let checked = md_to_html(&source);
+            v.source = markdown(&title, &b.out, file);
+            v.plain = v.source.clone();
+            let checked = md_to_html(&v.source);
             // 미리보기는 저장할 마크다운을 푼 것에 그림만 끼운다
             let mut shown = checked.clone();
             for (i, p) in b.pictures.iter().enumerate() {
@@ -881,25 +1104,80 @@ fn convert(
                     &format!("<img src=\"{}\"", inline(i)),
                 );
             }
-            (source, String::new(), page("", &shown), checked)
+            v.preview = page("", &shown);
+            v.audit = audit(&own, &added(false, false), &visible_lines(&checked));
+            files = pictures().collect();
+            files.push((format.file().into(), v.source.clone().into_bytes()));
         }
-    };
-    let view = ConvertView {
-        audit: audit(&own, &added, &checked),
-        plain: match format {
-            Format::Html => visible_lines(&rich).join("\n\n"),
-            Format::Markdown => source.clone(),
-        },
-        preview,
-        rich,
-        source,
-        changes: b.changes,
-        blanks: b.blanks,
-        before: b.before,
-        saved: None,
-    };
-    let files = b.pictures.into_iter().map(|p| (p.file, p.bytes)).collect();
-    (view, files)
+        Format::Pdf => {
+            let made = pdf::render(&title, &b.out, &b.pictures)?;
+            let read =
+                yeobaek_library::extract::extract(yeobaek_library::extract::Kind::Pdf, &made.pdf)
+                    .map_err(|e| format!("만든 PDF를 다시 읽어 확인하지 못했습니다: {e}"))?;
+            let read: Vec<String> = read.into_iter().map(|p| p.text).collect();
+            v.audit = audit_stream(&own, &added(true, true), &read);
+            if !made.missing.is_empty() {
+                // 글자는 파일에 있어도 읽는 사람에게는 빈 네모다
+                v.audit.changed = v.audit.changed.max(made.missing.len());
+                v.audit.examples.insert(
+                    0,
+                    format!(
+                        "글꼴에 없어 빈 네모로 나오는 글자: {}. 글에서 바꾸거나 Word로 내보내세요",
+                        made.missing.join(" ")
+                    ),
+                );
+            }
+            v.preview = paper(&made);
+            b.changes.push(format!(
+                "A4 {}쪽으로 조판(여백 25mm, 나눔명조 11pt, 쪽 번호)",
+                made.pages
+            ));
+            files = vec![(format.file().into(), made.pdf)];
+        }
+        Format::Docx => {
+            v.preview = page(&title, &html(&b.out, inline));
+            for p in &mut b.pictures {
+                p.for_word()?;
+            }
+            let made = docx::render(&title, &b.out, &b.pictures)?;
+            v.audit = audit(
+                &own,
+                &added_lines(&title, &b.out, true, false),
+                &docx::read_lines(&made)?,
+            );
+            b.changes.push(
+                "A4, 여백 25mm, 맑은 고딕 11pt, 쪽 번호. 제목과 목록은 Word의 스타일로".into(),
+            );
+            b.before.push(
+                "미리보기는 내용만 보입니다. 쪽 나눔과 글꼴은 Word에서 열어 확인하세요".into(),
+            );
+            files = vec![(format.file().into(), made)];
+        }
+    }
+    (v.changes, v.blanks, v.before) = (b.changes, b.blanks, b.before);
+    Ok((v, files))
+}
+
+/// PDF 미리보기: 조판한 쪽을 그림으로 늘어놓는다(화면의 웹뷰는 PDF를 그리지 못한다)
+fn paper(made: &pdf::Paper) -> String {
+    let mut h = String::from(
+        "<!DOCTYPE html>\n<html lang=\"ko\">\n<head>\n<meta charset=\"utf-8\">\n<style>body{margin:0;padding:12px;background:#eee;font-family:system-ui,sans-serif;font-size:13px}img{display:block;width:100%;margin:0 0 12px;background:#fff}</style>\n</head>\n<body>\n",
+    );
+    for (i, p) in made.shown.iter().enumerate() {
+        h.push_str(&format!(
+            "<img src=\"{}\" alt=\"{}쪽\">\n",
+            data_url("image/png", p),
+            i + 1
+        ));
+    }
+    if made.pages > made.shown.len() {
+        h.push_str(&format!(
+            "<p>{}쪽부터는 저장한 파일에서 보세요</p>\n",
+            made.shown.len() + 1
+        ));
+    }
+    h.push_str("</body>\n</html>\n");
+    h
 }
 
 /// 겹치지 않는 새 폴더: `블로그-HTML`, `블로그-HTML-2` …
@@ -935,7 +1213,8 @@ impl Session {
         }
     }
 
-    pub fn convert(&mut self, ask: &ConvertAsk, at_ms: u64) -> Result<ConvertView, String> {
+    /// 변환할 거리를 모은다(글과 블록의 사본)
+    pub fn convert_job(&self, ask: &ConvertAsk) -> Result<Job, String> {
         if self.is_out_of_sync() {
             return Err("본문을 다시 맞추는 중입니다. 잠시 뒤에 해 주세요".into());
         }
@@ -963,10 +1242,21 @@ impl Session {
                 },
             );
         }
-        let (mut view, files) = convert(&text, &ask.title, ask.format, &blocks);
-        if !ask.save {
-            return Ok(view);
-        }
+        Ok(Job {
+            text,
+            title: ask.title.clone(),
+            format: ask.format,
+            blocks,
+        })
+    }
+
+    /// 글 폴더 `변환/`에 쓴다. 문장이 달라졌으면 쓰지 않는다
+    pub fn save_converted(&mut self, made: Made, at_ms: u64) -> Result<ConvertView, String> {
+        let Made {
+            mut view,
+            format,
+            files,
+        } = made;
         if view.audit.changed > 0 {
             return Err(format!(
                 "문장이 {}곳 달라져 저장하지 않았습니다",
@@ -977,7 +1267,7 @@ impl Session {
             Ok(own) => self.folder().join("변환").join(own),
             Err(_) => self.folder().join("변환"),
         };
-        let dir = new_folder(&parent, ask.format.folder())?;
+        let dir = new_folder(&parent, format.folder())?;
         let write = |name: &str, bytes: &[u8]| {
             std::fs::write(dir.join(name), bytes)
                 .map_err(|e| format!("저장하지 못했습니다 ({name}): {e}"))
@@ -985,9 +1275,8 @@ impl Session {
         for (name, bytes) in &files {
             write(name, bytes)?;
         }
-        write(ask.format.file(), view.source.as_bytes())?;
         let data = json!({
-            "format": ask.format,
+            "format": format,
             "sentences": view.audit.sentences,
             "changed": 0,
             "folder": dir.file_name().and_then(|n| n.to_str()),
@@ -1010,7 +1299,16 @@ mod tests {
 
     use super::*;
 
-    const PNG: &[u8] = b"\x89PNG\r\n\x1a\nrest";
+    fn picture(as_: image::ImageFormat) -> Vec<u8> {
+        let mut out = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::new_rgb8(40, 30)
+            .write_to(&mut out, as_)
+            .unwrap();
+        out.into_inner()
+    }
+    fn png() -> Vec<u8> {
+        picture(image::ImageFormat::Png)
+    }
 
     fn blocks() -> HashMap<i64, BlockIn> {
         let source = |title: &str, locator: &str| BlockSource {
@@ -1048,7 +1346,7 @@ mod tests {
                         }),
                         ..Default::default()
                     }),
-                    picture: Some(PNG.to_vec()),
+                    picture: Some(png()),
                 },
             ),
             (
@@ -1084,14 +1382,15 @@ mod tests {
     #[test]
     fn both_formats_keep_every_sentence() {
         for format in [Format::Html, Format::Markdown] {
-            let (v, files) = convert(BODY, "제목 *하나* <둘>", format, &blocks());
+            let (v, files) = convert(BODY, "제목 *하나* <둘>", format, &blocks()).unwrap();
             assert_eq!(
                 v.audit.changed, 0,
                 "{format:?} {:?}\n{}",
                 v.audit.examples, v.source
             );
             assert!(v.audit.sentences >= 15);
-            assert_eq!(files, [("image-1.png".to_string(), PNG.to_vec())]);
+            assert_eq!(files[0], ("image-1.png".to_string(), png()));
+            assert_eq!(files.len(), 2);
             assert!(!v.preview.contains("<script"), "글은 태그가 되지 않는다");
             assert!(v.preview.contains("data:image/png;base64,"));
             assert!(!v.source.contains("data:"));
@@ -1107,7 +1406,7 @@ mod tests {
 
     #[test]
     fn scattered_lists_become_one_numbered_by_first_use() {
-        let (v, _) = convert(BODY, "제목", Format::Html, &blocks());
+        let (v, _) = convert(BODY, "제목", Format::Html, &blocks()).unwrap();
         let s = &v.source;
         assert!(s.contains("시원하다[1]. 비용도 적다[2][1]."), "{s}");
         // 둘째 글: 새 연구는 3, 그늘 연구는 이미 1, 책은 4. 없는 번호는 그대로
@@ -1131,9 +1430,8 @@ mod tests {
         }
     }
 
-    /// 표시 글자를 마구 섞어도 글자 그대로 나간다
-    #[test]
-    fn random_markup_stays_literal() {
+    /// 표시 글자를 마구 섞은 글
+    fn messy(seed: u64, rounds: usize) -> Vec<String> {
         const BITS: &[&str] = &[
             "*",
             "**",
@@ -1196,17 +1494,23 @@ mod tests {
             "&#42;",
             "\\n",
         ];
-        let mut seed = 7u64;
+        let mut seed = seed;
         let mut next = |n: usize| {
             seed = seed
                 .wrapping_mul(6364136223846793005)
                 .wrapping_add(1442695040888963407);
             (seed >> 33) as usize % n
         };
-        for _ in 0..4000 {
-            let text: String = (0..next(24) + 1).map(|_| BITS[next(BITS.len())]).collect();
-            for format in [Format::Html, Format::Markdown] {
-                let (v, _) = convert(&text, "제목", format, &HashMap::new());
+        (0..rounds)
+            .map(|_| (0..next(24) + 1).map(|_| BITS[next(BITS.len())]).collect())
+            .collect()
+    }
+
+    /// 글자 그대로 나가는가
+    fn literal(texts: Vec<String>, formats: &[Format]) {
+        for text in texts {
+            for &format in formats {
+                let (v, _) = convert(&text, "제목", format, &HashMap::new()).unwrap();
                 assert_eq!(
                     v.audit.changed, 0,
                     "{format:?}\n{text:?}\n{:?}\n{}",
@@ -1216,13 +1520,32 @@ mod tests {
         }
     }
 
+    #[test]
+    fn random_markup_stays_literal_in_blogs() {
+        literal(messy(7, 4000), &[Format::Html, Format::Markdown]);
+    }
+
+    #[test]
+    fn random_markup_stays_literal_in_word() {
+        literal(messy(8, 1000), &[Format::Docx]);
+    }
+
+    /// 이모지는 글꼴이 있는 컴퓨터에서만 된다
+    #[test]
+    fn random_markup_stays_literal_in_pdf() {
+        let texts = messy(9, 60).iter().map(|t| t.replace('🌳', "")).collect();
+        literal(texts, &[Format::Pdf]);
+    }
+
     /// 확인이 정말로 잡는가: 결과를 일부러 망가뜨린다
     #[test]
     fn audit_catches_changes() {
         let text = "첫 문장이다. 둘째 문장이다.\n\n셋째 문단이다[1].\n\n넷째다.";
         let own = own_lines(text, &doc::parse(text));
-        let good = html(&build(text, &HashMap::new()).out, |_| String::new());
-        let run = |h: &str| audit(&own, &[], h);
+        let good = html(&build(text, &HashMap::new(), Format::Html).out, |_| {
+            String::new()
+        });
+        let run = |h: &str| audit(&own, &[], &visible_lines(h));
         assert_eq!((run(&good).changed, run(&good).sentences), (0, 4));
         assert_eq!(run(&good.replace("[1]", "[7]")).changed, 0, "번호는 바뀐다");
         assert!(run(&good.replace("둘째", "두번째")).changed > 0);
@@ -1252,13 +1575,21 @@ mod tests {
             charts: HashMap::new(),
             save: false,
         };
-        assert!(s.convert(&ask, 1).unwrap().saved.is_none());
+        let go = |s: &mut Session, ask: &ConvertAsk| {
+            let made = s.convert_job(ask).unwrap().run().unwrap();
+            if ask.save {
+                s.save_converted(made, 2).unwrap()
+            } else {
+                made.view
+            }
+        };
+        assert!(go(&mut s, &ask).saved.is_none());
         assert!(!folder.join("변환").exists(), "미리보기는 쓰지 않는다");
         ask.save = true;
-        s.convert(&ask, 2).unwrap();
+        go(&mut s, &ask);
         let first = folder.join("변환/블로그-마크다운/글.md");
         std::fs::write(&first, "내가 고침").unwrap();
-        s.convert(&ask, 3).unwrap();
+        go(&mut s, &ask);
         assert_eq!(std::fs::read_to_string(&first).unwrap(), "내가 고침");
         let second = std::fs::read_to_string(folder.join("변환/블로그-마크다운-2/글.md")).unwrap();
         assert_eq!(second, "# 나무 이야기\n\n첫 문장이다.\n");
@@ -1269,8 +1600,101 @@ mod tests {
         std::fs::write(&other, "다른 글.\n").unwrap();
         let (mut s, _) = Session::open(&other).unwrap();
         assert_eq!(s.default_title(), "둘째");
-        s.convert(&ask, 4).unwrap();
+        go(&mut s, &ask);
         assert!(folder.join("변환/둘째/블로그-마크다운/글.md").is_file());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn pdf_text(files: &Files) -> String {
+        use yeobaek_library::extract::{Kind, extract};
+        let pages = extract(Kind::Pdf, &files[0].1).unwrap();
+        pages
+            .into_iter()
+            .map(|p| p.text)
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    #[test]
+    fn paper_formats_keep_every_sentence() {
+        // 이모지는 글꼴이 있는 컴퓨터에서만 되므로 뺀다. 풀어쓴 한글(맥에서 붙여 넣은 글에 흔하다)도 같은 글자다
+        let nfd: String = "풀어쓴 한글이다.".nfd().collect();
+        let body = format!("{nfd}\n\n{}", BODY.replace('🌳', ""));
+        let (v, files) = convert(&body, "제목 *하나* <둘>", Format::Pdf, &blocks()).unwrap();
+        assert_eq!(
+            v.audit.changed,
+            0,
+            "{:?}\n{}",
+            v.audit.examples,
+            pdf_text(&files)
+        );
+        assert!(files[0].1.starts_with(b"%PDF"));
+        assert!(v.preview.contains("alt=\"1쪽\""));
+        assert!(v.source.is_empty() && v.rich.is_empty());
+
+        let (v, files) = convert(BODY, "제목 *하나* <둘>", Format::Docx, &blocks()).unwrap();
+        assert_eq!(v.audit.changed, 0, "{:?}", v.audit.examples);
+        let all = docx::read_lines(&files[0].1).unwrap().join("\n");
+        assert!(all.contains("그림 1") && all.contains("AI가 만든 그림 · openai/그림"));
+        assert!(!all.contains("비밀 폴더") && !all.contains("모델이 지은 제목"));
+    }
+
+    #[test]
+    fn stream_audit_catches_changes() {
+        let own: Vec<String> = ["첫 문장이다[1, 2]. 둘째다.", "가 나", "셋째 1"]
+            .map(String::from)
+            .into();
+        let added: Vec<String> = ["가", "•", "[1] 출처 12"].map(String::from).into();
+        let run = |pages: &[&str]| {
+            let pages: Vec<String> = pages.iter().map(|p| p.to_string()).collect();
+            audit_stream(&own, &added, &pages).changed
+        };
+        // 줄이 나뉘고 번호가 바뀌고 쪽 번호가 붙어도 같다. 쪽 번호처럼 끝나는 글도
+        assert_eq!(
+            run(&[
+                "첫 문\n장이다[3]. 둘째다.\n가\n가 나 • 셋째 1\n1",
+                "[1]출처 12\n2"
+            ]),
+            0
+        );
+        for bad in [
+            "첫 문장이다[3]. 둘쨰다. 가 가 나 • 셋째 1 [1] 출처 12 1",
+            "첫 문장이다. 둘째다. 가 가 나 • 셋째 1 [1] 출처 12 1",
+            "첫 문장이다[3]. 둘째다. 가 셋째 1 가 나 • [1] 출처 12 1",
+            "첫 문장이다[3]. 둘째다. 가 가 나 • 셋째 1 덧붙임 [1] 출처 12 1",
+        ] {
+            assert!(run(&[bad]) > 0, "{bad}");
+        }
+    }
+
+    /// 어느 글꼴에도 없는 글자는 빈 네모가 된다. 숨기지 않고 저장을 막는다
+    #[test]
+    fn a_letter_no_font_has_is_reported() {
+        let (v, _) = convert(
+            "글자 \u{10fffd} 하나.",
+            "제목",
+            Format::Pdf,
+            &HashMap::new(),
+        )
+        .unwrap();
+        assert!(v.audit.changed > 0);
+        assert!(v.audit.examples[0].contains("글꼴에 없어"));
+    }
+
+    #[test]
+    fn webp_becomes_png_for_word() {
+        let mut b = blocks();
+        b.get_mut(&2).unwrap().picture = Some(picture(image::ImageFormat::WebP));
+        let (_, files) = convert("[[블록 2]]", "제목", Format::Docx, &b).unwrap();
+        let mut z = zip::ZipArchive::new(std::io::Cursor::new(&files[0].1)).unwrap();
+        assert!(z.by_name("word/media/image-1.png").is_ok());
+        assert_eq!(
+            convert("[[블록 2]]", "제목", Format::Pdf, &b)
+                .unwrap()
+                .0
+                .audit
+                .changed,
+            0
+        );
     }
 }

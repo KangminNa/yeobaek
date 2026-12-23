@@ -299,7 +299,7 @@ export interface ReadingView {
 
 // 변환(convert.rs)
 
-export type ConvertFormat = "html" | "markdown";
+export type ConvertFormat = "html" | "markdown" | "pdf" | "docx";
 export interface ConvertView {
   /** 스크립트 없는 HTML 문서. sandbox 틀에만 넣는다 */
   preview: string;

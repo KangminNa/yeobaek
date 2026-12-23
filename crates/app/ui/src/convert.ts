@@ -41,7 +41,7 @@ export function createConvert(root: HTMLElement, h: Hooks) {
     const input = el("input", { type: "radio", name: "convert-format", value }) as HTMLInputElement;
     return { input, label: el("label", {}, input, ` ${name}`) };
   };
-  const formats = [format("html", "블로그(HTML)"), format("markdown", "블로그(마크다운)")];
+  const formats = [format("html", "블로그(HTML)"), format("markdown", "블로그(마크다운)"), format("pdf", "PDF"), format("docx", "Word")];
   const audit = el("p", { class: "convert-audit", "aria-live": "polite" });
   const lists = el("div", { class: "convert-lists" });
   const frame = el("iframe", { class: "convert-preview", sandbox: "", title: "변환 미리보기" }) as HTMLIFrameElement;
@@ -80,8 +80,11 @@ export function createConvert(root: HTMLElement, h: Hooks) {
   function lock() {
     const ok = !!view && view.audit.changed === 0;
     rich.disabled = raw.disabled = save.disabled = !ok;
-    rich.hidden = chosen() !== "html";
-    raw.textContent = chosen() === "html" ? "HTML 복사" : "마크다운 복사";
+    const f = chosen();
+    rich.hidden = f !== "html";
+    raw.hidden = f === "pdf" || f === "docx";
+    raw.textContent = f === "html" ? "HTML 복사" : "마크다운 복사";
+    save.classList.toggle("primary", raw.hidden);
   }
 
   function draw(v: backend.ConvertView) {
@@ -92,7 +95,7 @@ export function createConvert(root: HTMLElement, h: Hooks) {
       ...list("달라진 곳", v.audit.examples),
       ...list("채워야 할 빈칸", v.blanks),
       ...list("바꾸는 것", v.changes),
-      ...list("올리기 전 확인", v.before),
+      ...list("내보내기 전 확인", v.before),
     );
     frame.srcdoc = v.preview;
     lock();
@@ -102,6 +105,10 @@ export function createConvert(root: HTMLElement, h: Hooks) {
     const mine = ++turn;
     view = null;
     lock();
+    // PDF는 조판에 몇 초 걸릴 수 있다
+    const wait = setTimeout(() => {
+      if (mine === turn) audit.textContent = "바꾸는 중…";
+    }, 400);
     try {
       const v = await backend.convertDoc(chosen(), title.value, charts, false);
       if (mine === turn) draw(v);
@@ -111,6 +118,8 @@ export function createConvert(root: HTMLElement, h: Hooks) {
       lists.replaceChildren();
       frame.srcdoc = "";
       msg.textContent = `바꾸지 못했습니다: ${err}`;
+    } finally {
+      clearTimeout(wait);
     }
   }
 

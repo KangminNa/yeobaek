@@ -41,3 +41,67 @@ feed-rs = "3"
 base64 = "0.23"
 # 변환 결과의 마크다운을 표준 해석기로 풀어 확인하고 미리 본다
 pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
+# PDF로 변환(11-5). 조판기를 앱 안에 넣어 따로 설치할 것이 없다. 꾸러미 내려받기 기능은 켜지 않는다
+typst = "0.15"
+typst-pdf = "0.15"
+typst-render = "0.15"
+typst-layout = "0.15"
+# 조판한 쪽의 그림(typst-render가 쓰는 판)
+tiny-skia = "0.12"
+# 풀어쓴 한글(NFD)과 모아쓴 한글은 같은 글자다. 확인할 때 맞춘다
+unicode-normalization = "0.1"
+typst-kit = { version = "0.15", default-features = false, features = ["scan-fonts"] }
+# DOCX(zip 속 XML) 쓰고 읽기
+zip = { version = "9", default-features = false, features = ["deflate"] }
+# 그림 크기 읽기, WebP를 PNG로(Word)
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+
+# 조판은 최적화하지 않으면 개발 판에서 몇십 배 느리다
+[profile.dev.package.typst]
+opt-level = 2
+[profile.dev.package.typst-eval]
+opt-level = 2
+[profile.dev.package.typst-layout]
+opt-level = 2
+[profile.dev.package.typst-library]
+opt-level = 2
+[profile.dev.package.typst-realize]
+opt-level = 2
+[profile.dev.package.typst-syntax]
+opt-level = 2
+[profile.dev.package.typst-pdf]
+opt-level = 2
+[profile.dev.package.typst-render]
+opt-level = 2
+[profile.dev.package.typst-utils]
+opt-level = 2
+[profile.dev.package.krilla]
+opt-level = 2
+[profile.dev.package.subsetter]
+opt-level = 2
+[profile.dev.package.rustybuzz]
+opt-level = 2
+[profile.dev.package.ttf-parser]
+opt-level = 2
+[profile.dev.package.tiny-skia]
+opt-level = 2
+[profile.dev.package.tiny-skia-path]
+opt-level = 2
+[profile.dev.package.resvg]
+opt-level = 2
+[profile.dev.package.image]
+opt-level = 2
+[profile.dev.package.png]
+opt-level = 2
+[profile.dev.package.fdeflate]
+opt-level = 2
+[profile.dev.package.miniz_oxide]
+opt-level = 2
+[profile.dev.package.flate2]
+opt-level = 2
+[profile.dev.package.pdf-extract]
+opt-level = 2
+[profile.dev.package.lopdf]
+opt-level = 2
+[profile.dev.package.comemo]
+opt-level = 2

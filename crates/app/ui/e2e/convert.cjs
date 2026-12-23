@@ -97,6 +97,14 @@ const assert = require('assert');
   await page.waitForTimeout(500);
   assert.strictEqual(await page.frameLocator('.convert-preview').locator('h1').textContent(), '새 제목');
 
+  // PDF와 Word는 복사가 없고 저장만 있다
+  for (const f of ['pdf', 'docx']) {
+    await page.check(`#convert input[value=${f}]`);
+    await page.waitForFunction(() => [...document.querySelectorAll('#convert .convert-actions button')].some((b) => b.textContent === '파일로 저장' && !b.disabled));
+    assert.strictEqual((await asks()).at(-1).format, f);
+    assert.strictEqual(await page.locator('#convert .convert-actions button:visible').count(), 1);
+  }
+
   // 문장이 달라졌으면 잠근다
   await page.evaluate(() => { window.__changed = 2; });
   await page.check('#convert input[value=html]');
