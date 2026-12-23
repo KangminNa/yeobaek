@@ -299,7 +299,21 @@ export interface ReadingView {
 
 // 변환(convert.rs)
 
-export type ConvertFormat = "html" | "markdown" | "pdf" | "docx";
+export type ConvertFormat = "html" | "markdown" | "pdf" | "docx" | "acm" | "ieee" | "kcc";
+/** 학회 형식의 저자 정보. 글 옆에 기억한다 */
+export interface PaperInfo {
+  blind: boolean;
+  title_en: string;
+  authors: Author[];
+  keywords: string;
+}
+export interface Author {
+  name: string;
+  name_en: string;
+  org: string;
+  org_en: string;
+  email: string;
+}
 export interface ConvertView {
   /** 스크립트 없는 HTML 문서. sandbox 틀에만 넣는다 */
   preview: string;
@@ -314,9 +328,9 @@ export interface ConvertView {
   saved: string | null;
 }
 /** charts: 도표 블록 번호 → 화면이 그린 PNG(base64) */
-export const convertDoc = (format: ConvertFormat, title: string, charts: Record<number, string>, save: boolean) =>
-  invoke<ConvertView>("convert_doc", { ask: { format, title, charts, save } });
-export const convertTitle = () => invoke<string>("convert_title");
+export const convertDoc = (format: ConvertFormat, title: string, charts: Record<number, string>, paper: PaperInfo | null, save: boolean) =>
+  invoke<ConvertView>("convert_doc", { ask: { format, title, charts, paper, save } });
+export const convertStart = () => invoke<{ title: string; paper: PaperInfo }>("convert_start");
 
 // 쓸거리 추천(suggest.rs)
 

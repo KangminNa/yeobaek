@@ -825,7 +825,7 @@ fn card_of(r: CardRow) -> Option<Card> {
 }
 
 /// 임시 파일에 쓰고 바꿔 끼운다. 중간에 꺼져도 원래 파일이 남는다
-fn write_atomically(path: &Path, text: &str) -> Result<(), String> {
+pub(crate) fn write_atomically(path: &Path, text: &str) -> Result<(), String> {
     let mut tmp = path.as_os_str().to_os_string();
     tmp.push(".yeobaek-tmp");
     let tmp = PathBuf::from(tmp);

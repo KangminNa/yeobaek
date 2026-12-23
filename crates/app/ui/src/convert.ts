@@ -4,6 +4,7 @@
 import * as backend from "./backend";
 import { chartPng } from "./chart-png";
 import { el } from "./panel";
+import { createPaperForm } from "./paper-form";
 
 interface Hooks {
   sync: () => Promise<void>;
@@ -41,7 +42,7 @@ export function createConvert(root: HTMLElement, h: Hooks) {
     const input = el("input", { type: "radio", name: "convert-format", value }) as HTMLInputElement;
     return { input, label: el("label", {}, input, ` ${name}`) };
   };
-  const formats = [format("html", "블로그(HTML)"), format("markdown", "블로그(마크다운)"), format("pdf", "PDF"), format("docx", "Word")];
+  const formats = [format("html", "블로그(HTML)"), format("markdown", "블로그(마크다운)"), format("pdf", "PDF"), format("docx", "Word"), format("kcc", "KCC"), format("ieee", "IEEE"), format("acm", "ACM")];
   const audit = el("p", { class: "convert-audit", "aria-live": "polite" });
   const lists = el("div", { class: "convert-lists" });
   const frame = el("iframe", { class: "convert-preview", sandbox: "", title: "변환 미리보기" }) as HTMLIFrameElement;
@@ -52,6 +53,7 @@ export function createConvert(root: HTMLElement, h: Hooks) {
   const save = el("button", { type: "button" }, "파일로 저장") as HTMLButtonElement;
   const close = el("button", { type: "button" }, "닫기") as HTMLButtonElement;
   const msg = el("p", { class: "setup-msg", "aria-live": "polite" });
+  const paper = createPaperForm(() => later());
   root.replaceChildren(
     el(
       "div",
@@ -60,6 +62,7 @@ export function createConvert(root: HTMLElement, h: Hooks) {
       el("p", { class: "muted" }, "형식만 바꿉니다. 문장은 바꾸지 않고, 모델을 부르거나 밖으로 보내지 않습니다."),
       el("label", {}, "글 제목", title),
       el("div", { class: "convert-formats", role: "radiogroup", "aria-label": "형식" }, ...formats.map((f) => f.label)),
+      paper.root,
       audit,
       lists,
       holder,
@@ -75,6 +78,9 @@ export function createConvert(root: HTMLElement, h: Hooks) {
   /** 늦게 온 답을 가린다 */
   let turn = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  const PAPERS = ["kcc", "ieee", "acm"];
+  /** 학회 형식일 때만 저자 정보를 보낸다 */
+  const info = () => (PAPERS.includes(chosen()) ? paper.value() : null);
   const chosen = () => formats.find((f) => f.input.checked)!.input.value as backend.ConvertFormat;
 
   function lock() {
@@ -82,7 +88,8 @@ export function createConvert(root: HTMLElement, h: Hooks) {
     rich.disabled = raw.disabled = save.disabled = !ok;
     const f = chosen();
     rich.hidden = f !== "html";
-    raw.hidden = f === "pdf" || f === "docx";
+    raw.hidden = f !== "html" && f !== "markdown";
+    paper.root.hidden = !PAPERS.includes(f);
     raw.textContent = f === "html" ? "HTML 복사" : "마크다운 복사";
     save.classList.toggle("primary", raw.hidden);
   }
@@ -110,7 +117,7 @@ export function createConvert(root: HTMLElement, h: Hooks) {
       if (mine === turn) audit.textContent = "바꾸는 중…";
     }, 400);
     try {
-      const v = await backend.convertDoc(chosen(), title.value, charts, false);
+      const v = await backend.convertDoc(chosen(), title.value, charts, info(), false);
       if (mine === turn) draw(v);
     } catch (err) {
       if (mine !== turn) return;
@@ -123,13 +130,15 @@ export function createConvert(root: HTMLElement, h: Hooks) {
     }
   }
 
-  title.addEventListener("input", () => {
-    turn++; // 앞 제목으로 만든 것을 복사하거나 저장하지 않게
+  /** 칸을 고쳤다: 앞의 값으로 만든 것을 복사하거나 저장하지 않게 잠그고, 멈추면 다시 만든다 */
+  function later() {
+    turn++;
     view = null;
     lock();
     clearTimeout(timer);
     timer = setTimeout(() => void refresh(), 300);
-  });
+  }
+  title.addEventListener("input", later);
   for (const f of formats)
     f.input.addEventListener("change", () => {
       msg.textContent = "";
@@ -149,7 +158,7 @@ export function createConvert(root: HTMLElement, h: Hooks) {
     const mine = turn;
     save.disabled = true;
     try {
-      const v = await backend.convertDoc(chosen(), title.value, charts, true);
+      const v = await backend.convertDoc(chosen(), title.value, charts, info(), true);
       if (mine === turn) msg.textContent = `저장했습니다: ${v.saved}`;
     } catch (err) {
       if (mine === turn) msg.textContent = String(err);
@@ -159,6 +168,8 @@ export function createConvert(root: HTMLElement, h: Hooks) {
   });
 
   function hide() {
+    // 막 고친 저자 정보를 잃지 않게 한 번 더 보낸다
+    if (timer && !view && info()) void backend.convertDoc(chosen(), title.value, charts, info(), false).catch(() => {});
     turn++;
     clearTimeout(timer);
     view = null;
@@ -187,7 +198,7 @@ export function createConvert(root: HTMLElement, h: Hooks) {
       charts = {};
       try {
         await h.sync();
-        const name = await backend.convertTitle();
+        const start = await backend.convertStart();
         const made: Record<number, string> = {};
         for (const b of h.charts()) {
           // 하나가 안 되어도 나머지는 바꾼다. 빠진 도표는 앱이 빈칸으로 알린다
@@ -195,7 +206,8 @@ export function createConvert(root: HTMLElement, h: Hooks) {
           if (png) made[b.id] = png;
         }
         if (mine !== turn) return;
-        title.value = name;
+        title.value = start.title;
+        paper.set(start.paper);
         charts = made;
         await refresh();
       } catch (err) {

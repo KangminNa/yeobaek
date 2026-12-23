@@ -165,7 +165,7 @@ impl Body {
 }
 
 fn drawing(i: usize, p: &Pic, alt: &str) -> String {
-    let (w, h) = p.size_mm();
+    let (w, h) = p.size_mm(160.0);
     let (w, h) = ((w * EMU) as u64, (h * EMU) as u64);
     let (n, alt) = (i + 1, esc(alt));
     format!(
@@ -259,7 +259,7 @@ pub fn render(title: &str, out: &[Out], pics: &[Pic]) -> Result<Vec<u8>, String>
     }
     for o in out {
         match o {
-            Out::Heading(level, t) => {
+            Out::Heading(level, _, t) => {
                 let t = b.line(t);
                 b.para(&format!("Heading{level}"), &t, false);
             }

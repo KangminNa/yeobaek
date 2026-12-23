@@ -176,6 +176,7 @@ const DOC = '첫 문단.\n\n둘째 문단.';
   const changed = await doc();
   await page.click('.write-actions >> text=넣기');
   assert.strictEqual(await doc(), changed, '바뀐 글에는 넣지 않는다');
+  await page.waitForTimeout(1300); // 1초마다 도는 기록이 지나가도 알림이 남는다
   assert.match(await page.textContent('#notice'), /그사이 바뀌어/);
   assert.strictEqual(await page.isVisible('#write'), true, '칸은 남는다(다시 선택하거나 버린다)');
   await page.click('.write-actions >> text=버리기');

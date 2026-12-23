@@ -1,4 +1,4 @@
-//! 변환(11-4, 11-5): 본문의 형식만 바꾼다. 블로그용 HTML과 마크다운, PDF([`pdf`]), Word([`docx`]).
+//! 변환(11-4, 11-5): 본문의 형식만 바꾼다. 블로그용 HTML과 마크다운, PDF([`pdf`]), Word([`docx`]), 학회 형식([`paper`]).
 //!
 //! - 모델을 부르지 않고 네트워크로 나가는 것도 없다. 문장은 바꾸지 않는다. 바꾸는 것은 표시(`# `, `- `)와 출처 번호,
 //!   흩어진 출처 목록(하나로 모음), 블록(표·그림·인용)이다.
@@ -10,6 +10,7 @@
 //! - 블록 제목은 모델이 지은 글이라 넣지 않는다. 사용자가 쓴 캡션만 나간다. AI 그림 표시는 늘 붙는다.
 
 mod docx;
+mod paper;
 mod pdf;
 
 use std::collections::{BTreeSet, HashMap};
@@ -24,10 +25,11 @@ use yeobaek_core::doc::{self, Part, Span};
 use yeobaek_core::text::sentences;
 use yeobaek_store::kind;
 
-use crate::session::Session;
+pub use paper::PaperInfo;
+
+use crate::session::{Session, db_path, write_atomically};
 
 const B64: base64::engine::GeneralPurpose = base64::engine::general_purpose::STANDARD;
-const REF_TITLE: &str = "참고 자료";
 const STYLE: &str = "body{max-width:680px;margin:40px auto;padding:0 20px;font-family:system-ui,sans-serif;font-size:17px;line-height:1.8;color:#111}\
 figure{margin:1.6em 0}img{max-width:100%;height:auto}table{border-collapse:collapse}th,td{padding:4px 12px;border-bottom:1px solid #ddd;text-align:left}\
 figcaption,.source{color:#555;font-size:.85em}blockquote{margin:0;padding-left:14px;border-left:3px solid #111}li,p,td{overflow-wrap:anywhere}";
@@ -39,6 +41,9 @@ pub enum Format {
     Markdown,
     Pdf,
     Docx,
+    Acm,
+    Ieee,
+    Kcc,
 }
 
 impl Format {
@@ -48,15 +53,25 @@ impl Format {
             Self::Markdown => "블로그-마크다운",
             Self::Pdf => "PDF",
             Self::Docx => "Word",
+            Self::Acm => "ACM",
+            Self::Ieee => "IEEE",
+            Self::Kcc => "KCC",
         }
     }
     fn file(self) -> &'static str {
         match self {
             Self::Html => "글.html",
             Self::Markdown => "글.md",
-            Self::Pdf => "글.pdf",
+            Self::Pdf | Self::Acm | Self::Ieee | Self::Kcc => "글.pdf",
             Self::Docx => "글.docx",
         }
+    }
+    fn is_paper(self) -> bool {
+        matches!(self, Self::Acm | Self::Ieee | Self::Kcc)
+    }
+    /// 앱이 더하는 말(캡션, 출처)이 영어인가
+    fn is_english(self) -> bool {
+        matches!(self, Self::Acm | Self::Ieee)
     }
     /// 붙여 넣어 쓰는 형식인가. 아니면 파일로만 나간다
     fn is_blog(self) -> bool {
@@ -71,8 +86,18 @@ pub struct ConvertAsk {
     /// 도표 블록 번호 → 화면이 그린 PNG(base64)
     #[serde(default)]
     pub charts: HashMap<i64, String>,
+    /// 학회 형식의 저자 정보. 있으면 글 옆에 기억한다
+    #[serde(default)]
+    pub paper: Option<PaperInfo>,
     #[serde(default)]
     pub save: bool,
+}
+
+/// 변환 화면을 열 때의 처음 값
+#[derive(Debug, Serialize)]
+pub struct Start {
+    pub title: String,
+    pub paper: PaperInfo,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -112,7 +137,8 @@ pub struct BlockIn {
 }
 
 enum Out {
-    Heading(usize, Vec<Inline>),
+    /// 크기, 앱이 붙인 절 번호(학회 형식), 글
+    Heading(usize, String, Vec<Inline>),
     Para(Vec<Vec<Inline>>),
     List(Vec<Vec<Inline>>),
     Figure(Figure),
@@ -132,6 +158,8 @@ struct Figure {
     table: Option<(Vec<String>, Vec<Vec<String>>)>,
     quote: Option<String>,
     caption: Option<String>,
+    /// 캡션이 표 위에(학회 형식)
+    caption_first: bool,
     source: Option<String>,
 }
 
@@ -145,10 +173,10 @@ struct Pic {
 
 impl Pic {
     /// 종이에 놓을 크기(mm): 화면 크기(96dpi)대로, 본문 폭과 한 쪽을 넘지 않게
-    fn size_mm(&self) -> (f64, f64) {
+    fn size_mm(&self, width: f64) -> (f64, f64) {
         let (w, h) = self.size.unwrap_or((4, 3));
         let (w, h) = (f64::from(w.max(1)), f64::from(h.max(1)));
-        let k = (25.4_f64 / 96.0).min(160.0 / w).min(190.0 / h);
+        let k = (25.4_f64 / 96.0).min(width / w).min(190.0 / h);
         (w * k, h * k)
     }
 
@@ -192,6 +220,15 @@ struct Built {
     changes: Vec<String>,
     blanks: Vec<String>,
     before: Vec<String>,
+}
+
+/// 사용자가 적지 않았을 때 출처 목록의 제목
+fn ref_title(format: Format) -> &'static str {
+    match format {
+        Format::Acm | Format::Ieee => "References",
+        Format::Kcc => "참고 문헌",
+        _ => "참고 자료",
+    }
 }
 
 fn squash(s: &str) -> String {
@@ -311,7 +348,8 @@ fn build(text: &str, blocks: &HashMap<i64, BlockIn>, format: Format) -> Built {
         match p {
             Part::Heading(level, t) => {
                 headings += 1;
-                b.out.push(Out::Heading(*level, refs.line(at, t)));
+                b.out
+                    .push(Out::Heading(*level, String::new(), refs.line(at, t)));
             }
             Part::Para(lines) => b
                 .out
@@ -356,29 +394,26 @@ fn build(text: &str, blocks: &HashMap<i64, BlockIn>, format: Format) -> Built {
                             bytes: bytes.clone(),
                         });
                         f.picture = Some(b.pictures.len() - 1);
-                        format!("그림 {figures}")
+                        paper::caption(format, false, figures, &caption)
                     }
                     BlockKind::Table => {
                         tables += 1;
                         f.table = Some((data.columns.clone(), data.rows.clone()));
-                        format!("표 {tables}")
+                        f.caption_first = format.is_paper();
+                        paper::caption(format, true, tables, &caption)
                     }
                     BlockKind::Quote => {
                         quotes += 1;
                         f.quote = data.quote.as_ref().map(|q| squash(&q.text));
-                        String::new()
+                        (String::new(), caption.clone())
                     }
                 };
+                let (label, full) = label;
                 if caption.is_empty() && block.kind != BlockKind::Quote {
                     b.blanks
                         .push(format!("{label}(블록 {id}): 캡션이 비었습니다"));
                 }
-                f.caption = match (label.is_empty(), caption.is_empty()) {
-                    (true, true) => None,
-                    (true, false) => Some(caption),
-                    (false, true) => Some(label),
-                    (false, false) => Some(format!("{label}. {caption}")),
-                };
+                f.caption = (!full.is_empty()).then_some(full);
                 // 본문에서 만든 것은 출처가 이 글 자신이다. 서재 자료는 이름만 나간다(이 컴퓨터의 경로는 내보내지 않는다)
                 let mut sources: Vec<String> = data
                     .sources
@@ -397,9 +432,18 @@ fn build(text: &str, blocks: &HashMap<i64, BlockIn>, format: Format) -> Built {
                     })
                     .collect();
                 if let Some(img) = &data.image {
-                    sources.push(format!("AI가 만든 그림 · {}", img.model));
+                    sources.push(if format.is_english() {
+                        format!("AI-generated image · {}", img.model)
+                    } else {
+                        format!("AI가 만든 그림 · {}", img.model)
+                    });
                 } else if !sources.is_empty() {
-                    sources[0] = format!("출처: {}", sources[0]);
+                    let name = if format.is_english() {
+                        "Source"
+                    } else {
+                        "출처"
+                    };
+                    sources[0] = format!("{name}: {}", sources[0]);
                 }
                 f.source = (!sources.is_empty()).then(|| sources.join("; "));
                 b.out.push(Out::Figure(f));
@@ -493,8 +537,10 @@ fn build(text: &str, blocks: &HashMap<i64, BlockIn>, format: Format) -> Built {
     }
     if !refs.order.is_empty() {
         let items = refs.order.into_iter().map(|(_, t)| squash(&t)).collect();
-        b.out
-            .push(Out::Refs(title.unwrap_or_else(|| REF_TITLE.into()), items));
+        b.out.push(Out::Refs(
+            title.unwrap_or_else(|| ref_title(format).into()),
+            items,
+        ));
     }
     b
 }
@@ -551,7 +597,7 @@ fn html(out: &[Out], src: impl Fn(usize) -> String) -> String {
     let mut h = String::new();
     for o in out {
         match o {
-            Out::Heading(level, t) => {
+            Out::Heading(level, _, t) => {
                 let n = level + 1;
                 h.push_str(&format!("<h{n}>{}</h{n}>\n", html_line(t)));
             }
@@ -680,7 +726,7 @@ fn markdown(title: &str, out: &[Out], src: impl Fn(usize) -> String) -> String {
     }
     for o in out {
         match o {
-            Out::Heading(level, t) => {
+            Out::Heading(level, _, t) => {
                 // 제목 끝의 #은 표시로 읽혀 사라진다
                 let t = md_line(t);
                 let t = match t.trim_end_matches('#') {
@@ -856,13 +902,19 @@ fn added_lines(title: &str, out: &[Out], numbered: bool, bullets: bool) -> Vec<S
     let mut v = vec![title.to_string()];
     for o in out {
         match o {
+            Out::Heading(_, number, _) => v.push(number.clone()),
             Out::Figure(f) => {
+                if f.caption_first {
+                    v.extend(f.caption.clone());
+                }
                 if let Some((cols, rows)) = &f.table {
                     v.extend(cols.iter().cloned());
                     v.extend(rows.iter().flatten().cloned());
                 }
                 v.extend(f.quote.clone());
-                v.extend(f.caption.clone());
+                if !f.caption_first {
+                    v.extend(f.caption.clone());
+                }
                 v.extend(f.source.clone());
             }
             Out::Refs(t, items) => {
@@ -908,40 +960,78 @@ fn tokens(line: &str) -> Vec<Option<Vec<char>>> {
         .collect()
 }
 
-/// `at`에서 이 줄이 이어지면 끝난 자리
-fn follow(stream: &[char], mut at: usize, line: &[Option<Vec<char>>]) -> Option<usize> {
-    for t in line {
-        match t {
-            Some(t) => {
-                if !stream[at..].starts_with(t) {
-                    return None;
-                }
-                at += t.len();
-            }
-            None => {
-                let rest = stream[at..].strip_prefix(&['['])?;
-                let n = rest
-                    .iter()
-                    .take_while(|c| c.is_ascii_digit() || **c == ',')
-                    .count();
-                if n == 0 || rest.get(n) != Some(&']') {
-                    return None;
-                }
-                at += n + 2;
-            }
+/// 줄 끝의 하이픈. 조판이 영어 낱말을 나누며 넣었을 수도, 원문의 것일 수도 있다. 원문에 있으면 맞추고 없으면 지나간다
+/// ([`solid`]가 이 글자를 지우므로 다른 뜻으로 나올 일이 없다)
+const BREAK: char = '\u{ad}';
+
+/// `at`부터 `want`가 이어지면 끝난 자리
+fn run_of(stream: &[char], mut at: usize, want: &[char]) -> Option<usize> {
+    for w in want {
+        while stream.get(at) == Some(&BREAK) && *w != '-' {
+            at += 1;
         }
+        let c = *stream.get(at)?;
+        if c != *w && !(c == BREAK && *w == '-') {
+            return None;
+        }
+        at += 1;
     }
     Some(at)
 }
 
+/// `at`에서 이 줄이 이어지면 끝날 수 있는 자리들. 번호 하나가 `[1], [4]`로 나뉠 수 있어(IEEE) 여럿이다
+fn follow(stream: &[char], at: usize, line: &[Option<Vec<char>>]) -> Vec<usize> {
+    let cite = |at: usize| {
+        let rest = stream.get(at..)?.strip_prefix(&['['])?;
+        let n = rest
+            .iter()
+            .take_while(|c| c.is_ascii_digit() || **c == ',')
+            .count();
+        (n > 0 && rest.get(n) == Some(&']')).then_some(at + n + 2)
+    };
+    let mut ends = vec![at];
+    for t in line {
+        let mut next = Vec::new();
+        for at in ends {
+            match t {
+                Some(t) => next.extend(run_of(stream, at, t)),
+                None => {
+                    let mut end = cite(at);
+                    while let Some(e) = end {
+                        next.push(e);
+                        end = (stream.get(e) == Some(&',')).then(|| cite(e + 1)).flatten();
+                    }
+                }
+            }
+        }
+        next.sort_unstable();
+        next.dedup();
+        ends = next;
+    }
+    ends
+}
+
 /// PDF에서 뽑은 글을 원문과 견준다. 줄과 띄어쓰기는 쪽의 폭에 따라 달라지므로, 빈 곳을 뺀 글자가 처음부터 끝까지
-/// 원문의 줄과 앱이 더한 줄로 차례대로 남김없이 이어지는지 본다. 쪽 번호는 쪽마다 끝에서 하나 뺀다
-fn audit_stream(own: &[String], added: &[String], pages: &[String]) -> Audit {
+/// 원문의 줄과 앱이 더한 줄로 차례대로 남김없이 이어지는지 본다. `numbered`면 쪽마다 끝에서 쪽 번호를 하나 뺀다
+fn audit_stream(own: &[String], added: &[String], pages: &[String], numbered: bool) -> Audit {
     let mut stream: Vec<char> = Vec::new();
     for (i, p) in pages.iter().enumerate() {
-        let p = solid(p);
+        let mut p: Vec<char> = p
+            .lines()
+            .flat_map(|l| {
+                let mut l = solid(l);
+                if l.last() == Some(&'-') {
+                    l.pop();
+                    l.push(BREAK);
+                }
+                l
+            })
+            .collect();
         let n: Vec<char> = (i + 1).to_string().chars().collect();
-        stream.extend(p.strip_suffix(n.as_slice()).unwrap_or(&p));
+        if numbered && p.ends_with(&n) {
+            p.truncate(p.len() - n.len());
+        }
+        stream.extend(p);
     }
     let lines: Vec<_> = own.iter().map(|l| tokens(l)).collect();
     let extra: Vec<_> = added.iter().map(|l| tokens(l)).collect();
@@ -955,15 +1045,15 @@ fn audit_stream(own: &[String], added: &[String], pages: &[String]) -> Audit {
         if i == lines.len() && k == extra.len() && at == stream.len() {
             return a;
         }
-        if let Some(to) = extra.get(k).and_then(|l| follow(&stream, at, l)) {
+        for to in extra.get(k).map_or(vec![], |l| follow(&stream, at, l)) {
             ways.insert((i, k + 1, to));
         }
-        if let Some(to) = lines.get(i).and_then(|l| follow(&stream, at, l)) {
+        for to in lines.get(i).map_or(vec![], |l| follow(&stream, at, l)) {
             ways.insert((i + 1, k, to));
         }
     }
     for (line, t) in own.iter().zip(&lines) {
-        if !(0..=stream.len()).any(|at| follow(&stream, at, t).is_some()) {
+        if !(0..=stream.len()).any(|at| !follow(&stream, at, t).is_empty()) {
             a.changed += count(line);
             a.examples.push(short(line));
         }
@@ -1029,6 +1119,7 @@ pub struct Job {
     text: String,
     title: String,
     format: Format,
+    info: PaperInfo,
     blocks: HashMap<i64, BlockIn>,
 }
 
@@ -1041,7 +1132,13 @@ pub struct Made {
 
 impl Job {
     pub fn run(&self) -> Result<Made, String> {
-        let (view, files) = convert(&self.text, &self.title, self.format, &self.blocks)?;
+        let (view, files) = convert(
+            &self.text,
+            &self.title,
+            self.format,
+            &self.info,
+            &self.blocks,
+        )?;
         Ok(Made {
             view,
             format: self.format,
@@ -1058,6 +1155,7 @@ fn convert(
     text: &str,
     title: &str,
     format: Format,
+    info: &PaperInfo,
     blocks: &HashMap<i64, BlockIn>,
 ) -> Result<(ConvertView, Files), String> {
     let title = squash(title);
@@ -1065,7 +1163,10 @@ fn convert(
     if title.is_empty() {
         b.blanks.insert(0, "글 제목이 비었습니다".into());
     }
-    let own = own_lines(text, &doc::parse(text));
+    let mut own = own_lines(text, &doc::parse(text));
+    let look = format
+        .is_paper()
+        .then(|| lay_out(&mut b, &mut own, text, &title, format, info));
     let added = |numbered, bullets| added_lines(&title, &b.out, numbered, bullets);
     let file = |i: usize| b.pictures[i].file.clone();
     let inline = |i: usize| data_url(b.pictures[i].mime, &b.pictures[i].bytes);
@@ -1109,13 +1210,23 @@ fn convert(
             files = pictures().collect();
             files.push((format.file().into(), v.source.clone().into_bytes()));
         }
-        Format::Pdf => {
-            let made = pdf::render(&title, &b.out, &b.pictures)?;
+        Format::Pdf | Format::Acm | Format::Ieee | Format::Kcc => {
+            let two_columns = look.is_some();
+            let (look, lines) = match look {
+                // 제목은 앞부분에 들어 있다
+                Some(f) => {
+                    let mut lines = f.added;
+                    lines.extend(added_lines("", &b.out, true, true));
+                    (f.look, lines)
+                }
+                None => (pdf::Look::default(), added(true, true)),
+            };
+            let made = pdf::render(&title, &b.out, &b.pictures, &look)?;
             let read =
                 yeobaek_library::extract::extract(yeobaek_library::extract::Kind::Pdf, &made.pdf)
                     .map_err(|e| format!("만든 PDF를 다시 읽어 확인하지 못했습니다: {e}"))?;
             let read: Vec<String> = read.into_iter().map(|p| p.text).collect();
-            v.audit = audit_stream(&own, &added(true, true), &read);
+            v.audit = audit_stream(&own, &lines, &read, look.numbered);
             if !made.missing.is_empty() {
                 // 글자는 파일에 있어도 읽는 사람에게는 빈 네모다
                 v.audit.changed = v.audit.changed.max(made.missing.len());
@@ -1128,10 +1239,15 @@ fn convert(
                 );
             }
             v.preview = paper(&made);
-            b.changes.push(format!(
-                "A4 {}쪽으로 조판(여백 25mm, 나눔명조 11pt, 쪽 번호)",
-                made.pages
-            ));
+            b.changes.push(if two_columns {
+                format!("{} 형식 {}쪽으로 조판(2단)", format.folder(), made.pages)
+            } else {
+                format!(
+                    "A4 {}쪽으로 조판(여백 25mm, 나눔명조 11pt, 쪽 번호)",
+                    made.pages
+                )
+            });
+            b.blanks.extend(paper::pages(format, made.pages));
             files = vec![(format.file().into(), made.pdf)];
         }
         Format::Docx => {
@@ -1156,6 +1272,48 @@ fn convert(
     }
     (v.changes, v.blanks, v.before) = (b.changes, b.blanks, b.before);
     Ok((v, files))
+}
+
+/// 학회 형식의 앞부분을 떼고 절 번호와 점검 목록을 더한다
+fn lay_out(
+    b: &mut Built,
+    own: &mut Vec<String>,
+    text: &str,
+    title: &str,
+    format: Format,
+    info: &PaperInfo,
+) -> paper::Front {
+    let info = info.tidy();
+    let abs = paper::take_abstract(&mut b.out);
+    if let Some(a) = &abs {
+        // 절 제목은 형식의 이름으로 바뀐다. 요약의 글은 그대로 견준다
+        if let Some(i) = own.iter().position(|l| *l == squash(&a.heading)) {
+            own.remove(i);
+        }
+        b.changes.push(format!(
+            "맨 앞의 \"{}\" 절을 이 형식의 요약 자리로",
+            squash(&a.heading)
+        ));
+    }
+    let numbered = paper::number_headings(&mut b.out, format);
+    if numbered > 0 {
+        b.changes
+            .push(format!("절 제목 {numbered}개 앞에 번호를 붙임"));
+    }
+    let refs = match b.out.last() {
+        Some(Out::Refs(_, items)) => items.len(),
+        _ => 0,
+    };
+    paper::check(
+        format,
+        &info,
+        text,
+        abs.is_some(),
+        refs,
+        &mut b.blanks,
+        &mut b.before,
+    );
+    paper::front(format, title, &info, abs.as_ref())
 }
 
 /// PDF 미리보기: 조판한 쪽을 그림으로 늘어놓는다(화면의 웹뷰는 PDF를 그리지 못한다)
@@ -1213,6 +1371,30 @@ impl Session {
         }
     }
 
+    fn paper_path(&self) -> Result<PathBuf, String> {
+        Ok(db_path(self.path())?.with_extension("paper.json"))
+    }
+
+    /// 이 글에 적어 둔 저자 정보. 없으면 빈칸
+    pub fn paper_info(&self) -> Result<PaperInfo, String> {
+        let path = self.paper_path()?;
+        let bad = |e: String| format!("저자 정보를 읽지 못했습니다({}): {e}", path.display());
+        match std::fs::read_to_string(&path) {
+            Ok(s) => serde_json::from_str(&s).map_err(|e| bad(e.to_string())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(PaperInfo::default()),
+            Err(e) => Err(bad(e.to_string())),
+        }
+    }
+
+    /// 저자 정보를 글의 기록 옆에 둔다. 달라졌을 때만 쓴다
+    pub fn save_paper_info(&self, info: &PaperInfo) -> Result<(), String> {
+        if self.paper_info()? == *info {
+            return Ok(());
+        }
+        let text = serde_json::to_string_pretty(info).map_err(|e| e.to_string())?;
+        write_atomically(&self.paper_path()?, &text)
+    }
+
     /// 변환할 거리를 모은다(글과 블록의 사본)
     pub fn convert_job(&self, ask: &ConvertAsk) -> Result<Job, String> {
         if self.is_out_of_sync() {
@@ -1246,6 +1428,7 @@ impl Session {
             text,
             title: ask.title.clone(),
             format: ask.format,
+            info: ask.paper.clone().unwrap_or_default(),
             blocks,
         })
     }
@@ -1382,7 +1565,14 @@ mod tests {
     #[test]
     fn both_formats_keep_every_sentence() {
         for format in [Format::Html, Format::Markdown] {
-            let (v, files) = convert(BODY, "제목 *하나* <둘>", format, &blocks()).unwrap();
+            let (v, files) = convert(
+                BODY,
+                "제목 *하나* <둘>",
+                format,
+                &PaperInfo::default(),
+                &blocks(),
+            )
+            .unwrap();
             assert_eq!(
                 v.audit.changed, 0,
                 "{format:?} {:?}\n{}",
@@ -1406,7 +1596,7 @@ mod tests {
 
     #[test]
     fn scattered_lists_become_one_numbered_by_first_use() {
-        let (v, _) = convert(BODY, "제목", Format::Html, &blocks()).unwrap();
+        let (v, _) = convert(BODY, "제목", Format::Html, &PaperInfo::default(), &blocks()).unwrap();
         let s = &v.source;
         assert!(s.contains("시원하다[1]. 비용도 적다[2][1]."), "{s}");
         // 둘째 글: 새 연구는 3, 그늘 연구는 이미 1, 책은 4. 없는 번호는 그대로
@@ -1510,7 +1700,14 @@ mod tests {
     fn literal(texts: Vec<String>, formats: &[Format]) {
         for text in texts {
             for &format in formats {
-                let (v, _) = convert(&text, "제목", format, &HashMap::new()).unwrap();
+                let (v, _) = convert(
+                    &text,
+                    "제목",
+                    format,
+                    &PaperInfo::default(),
+                    &HashMap::new(),
+                )
+                .unwrap();
                 assert_eq!(
                     v.audit.changed, 0,
                     "{format:?}\n{text:?}\n{:?}\n{}",
@@ -1573,6 +1770,7 @@ mod tests {
             format: Format::Markdown,
             title: s.default_title(),
             charts: HashMap::new(),
+            paper: None,
             save: false,
         };
         let go = |s: &mut Session, ask: &ConvertAsk| {
@@ -1620,7 +1818,14 @@ mod tests {
         // 이모지는 글꼴이 있는 컴퓨터에서만 되므로 뺀다. 풀어쓴 한글(맥에서 붙여 넣은 글에 흔하다)도 같은 글자다
         let nfd: String = "풀어쓴 한글이다.".nfd().collect();
         let body = format!("{nfd}\n\n{}", BODY.replace('🌳', ""));
-        let (v, files) = convert(&body, "제목 *하나* <둘>", Format::Pdf, &blocks()).unwrap();
+        let (v, files) = convert(
+            &body,
+            "제목 *하나* <둘>",
+            Format::Pdf,
+            &PaperInfo::default(),
+            &blocks(),
+        )
+        .unwrap();
         assert_eq!(
             v.audit.changed,
             0,
@@ -1632,7 +1837,14 @@ mod tests {
         assert!(v.preview.contains("alt=\"1쪽\""));
         assert!(v.source.is_empty() && v.rich.is_empty());
 
-        let (v, files) = convert(BODY, "제목 *하나* <둘>", Format::Docx, &blocks()).unwrap();
+        let (v, files) = convert(
+            BODY,
+            "제목 *하나* <둘>",
+            Format::Docx,
+            &PaperInfo::default(),
+            &blocks(),
+        )
+        .unwrap();
         assert_eq!(v.audit.changed, 0, "{:?}", v.audit.examples);
         let all = docx::read_lines(&files[0].1).unwrap().join("\n");
         assert!(all.contains("그림 1") && all.contains("AI가 만든 그림 · openai/그림"));
@@ -1647,7 +1859,7 @@ mod tests {
         let added: Vec<String> = ["가", "•", "[1] 출처 12"].map(String::from).into();
         let run = |pages: &[&str]| {
             let pages: Vec<String> = pages.iter().map(|p| p.to_string()).collect();
-            audit_stream(&own, &added, &pages).changed
+            audit_stream(&own, &added, &pages, true).changed
         };
         // 줄이 나뉘고 번호가 바뀌고 쪽 번호가 붙어도 같다. 쪽 번호처럼 끝나는 글도
         assert_eq!(
@@ -1657,11 +1869,17 @@ mod tests {
             ]),
             0
         );
+        // 줄 끝에서 나뉜 낱말, 나뉜 번호
+        assert_eq!(
+            run(&["첫 문-\n장이다[3], [4]. 둘째다. 가 가 나 • 셋째 1 [1] 출처 12 1"]),
+            0
+        );
         for bad in [
             "첫 문장이다[3]. 둘쨰다. 가 가 나 • 셋째 1 [1] 출처 12 1",
             "첫 문장이다. 둘째다. 가 가 나 • 셋째 1 [1] 출처 12 1",
             "첫 문장이다[3]. 둘째다. 가 셋째 1 가 나 • [1] 출처 12 1",
             "첫 문장이다[3]. 둘째다. 가 가 나 • 셋째 1 덧붙임 [1] 출처 12 1",
+            "첫 문-장이다[3]. 둘째다. 가 가 나 • 셋째 1 [1] 출처 12 1",
         ] {
             assert!(run(&[bad]) > 0, "{bad}");
         }
@@ -1674,6 +1892,7 @@ mod tests {
             "글자 \u{10fffd} 하나.",
             "제목",
             Format::Pdf,
+            &PaperInfo::default(),
             &HashMap::new(),
         )
         .unwrap();
@@ -1685,16 +1904,202 @@ mod tests {
     fn webp_becomes_png_for_word() {
         let mut b = blocks();
         b.get_mut(&2).unwrap().picture = Some(picture(image::ImageFormat::WebP));
-        let (_, files) = convert("[[블록 2]]", "제목", Format::Docx, &b).unwrap();
+        let (_, files) = convert(
+            "[[블록 2]]",
+            "제목",
+            Format::Docx,
+            &PaperInfo::default(),
+            &b,
+        )
+        .unwrap();
         let mut z = zip::ZipArchive::new(std::io::Cursor::new(&files[0].1)).unwrap();
         assert!(z.by_name("word/media/image-1.png").is_ok());
         assert_eq!(
-            convert("[[블록 2]]", "제목", Format::Pdf, &b)
+            convert("[[블록 2]]", "제목", Format::Pdf, &PaperInfo::default(), &b)
                 .unwrap()
                 .0
                 .audit
                 .changed,
             0
         );
+    }
+
+    const PAPERS: [Format; 3] = [Format::Acm, Format::Ieee, Format::Kcc];
+
+    fn info() -> PaperInfo {
+        let who = |name: &str, en: &str, org: &str, org_en: &str, mail: &str| paper::Author {
+            name: name.into(),
+            name_en: en.into(),
+            org: org.into(),
+            org_en: org_en.into(),
+            email: mail.into(),
+        };
+        PaperInfo {
+            blind: false,
+            title_en: "Shade \"and\" *Heat*".into(),
+            authors: vec![
+                who(
+                    "홍길동°",
+                    "Gildong Hong",
+                    "여백대학교",
+                    "Yeobaek University",
+                    "hong@a.example",
+                ),
+                who("김나무", "Namu Kim", "여백대학교", "Yeobaek University", ""),
+                who("이그늘", "", "그늘연구소", "Shade Lab", "lee@b.example"),
+                who("박넷째", "Net Park", "", "", ""),
+            ],
+            keywords: "shade,  urban heat ,, trees".into(),
+        }
+    }
+
+    fn paper_body() -> String {
+        format!(
+            "# 초록\n\n그늘을 쟀다[1]. 둘째 줄.\n\n요약의 둘째 문단이다.\n\n{}\n\n# 감사의 글\n\n고맙다.",
+            BODY.replace('🌳', "")
+        )
+    }
+
+    #[test]
+    fn conference_formats_keep_every_sentence() {
+        for f in PAPERS {
+            for blind in [false, true] {
+                let info = PaperInfo { blind, ..info() };
+                let (v, files) =
+                    convert(&paper_body(), "제목 *하나*", f, &info, &blocks()).unwrap();
+                let read = pdf_text(&files);
+                assert_eq!(v.audit.changed, 0, "{f:?} {:?}\n{read}", v.audit.examples);
+                let solid: String = read.split_whitespace().collect();
+                for who in ["Gildong", "hong@a.example", "ShadeLab"] {
+                    assert_eq!(solid.contains(who), !blind, "{f:?} {blind} {who}");
+                }
+                // 파일의 정보 칸에도 저자가 없다
+                let raw = String::from_utf8_lossy(&files[0].1);
+                assert!(!raw.contains("/Author"));
+                assert!(!solid.contains("초록"), "형식의 이름으로 바뀐다");
+            }
+        }
+    }
+
+    /// 긴 영문은 줄 끝에서 낱말이 나뉜다. 그래도 같은 문장으로 읽는다
+    #[test]
+    fn hyphenated_english_is_the_same_sentence() {
+        let long = "Internationalization considerations notwithstanding, state-of-the-art characterization methodologies underrepresent heterogeneous microclimatic neighborhoods [1]. ".repeat(12);
+        let body = format!(
+            "# Abstract\n\n{long}\n\n# Introduction\n\n{long}\n\n[1] A, https://a.example/1"
+        );
+        for f in PAPERS {
+            let (v, files) = convert(&body, "T", f, &info(), &HashMap::new()).unwrap();
+            assert_eq!(
+                v.audit.changed,
+                0,
+                "{f:?} {:?}\n{}",
+                v.audit.examples,
+                pdf_text(&files)
+            );
+        }
+    }
+
+    #[test]
+    fn section_numbers_follow_the_format_unless_written_by_hand() {
+        let numbers = |text: &str, f: Format| -> Vec<(usize, String)> {
+            let mut b = build(text, &HashMap::new(), f);
+            paper::number_headings(&mut b.out, f);
+            b.out
+                .iter()
+                .filter_map(|o| match o {
+                    Out::Heading(l, n, _) => Some((*l, n.clone())),
+                    _ => None,
+                })
+                .collect()
+        };
+        let text = "# 가\n## 나\n## 다\n### 라\n# 마\n# 감사의 글";
+        let of = |f| {
+            numbers(text, f)
+                .into_iter()
+                .map(|x| x.1)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(of(Format::Ieee), ["I.", "A.", "B.", "1)", "II.", ""]);
+        assert_eq!(of(Format::Kcc), ["1.", "1.1", "1.2", "1.2.1", "2.", ""]);
+        assert_eq!(of(Format::Acm), ["1", "1.1", "1.2", "1.2.1", "2", ""]);
+        assert!(
+            numbers("# 1. 서론\n# 결론", Format::Kcc)
+                .iter()
+                .all(|x| x.1.is_empty())
+        );
+        assert_eq!(
+            numbers("## 가\n### 나", Format::Kcc),
+            [(1, "1.".into()), (2, "1.1".into())]
+        );
+    }
+
+    #[test]
+    fn missing_parts_are_listed() {
+        let (v, _) = convert(
+            "홍길동이 썼다.",
+            "제목",
+            Format::Kcc,
+            &PaperInfo::default(),
+            &HashMap::new(),
+        )
+        .unwrap();
+        let all = v.blanks.join("\n");
+        for t in [
+            "요약이 없습니다",
+            "저자가 비었습니다",
+            "영문 제목",
+            "참고문헌이 없습니다",
+            "지금 1쪽",
+        ] {
+            assert!(all.contains(t), "{t}\n{all}");
+        }
+        let blind = PaperInfo {
+            authors: vec![paper::Author {
+                name: "홍길동".into(),
+                ..Default::default()
+            }],
+            blind: true,
+            ..Default::default()
+        };
+        let (v, _) = convert(
+            "홍길동이 썼다.",
+            "제목",
+            Format::Kcc,
+            &blind,
+            &HashMap::new(),
+        )
+        .unwrap();
+        assert!(
+            v.before
+                .iter()
+                .any(|b| b.contains("본문에 저자 정보가 있습니다: 홍길동"))
+        );
+        assert!(
+            v.blanks
+                .iter()
+                .any(|b| b == "저자 1: 소속, 영문 이름, 영문 소속, 이메일")
+        );
+    }
+
+    #[test]
+    fn author_info_is_kept_beside_the_doc() {
+        let dir = std::env::temp_dir().join(format!("yeobaek-paper-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("본문.txt");
+        std::fs::write(&path, "글.\n").unwrap();
+        let (s, _) = Session::open(&path).unwrap();
+        assert_eq!(s.paper_info().unwrap(), PaperInfo::default());
+        s.save_paper_info(&info()).unwrap();
+        assert_eq!(s.paper_info().unwrap(), info());
+        assert!(dir.join(".yeobaek/본문.txt.paper.json").is_file());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn random_markup_stays_literal_in_papers() {
+        let texts: Vec<String> = messy(10, 25).iter().map(|t| t.replace('🌳', "")).collect();
+        literal(texts, &PAPERS);
     }
 }

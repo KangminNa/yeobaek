@@ -1064,6 +1064,9 @@ async fn convert_doc(
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
         let (path, job) = with_session(&state, |s| {
+            if let Some(info) = &ask.paper {
+                s.save_paper_info(info)?;
+            }
             Ok((s.path().to_path_buf(), s.convert_job(&ask)?))
         })?;
         let made = job.run()?;
@@ -1082,8 +1085,13 @@ async fn convert_doc(
 }
 
 #[tauri::command]
-fn convert_title(state: State<'_, AppState>) -> Result<String, String> {
-    with_session(&state, |s| Ok(s.default_title()))
+fn convert_start(state: State<'_, AppState>) -> Result<convert::Start, String> {
+    with_session(&state, |s| {
+        Ok(convert::Start {
+            title: s.default_title(),
+            paper: s.paper_info()?,
+        })
+    })
 }
 
 #[tauri::command]
@@ -1499,7 +1507,7 @@ pub fn run() {
             close_now,
             close_cancel,
             convert_doc,
-            convert_title,
+            convert_start,
             suggest_now,
             suggest_view,
             dismiss_suggestion,

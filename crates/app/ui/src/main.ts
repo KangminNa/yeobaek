@@ -184,6 +184,12 @@ function placeAskButton() {
   btn.style.left = `${Math.round(c.left)}px`;
 }
 
+/** 알림이 적어도 이만큼은 보인다 */
+const NOTICE_MS = 5000;
+let noticedAt = 0;
+/** 지금 알림이 기록 실패인가. 다시 되면 바로 지운다 */
+let recordFailed = false;
+
 async function flush(idleAt: number | null) {
   if (!opened || (queue.length === 0 && idleAt === null)) return;
   const batch = queue;
@@ -202,10 +208,14 @@ async function flush(idleAt: number | null) {
     // 읽힌 뒤로 글이 바뀌었는지, 주장 자리가 그대로인지 멈출 때 다시 본다(모델 호출 없음)
     if (idleAt !== null && !readingBusy) void refreshReading();
     if (idleAt !== null) void refreshSuggest();
-    notice(idleAt !== null ? takeNotice() : "");
+    const waiting = idleAt !== null ? takeNotice() : "";
+    // 기록은 1초마다 돈다. 방금 뜬 다른 알림을 읽기 전에 지우지 않는다
+    if (waiting || recordFailed || Date.now() - noticedAt >= NOTICE_MS) notice(waiting);
+    recordFailed = false;
   } catch (e) {
     queue = batch.concat(queue); // 다음에 다시 보낸다
     notice(`기록 실패: ${e}`);
+    recordFailed = true;
   }
 }
 
@@ -768,6 +778,7 @@ function setDirty(d: boolean) {
 }
 
 function notice(s: string) {
+  noticedAt = s ? Date.now() : 0;
   $("notice").textContent = s;
 }
 

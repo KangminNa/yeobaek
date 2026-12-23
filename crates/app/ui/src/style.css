@@ -330,3 +330,10 @@ ul.suggestions, ul.suggest-basis { list-style: none; padding: 0; margin: 0; }
 .convert-lists ul { margin: 4px 0 14px; padding-left: 18px; }
 .convert-lists li { overflow-wrap: anywhere; }
 .convert-lists h3 { margin: 0; font-size: 13px; }
+.convert-formats { flex-wrap: wrap; }
+.paper-form { margin: 4px 0 14px; padding: 12px; border: 1px solid var(--rule); border-radius: 4px; }
+.paper-form h3 { margin: 0 0 4px; font-size: 13px; }
+.paper-form p { margin: 0 0 10px; }
+.paper-author { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0 12px; }
+.convert-page .paper-author input { flex: 1 1 110px; width: auto; min-width: 0; }
+.paper-form > label { display: block; margin: 8px 0; }

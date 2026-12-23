@@ -22,7 +22,7 @@ const assert = require('assert');
         window.__calls.push({ cmd, args });
         if (cmd === 'plugin:event|listen') return 1;
         if (cmd === 'initial_path') return null;
-        if (cmd === 'convert_title') return '나무 이야기';
+        if (cmd === 'convert_start') return { title: '나무 이야기', paper: { blind: false, title_en: '', keywords: '', authors: [{ name: '홍길동', name_en: '', org: '', org_en: '', email: '' }] } };
         if (cmd === 'convert_doc') {
           const a = args.ask;
           if (a.title === '느린') await new Promise((r) => setTimeout(r, 500));
@@ -104,6 +104,22 @@ const assert = require('assert');
     assert.strictEqual((await asks()).at(-1).format, f);
     assert.strictEqual(await page.locator('#convert .convert-actions button:visible').count(), 1);
   }
+
+  // 학회 형식에서만 저자 칸이 보이고, 그 값이 간다
+  assert.ok(await page.isHidden('.paper-form'));
+  assert.strictEqual((await asks()).at(-1).paper, null);
+  await page.check('#convert input[value=kcc]');
+  assert.strictEqual(await page.inputValue('.paper-author input'), '홍길동', '적어 둔 저자');
+  await page.click('button:has-text("저자 더하기")');
+  await page.locator('.paper-author').nth(1).locator('input').first().fill('<b>김</b>');
+  await page.fill('.paper-form input[aria-label="영문 제목"]', 'Trees');
+  await page.check('.paper-form input[type=checkbox]');
+  await page.waitForFunction(() => window.__calls.filter((c) => c.cmd === 'convert_doc').at(-1).args.ask.paper?.title_en === 'Trees' && window.__calls.at(-1).args.ask.paper.blind);
+  const info = (await asks()).at(-1).paper;
+  assert.deepStrictEqual(info.authors.map((a) => a.name), ['홍길동', '<b>김</b>']);
+  await page.locator('.paper-author').first().locator('button').click();
+  await page.waitForFunction(() => window.__calls.at(-1).args.ask?.paper?.authors.length === 1);
+  if (process.argv[2]) await page.screenshot({ path: `${process.argv[2]}.paper.png` });
 
   // 문장이 달라졌으면 잠근다
   await page.evaluate(() => { window.__changed = 2; });
