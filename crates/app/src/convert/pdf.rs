@@ -16,6 +16,8 @@ use typst::{Library, LibraryExt, World};
 use typst_kit::fonts::FontStore;
 use typst_layout::PagedDocument;
 
+use unicode_normalization::UnicodeNormalization;
+
 use super::{Figure, Inline, Out, Pic, cite_text};
 use yeobaek_core::doc::{self, Span};
 
@@ -154,8 +156,15 @@ pub struct Paper {
     pub missing: Vec<String>,
 }
 
-pub fn render(title: &str, out: &[Out], pics: &[Pic], look: &Look) -> Result<Paper, String> {
-    let fail = |why: &str| format!("PDF를 만들지 못했습니다: {why}");
+fn fail(why: &str) -> String {
+    format!("PDF를 만들지 못했습니다: {why}")
+}
+
+fn why(e: &typst::ecow::EcoVec<typst::diag::SourceDiagnostic>) -> String {
+    fail(e.first().map_or("알 수 없음", |d| d.message.as_str()))
+}
+
+fn lay(title: &str, out: &[Out], pics: &[Pic], look: &Look) -> Result<PagedDocument, String> {
     let desk = Desk {
         main: Source::new(id("main.typ"), source(title, out, pics, look)),
         files: pics
@@ -166,10 +175,11 @@ pub fn render(title: &str, out: &[Out], pics: &[Pic], look: &Look) -> Result<Pap
     let made = typst::compile::<PagedDocument>(&desk).output;
     // 앞서 조판한 것을 조금만 기억한다(제목만 고칠 때 빠르게)
     typst::comemo::evict(3);
-    let why = |e: &typst::ecow::EcoVec<typst::diag::SourceDiagnostic>| {
-        fail(e.first().map_or("알 수 없음", |d| d.message.as_str()))
-    };
-    let made = made.map_err(|e| why(&e))?;
+    made.map_err(|e| why(&e))
+}
+
+pub fn render(title: &str, out: &[Out], pics: &[Pic], look: &Look) -> Result<Paper, String> {
+    let made = lay(title, out, pics, look)?;
     let options = typst_pdf::PdfOptions {
         creator: Smart::Custom(Some("여백".into())),
         ..Default::default()
@@ -234,6 +244,8 @@ fn tofu(frame: &Frame, out: &mut BTreeSet<String>) {
 
 /// 조판기의 문자열 값으로. 뜻이 있는 글자는 `\`와 `"`뿐이다
 fn quoted(s: &str) -> String {
+    // 풀어쓴 글자(e + ´)는 글꼴에 없을 수 있어 모아쓴 꼴로 넣는다
+    let s: String = s.nfc().collect();
     format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
@@ -243,6 +255,84 @@ pub fn text(s: &str) -> String {
 
 fn link(u: &str) -> String {
     format!("#link({});", quoted(u))
+}
+
+/// 칸이 이보다 작은 글씨로 줄어들지는 않는다. 그래도 넘치면 낱말 가운데서 줄을 바꾼다
+const SMALLEST: f32 = 0.6;
+
+/// 표. 그대로 두면 단 폭을 넘을 때 칸의 글자가 옆 칸과 겹친다(조판기는 띄어쓰기 없는 긴 숫자를 나누지 않는다).
+/// 그래서 칸마다 나눌 수 없는 가장 긴 낱말의 폭을 재어, 모자라면 글씨를 줄인다
+fn table(cols: &[String], rows: &[Vec<String>]) -> String {
+    let n = super::width(cols, rows);
+    let cell = |r: &[String], i: usize| super::squash(r.get(i).map_or("", |c| c));
+    let all = |r: &[String], split: bool| -> String {
+        (0..n)
+            .map(|i| {
+                let c = cell(r, i);
+                let c = if split { loose(&c) } else { c };
+                format!("[{}], ", text(&c))
+            })
+            .collect()
+    };
+    let body = |split: bool| -> String {
+        let rows: String = rows.iter().map(|r| all(r, split)).collect();
+        format!("({}), ({rows})", all(cols, split))
+    };
+    let words: String = (0..n)
+        .map(|i| {
+            let each: String = std::iter::once(cols)
+                .chain(rows.iter().map(|r| r.as_slice()))
+                .filter_map(|r| {
+                    let c = cell(r, i);
+                    let w = c.split(|c: char| c == ' ' || super::is_wide(c));
+                    w.max_by_key(|w| w.chars().count())
+                        .filter(|w| !w.is_empty())
+                        .map(|w| format!("{}, ", quoted(w)))
+                })
+                .collect();
+            format!("({each}), ")
+        })
+        .collect();
+    // 줄 가운데서 쪽이나 단이 바뀌면 칸의 순서가 섞여 읽힌다. 아주 긴 칸은 한 쪽에 안 들어갈 수 있어 나눈다
+    let long = rows.iter().flatten().any(|c| c.chars().count() > 300);
+    format!(
+        "#[#set table.cell(breakable: {long})\n#fit({n}, ({words}), ({}), ({}))]\n",
+        body(false),
+        body(true)
+    )
+}
+
+/// 넓은 표를 단 폭에 맞춘다. `words`는 칸마다 줄마다의 가장 긴 낱말, `loose`는 어디서나 줄을 바꿀 수 있는 같은 글
+const FIT: &str = r#"
+#let fit(n, words, plain, loose) = layout(size => {
+  let pad = 16pt
+  let draw(columns, inset, (head, body)) = table(
+    columns: columns, inset: inset,
+    table.header(repeat: false, ..head.map(strong)), table.hline(stroke: 0.7pt),
+    ..body, table.hline(stroke: 0.4pt),
+  )
+  let widest(all) = calc.max(0pt, ..all.map(c => measure(c).width))
+  let (head, body) = plain
+  let whole = range(n).map(i => pad + widest((strong(head.at(i)),) + range(i, body.len(), step: n).map(j => body.at(j))))
+  if whole.sum() <= size.width { return draw(n, (x: 8pt, y: 6pt), plain) }
+  // 한글 한 글자는 늘 들어가야 한다
+  let least = words.map(w => pad + calc.max(1em.to-absolute(), widest(w.map(x => strong(x)))))
+  let k = calc.min(1, size.width / least.sum())
+  let small = k < SMALLEST
+  let k = calc.max(SMALLEST, k)
+  let room = size.width - k * least.sum()
+  let more = range(n).map(i => calc.max(0pt, whole.at(i) - least.at(i)))
+  let widths = if small { least.map(w => w / least.sum() * size.width) } else {
+    range(n).map(i => k * least.at(i) + if more.sum() > 0pt { room * (more.at(i) / more.sum()) } else { 0pt })
+  }
+  set text(size: k * 1em)
+  draw(widths, (x: k * 8pt, y: 6pt), if small { loose } else { plain })
+})
+"#;
+
+/// 어디서나 줄을 바꿀 수 있게 폭 없는 빈칸을 넣는다
+fn loose(s: &str) -> String {
+    s.chars().flat_map(|c| [c, '\u{200b}']).collect()
 }
 
 impl Look {
@@ -299,24 +389,7 @@ impl Look {
             ));
         }
         if let Some((cols, rows)) = &f.table {
-            let n = super::width(cols, rows);
-            let row = |r: &[String], bold: bool| -> String {
-                (0..n)
-                    .map(|i| {
-                        let c = text(&super::squash(r.get(i).map_or("", |c| c)));
-                        if bold {
-                            format!("[#strong[{c}]], ")
-                        } else {
-                            format!("[{c}], ")
-                        }
-                    })
-                    .collect()
-            };
-            s.push_str(&format!(
-                "#table(columns: {n}, table.header(repeat: false, {}), table.hline(stroke: 0.7pt), {}table.hline(stroke: 0.4pt))\n",
-                row(cols, true).trim_end_matches(", "),
-                rows.iter().map(|r| row(r, false)).collect::<String>()
-            ));
+            s.push_str(&table(cols, rows));
         }
         if let Some(q) = &f.quote {
             s.push_str(&format!(
@@ -345,14 +418,15 @@ fn linked(s: &str) -> String {
         .map(|x| match x {
             Span::Url(u) => link(&u),
             Span::Text(t) => text(&t),
-            Span::Cite(n) => text(&cite_text(&n)),
+            Span::Cite(raw, _) => text(&raw),
         })
         .collect()
 }
 
 fn source(title: &str, out: &[Out], pics: &[Pic], look: &Look) -> String {
     let mut s = look.set.clone();
-    s.push_str("#set table(stroke: none, inset: (x: 8pt, y: 6pt), align: left)\n");
+    s.push_str("#set table(stroke: none, align: left)\n");
+    s.push_str(&FIT.replace("SMALLEST", &SMALLEST.to_string()));
     if !title.is_empty() {
         s.push_str(&format!("#set document(title: {})\n", quoted(title)));
     }
@@ -409,4 +483,69 @@ pub fn body(out: &[Out], pics: &[Pic], look: &Look) -> String {
         }
     }
     s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use typst::layout::Point;
+
+    /// 글자 조각마다 쪽에서의 (왼쪽, 오른쪽, 밑줄) 자리
+    fn places(f: &Frame, at: Point, out: &mut Vec<(f64, f64, f64, String)>) {
+        for (p, item) in f.items() {
+            let p = at + *p;
+            match item {
+                FrameItem::Group(g) => places(&g.frame, p, out),
+                FrameItem::Text(t) => out.push((
+                    p.x.to_pt(),
+                    (p.x + t.width()).to_pt(),
+                    p.y.to_pt(),
+                    t.text.to_string(),
+                )),
+                _ => {}
+            }
+        }
+    }
+
+    /// 칸이 많거나 숫자가 길어도 글자가 옆 칸과 겹치거나 단 밖으로 나가지 않는다
+    #[test]
+    fn wide_tables_never_overlap() {
+        for (cols, cell) in [
+            (3, "12.5"),
+            (9, "2345.678"),
+            (16, "2345.678"),
+            (5, "averyveryverylongidentifier_without_any_break"),
+            (4, "아주 긴 한글 문장이 들어 있는 칸이다"),
+        ] {
+            let row =
+                |r: usize| -> Vec<String> { (0..cols).map(|c| format!("{r}{c}{cell}")).collect() };
+            let f = Figure {
+                table: Some((
+                    (0..cols).map(|c| format!("이름{c}")).collect(),
+                    (1..4).map(row).collect(),
+                )),
+                ..Default::default()
+            };
+            let out = [Out::Figure(f)];
+            for look in [Look::default(), {
+                use crate::convert::{Format, paper};
+                paper::front(Format::Kcc, "", &paper::PaperInfo::default(), None).look
+            }] {
+                let made = lay("", &out, &[], &look).unwrap();
+                for page in made.pages() {
+                    let mut t = Vec::new();
+                    places(&page.frame, Point::zero(), &mut t);
+                    let right = page.frame.width().to_pt();
+                    for (i, a) in t.iter().enumerate() {
+                        assert!(a.1 < right, "쪽 밖: {a:?}");
+                        for b in &t[i + 1..] {
+                            let same = (a.2 - b.2).abs() < 1.0;
+                            let over = a.0.max(b.0) + 0.2 < a.1.min(b.1);
+                            assert!(!(same && over), "{cols}칸에서 겹침: {a:?} {b:?}");
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

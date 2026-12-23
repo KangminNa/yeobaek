@@ -958,11 +958,12 @@ fn set_block_caption(
 fn record_edits(
     edits: Vec<Edit>,
     idle: bool,
+    path: String,
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<Status, String> {
     let c = clock();
-    let (mut status, pending, due, review, suggest) = with_session(&state, |s| {
+    let (mut status, pending, due, review, suggest) = with_doc(&state, &path, |s| {
         let mut status = s.record(&edits, idle.then_some(c))?;
         let pending = if idle {
             s.take_collect(c, state.collector.hold(&today()))?
@@ -1059,39 +1060,40 @@ async fn suggest_now(app: AppHandle) -> Result<suggest::SuggestView, String> {
 #[tauri::command]
 async fn convert_doc(
     ask: convert::ConvertAsk,
+    path: String,
     app: AppHandle,
 ) -> Result<convert::ConvertView, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
-        let (path, job) = with_session(&state, |s| {
-            if let Some(info) = &ask.paper {
-                s.save_paper_info(info)?;
-            }
-            Ok((s.path().to_path_buf(), s.convert_job(&ask)?))
-        })?;
+        let job = with_doc(&state, &path, |s| s.convert_job(&ask))?;
         let made = job.run()?;
         if !ask.save {
             return Ok(made.view);
         }
-        with_session(&state, |s| {
-            if s.path() != path {
-                return Err("그사이 다른 글을 열어 저장하지 않았습니다".into());
-            }
-            s.save_converted(made, now_ms())
-        })
+        with_doc(&state, &path, |s| s.save_converted(made, now_ms()))
     })
     .await
     .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-fn convert_start(state: State<'_, AppState>) -> Result<convert::Start, String> {
-    with_session(&state, |s| {
+fn convert_start(path: String, state: State<'_, AppState>) -> Result<convert::Start, String> {
+    with_doc(&state, &path, |s| {
         Ok(convert::Start {
             title: s.default_title(),
             paper: s.paper_info()?,
         })
     })
+}
+
+/// 논문 정보 칸. 고친 뒤 멈추거나 화면을 떠날 때 온다
+#[tauri::command]
+fn save_paper_info(
+    info: convert::PaperInfo,
+    path: String,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    with_doc(&state, &path, |s| s.save_paper_info(&info))
 }
 
 #[tauri::command]
@@ -1282,13 +1284,27 @@ fn save_purpose(
 }
 
 #[tauri::command]
-fn resync(text: String, state: State<'_, AppState>) -> Result<Status, String> {
-    with_session(&state, |s| Ok(s.resync(&text)))
+fn resync(text: String, path: String, state: State<'_, AppState>) -> Result<Status, String> {
+    with_doc(&state, &path, |s| Ok(s.resync(&text)))
 }
 
 #[tauri::command]
-fn save_doc(text: String, state: State<'_, AppState>) -> Result<Status, String> {
-    with_session(&state, |s| s.save(&text, now_ms()))
+fn save_doc(text: String, path: String, state: State<'_, AppState>) -> Result<Status, String> {
+    with_doc(&state, &path, |s| s.save(&text, now_ms()))
+}
+
+/// 화면이 본 글이 아직 열려 있을 때만. 글을 바꾸는 사이에 온 늦은 부탁이 다른 글에 쓰지 않게 한다
+fn with_doc<T>(
+    state: &State<'_, AppState>,
+    path: &str,
+    f: impl FnOnce(&mut Session) -> Result<T, String>,
+) -> Result<T, String> {
+    with_session(state, |s| {
+        if s.path().display().to_string() != path {
+            return Err("그사이 다른 글을 열었습니다".into());
+        }
+        f(s)
+    })
 }
 
 fn with_session<T>(
@@ -1508,6 +1524,7 @@ pub fn run() {
             close_cancel,
             convert_doc,
             convert_start,
+            save_paper_info,
             suggest_now,
             suggest_view,
             dismiss_suggestion,

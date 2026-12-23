@@ -13,7 +13,7 @@ mod docx;
 mod paper;
 mod pdf;
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use base64::Engine as _;
@@ -220,6 +220,8 @@ struct Built {
     changes: Vec<String>,
     blanks: Vec<String>,
     before: Vec<String>,
+    /// 번호나 출처가 어긋난 곳. 하나라도 있으면 내보내지 않는다
+    wrong: Vec<String>,
 }
 
 /// 사용자가 적지 않았을 때 출처 목록의 제목
@@ -235,6 +237,11 @@ fn squash(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// 낱말 가운데서도 줄을 바꿀 수 있는 글자(한중일)
+fn is_wide(c: char) -> bool {
+    matches!(c as u32, 0x1100..=0x11ff | 0x2e80..=0xd7ff | 0xf900..=0xfaff | 0xff00..=0xffef | 0x20000..=0x3ffff)
+}
+
 fn short(s: &str) -> String {
     let s = squash(s);
     if s.chars().count() <= 40 {
@@ -248,24 +255,41 @@ fn is_web(s: &str) -> bool {
     s.starts_with("https://") || s.starts_with("http://")
 }
 
-/// 같은 출처인가를 가르는 열쇠: 주소가 있으면 주소, 없으면 글 전체
-fn ref_key(text: &str) -> String {
-    doc::spans(text)
+/// 같은 출처 줄인가. 주소 끝의 `/`만 봐준다
+fn same_ref(a: &str, b: &str) -> bool {
+    a.trim_end_matches('/') == b.trim_end_matches('/')
+}
+
+/// 줄을 읽되, 어느 목록에도 없는 번호(`top`보다 큰 것)가 든 대괄호는 출처 표시가 아니라 글자다(`[2019-2023]`)
+fn cited_spans(line: &str, top: usize) -> Vec<Span> {
+    doc::spans(line)
         .into_iter()
-        .rev()
-        .find_map(|s| match s {
-            Span::Url(u) => Some(u.trim_end_matches('/').to_string()),
-            _ => None,
+        .map(|s| match s {
+            Span::Cite(raw, ns) if ns.iter().any(|n| *n > top) => Span::Text(raw),
+            s => s,
         })
-        .unwrap_or_else(|| squash(text))
+        .collect()
+}
+
+/// 가장 긴 출처 목록의 줄 수. 목록의 번호는 1부터 이어진다
+fn top_number(parts: &[Part]) -> usize {
+    let len = |p: &Part| match p {
+        Part::Refs { items, .. } => items.len(),
+        _ => 0,
+    };
+    parts.iter().map(len).max().unwrap_or(0)
 }
 
 /// 흩어진 출처 목록과 번호를 하나로 잇는다. 번호는 본문에서 처음 부른 차례
 struct Refs<'a> {
     lists: Vec<(usize, &'a [(usize, String)])>,
-    order: Vec<(String, String)>,
+    top: usize,
+    /// 새 목록. 줄이 통째로 같을 때만([`same_ref`]) 하나로 합친다(주소가 같아도 쪽수가 다를 수 있다)
+    order: Vec<String>,
+    cited: BTreeSet<usize>,
     renumbered: usize,
-    unknown: Vec<String>,
+    /// 맞는 출처가 없는 표시: 적은 그대로, 번호, 그 줄
+    unknown: Vec<(String, Vec<usize>, String)>,
 }
 
 impl Refs<'_> {
@@ -281,33 +305,39 @@ impl Refs<'_> {
     }
 
     fn number(&mut self, text: &str) -> usize {
-        let key = ref_key(text);
-        if let Some(i) = self.order.iter().position(|(k, _)| *k == key) {
+        let text = squash(text);
+        if let Some(i) = self.order.iter().position(|t| same_ref(t, &text)) {
             return i + 1;
         }
-        self.order.push((key, text.to_string()));
+        self.order.push(text);
         self.order.len()
     }
 
     fn line(&mut self, at: usize, line: &str) -> Vec<Inline> {
-        doc::spans(line)
+        for s in doc::spans(line) {
+            if let Span::Cite(raw, ns) = s
+                && ns.iter().any(|n| *n > self.top)
+            {
+                self.unknown.push((raw, ns, short(line)));
+            }
+        }
+        cited_spans(line, self.top)
             .into_iter()
             .map(|s| match s {
                 Span::Text(t) => Inline::Text(t),
                 Span::Url(u) => Inline::Url(u),
-                Span::Cite(ns) => {
+                Span::Cite(raw, ns) => {
                     let found: Option<Vec<String>> = ns
                         .iter()
                         .map(|n| self.find(at, *n).map(String::from))
                         .collect();
                     let Some(found) = found else {
-                        self.unknown.push(short(line));
-                        // 맞는 출처가 없는 번호는 사용자가 적은 그대로 둔다
-                        return Inline::Cite(ns);
+                        return Inline::Text(raw);
                     };
                     let mut new: Vec<usize> = Vec::new();
                     for t in &found {
                         let n = self.number(t);
+                        self.cited.insert(n);
                         if !new.contains(&n) {
                             new.push(n);
                         }
@@ -318,6 +348,18 @@ impl Refs<'_> {
             })
             .collect()
     }
+}
+
+/// 목록에 있는 번호와 없는 번호를 한 대괄호에서 함께 부르는가
+fn half_known(p: &Part, top: usize) -> bool {
+    let lines = match p {
+        Part::Heading(_, t) => std::slice::from_ref(t),
+        Part::Para(l) | Part::List(l) => l,
+        _ => return false,
+    };
+    lines.iter().flat_map(|l| doc::spans(l)).any(|s| {
+        matches!(s, Span::Cite(_, ns) if ns.iter().any(|n| *n > top) && ns.iter().any(|n| *n <= top))
+    })
 }
 
 fn build(text: &str, blocks: &HashMap<i64, BlockIn>, format: Format) -> Built {
@@ -331,16 +373,26 @@ fn build(text: &str, blocks: &HashMap<i64, BlockIn>, format: Format) -> Built {
                 _ => None,
             })
             .collect(),
+        top: top_number(&parts),
         order: vec![],
+        cited: BTreeSet::new(),
         renumbered: 0,
         unknown: vec![],
     };
+    // 목록에 없는 번호와 있는 번호를 함께 부른 곳(`[1, 9]`)이 있으면 번호를 바꾸지 않는다. 그곳의 1이 다른 자료를 가리키게 된다
+    let total: usize = refs.lists.iter().map(|l| l.1.len()).sum();
+    if let [(_, items)] = refs.lists[..]
+        && parts.iter().any(|p| half_known(p, refs.top))
+    {
+        refs.order = items.iter().map(|(_, t)| squash(t)).collect();
+    }
     let mut b = Built {
         out: vec![],
         pictures: vec![],
         changes: vec![],
         blanks: vec![],
         before: vec![],
+        wrong: vec![],
     };
     let (mut headings, mut lists, mut figures, mut tables, mut quotes) = (0, 0, 0, 0, 0);
     let mut own_sources = false;
@@ -450,7 +502,6 @@ fn build(text: &str, blocks: &HashMap<i64, BlockIn>, format: Format) -> Built {
             }
         }
     }
-    let cited = refs.order.len();
     let mut title = None;
     for p in &parts {
         if let Part::Refs { title: t, items } = p {
@@ -486,7 +537,6 @@ fn build(text: &str, blocks: &HashMap<i64, BlockIn>, format: Format) -> Built {
         made.len(),
         format!("블록을 {made}로(블록 제목은 빼고 캡션만)"),
     );
-    let total: usize = refs.lists.iter().map(|l| l.1.len()).sum();
     count(
         &mut b.changes,
         refs.lists.len(),
@@ -501,8 +551,23 @@ fn build(text: &str, blocks: &HashMap<i64, BlockIn>, format: Format) -> Built {
         refs.renumbered,
         format!("출처 번호 {}곳을 새 차례로", refs.renumbered),
     );
-    for l in &refs.unknown {
+    for (raw, ns, l) in &refs.unknown {
         b.blanks.push(format!("번호에 맞는 출처가 없습니다: {l}"));
+        if refs.lists.len() > 1 && ns.iter().any(|n| *n <= refs.order.len()) {
+            b.wrong.push(format!(
+                "{raw}: 출처 목록이 여럿인데 이 번호는 어느 목록에도 다 있지 않아, 번호를 이으면 다른 자료를 가리킵니다. 번호를 고쳐 주세요"
+            ));
+        }
+    }
+    // 적은 출처 줄이 하나도 빠지지 않았는가
+    for p in &parts {
+        if let Part::Refs { items, .. } = p {
+            for (_, t) in items {
+                if !refs.order.iter().any(|o| same_ref(o, &squash(t))) {
+                    b.wrong.push(short(t));
+                }
+            }
+        }
     }
     for l in text.lines() {
         for (at, mark) in l.match_indices("[확인 필요]") {
@@ -517,7 +582,7 @@ fn build(text: &str, blocks: &HashMap<i64, BlockIn>, format: Format) -> Built {
         b.before
             .push("출처 목록이 여럿이라 번호를 이었습니다. 번호마다 맞는 자료인지 보세요".into());
     }
-    let uncited = refs.order.len() - cited;
+    let uncited = refs.order.len() - refs.cited.len();
     count(
         &mut b.before,
         uncited,
@@ -536,10 +601,9 @@ fn build(text: &str, blocks: &HashMap<i64, BlockIn>, format: Format) -> Built {
         b.before.push("인용한 구절의 이용 조건을 확인하세요".into());
     }
     if !refs.order.is_empty() {
-        let items = refs.order.into_iter().map(|(_, t)| squash(&t)).collect();
         b.out.push(Out::Refs(
             title.unwrap_or_else(|| ref_title(format).into()),
-            items,
+            refs.order,
         ));
     }
     b
@@ -569,7 +633,7 @@ fn linked(s: &str) -> String {
         .map(|x| match x {
             Span::Url(u) => link(&u),
             Span::Text(t) => esc(&t),
-            Span::Cite(n) => esc(&cite_text(&n)),
+            Span::Cite(raw, _) => esc(&raw),
         })
         .collect()
 }
@@ -713,29 +777,31 @@ fn md_linked(s: &str, first: bool) -> String {
         match x {
             Span::Url(u) => out.push_str(&format!("<{u}>")),
             Span::Text(t) => out.push_str(&md(&t, first && out.is_empty())),
-            Span::Cite(n) => out.push_str(&md(&cite_text(&n), false)),
+            Span::Cite(raw, _) => out.push_str(&md(&raw, false)),
         }
     }
     out
 }
 
+/// 제목 끝의 #은 표시로 읽혀 사라진다
+fn md_ending(t: String) -> String {
+    let kept = t.trim_end_matches('#').len();
+    format!("{}{}", &t[..kept], "\\#".repeat(t.len() - kept))
+}
+
 fn markdown(title: &str, out: &[Out], src: impl Fn(usize) -> String) -> String {
     let mut m: Vec<String> = Vec::new();
     if !title.is_empty() {
-        m.push(format!("# {}", md(title, false)));
+        m.push(format!("# {}", md_ending(md(title, false))));
     }
     for o in out {
         match o {
             Out::Heading(level, _, t) => {
-                // 제목 끝의 #은 표시로 읽혀 사라진다
-                let t = md_line(t);
-                let t = match t.trim_end_matches('#') {
-                    kept if kept.len() < t.len() => {
-                        format!("{kept}{}", "\\#".repeat(t.len() - kept.len()))
-                    }
-                    _ => t,
-                };
-                m.push(format!("{} {t}", "#".repeat(level + 1)));
+                m.push(format!(
+                    "{} {}",
+                    "#".repeat(level + 1),
+                    md_ending(md_line(t))
+                ));
             }
             Out::Para(lines) => m.push(
                 lines
@@ -856,30 +922,22 @@ fn is_hidden(c: char) -> bool {
             | '\u{fe00}'..='\u{fe0f}' | '\u{feff}' | '\u{fffe}' | '\u{ffff}')
 }
 
-/// 바뀌어도 되는 출처 번호를 지운다. 같은 자료의 번호가 하나로 합쳐질 수 있어 개수도 보지 않는다
-fn without_numbers(line: &str) -> String {
-    let s: String = doc::spans(line)
-        .into_iter()
-        .map(|s| match s {
-            Span::Text(t) => t,
-            Span::Url(u) => u,
-            Span::Cite(_) => "[#]".into(),
-        })
-        .collect();
-    squash(&s.replace(is_hidden, ""))
-}
-
 /// 원문에서 결과에 그대로 있어야 할 줄. 구조로 읽은 것([`doc::parse`])과 따로 원문 줄에서 바로 뽑는다:
 /// 자리 줄과, 출처로 나간 줄만 뺀다
 fn own_lines(text: &str, parts: &[Part]) -> Vec<String> {
+    // `[01]`과 `[1]`은 같은 번호다
+    let plain = |l: &str| match doc::numbered(l) {
+        Some((n, t)) => format!("[{n}] {}", squash(&t)),
+        None => squash(l),
+    };
     let mut listed: Vec<String> = Vec::new();
     for p in parts {
         if let Part::Refs { title, items } = p {
-            listed.extend(title.clone());
-            listed.extend(items.iter().map(|(n, t)| format!("[{n}] {t}")));
+            listed.extend(title.iter().map(|t| squash(t)));
+            listed.extend(items.iter().map(|(n, t)| format!("[{n}] {}", squash(t))));
         }
     }
-    let mut listed = listed.into_iter().map(|l| squash(&l)).peekable();
+    let mut listed = listed.into_iter().peekable();
     text.lines()
         .filter(|l| !l.trim().is_empty() && doc::marker_id(l.trim_end()).is_none())
         .filter_map(|l| {
@@ -887,11 +945,10 @@ fn own_lines(text: &str, parts: &[Part]) -> Vec<String> {
                 .map(|(_, t)| t)
                 .or_else(|| doc::list_item(l.trim_end()))
                 .unwrap_or(l);
-            let bare = squash(bare);
-            if listed.next_if(|x| *x == bare).is_some() {
+            if listed.next_if(|x| *x == plain(bare)).is_some() {
                 return None;
             }
-            Some(bare)
+            Some(squash(bare))
         })
         .collect()
 }
@@ -933,7 +990,7 @@ fn added_lines(title: &str, out: &[Out], numbered: bool, bullets: bool) -> Vec<S
     }
     v.iter()
         .map(|s| squash(s))
-        .filter(|s| !without_numbers(s).is_empty())
+        .filter(|s| !seen(s).is_empty())
         .collect()
 }
 
@@ -941,27 +998,39 @@ fn count(line: &str) -> usize {
     sentences(line).len().max(1)
 }
 
-/// 빈 곳과 보이지 않는 글자를 뺀 글자들. 풀어쓴 한글은 모아쓴 것과 같게 본다(PDF에서는 모아쓴 꼴로 읽힌다)
-fn solid(t: &str) -> Vec<char> {
-    t.nfc()
-        .filter(|c| !c.is_whitespace() && !is_hidden(*c))
-        .collect()
+/// 보이지 않는 글자를 빼고 빈칸을 하나로 한 줄
+fn seen(line: &str) -> String {
+    squash(&line.replace(is_hidden, ""))
 }
 
-/// 이어진 글에서 찾을 한 줄: 글자(빈 곳 없이)와, 새 번호로 바뀐 자리(`None`)
-fn tokens(line: &str) -> Vec<Option<Vec<char>>> {
-    doc::spans(line)
+/// 빈 곳과 보이지 않는 글자를 뺀 글자들. 풀어쓴 한글은 모아쓴 것과, 이어 붙은 `ﬁ`는 `fi`와 같게 본다
+/// (PDF에서는 어느 쪽으로 적었든 한 꼴로 읽힌다)
+fn solid(t: &str) -> Vec<char> {
+    let mut out = Vec::with_capacity(t.len());
+    for c in t.nfc().filter(|c| !c.is_whitespace() && !is_hidden(*c)) {
+        match c {
+            '\u{fb00}'..='\u{fb06}' => out.extend(std::iter::once(c).nfkc()),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// 찾을 한 줄: 글자와, 새 번호로 바뀐 자리(`None`). 앱이 더한 줄은 `top`을 0으로 하여 글자 그대로 찾는다
+type Pattern = Vec<Option<Vec<char>>>;
+
+fn pattern(line: &str, top: usize, chars: fn(&str) -> Vec<char>) -> Pattern {
+    cited_spans(line, top)
         .into_iter()
         .map(|s| match s {
-            Span::Text(t) => Some(solid(&t)),
-            Span::Url(u) => Some(solid(&u)),
-            Span::Cite(_) => None,
+            Span::Text(t) | Span::Url(t) => Some(chars(&t)),
+            Span::Cite(..) => None,
         })
         .collect()
 }
 
-/// 줄 끝의 하이픈. 조판이 영어 낱말을 나누며 넣었을 수도, 원문의 것일 수도 있다. 원문에 있으면 맞추고 없으면 지나간다
-/// ([`solid`]가 이 글자를 지우므로 다른 뜻으로 나올 일이 없다)
+/// 조판이 영어 낱말을 나누며 넣었을 수도, 원문의 것일 수도 있는 하이픈: 줄 끝의 `-`와, PDF가 이 글자로 적은 것
+/// (두 하이픈이 글꼴의 같은 그림을 써서 먼저 나온 쪽으로 읽힌다). 원문에 있으면 맞추고 없으면 지나간다
 const BREAK: char = '\u{ad}';
 
 /// `at`부터 `want`가 이어지면 끝난 자리
@@ -985,7 +1054,7 @@ fn follow(stream: &[char], at: usize, line: &[Option<Vec<char>>]) -> Vec<usize> 
         let rest = stream.get(at..)?.strip_prefix(&['['])?;
         let n = rest
             .iter()
-            .take_while(|c| c.is_ascii_digit() || **c == ',')
+            .take_while(|c| c.is_ascii_digit() || matches!(c, ',' | ' '))
             .count();
         (n > 0 && rest.get(n) == Some(&']')).then_some(at + n + 2)
     };
@@ -1013,18 +1082,30 @@ fn follow(stream: &[char], at: usize, line: &[Option<Vec<char>>]) -> Vec<usize> 
 
 /// PDF에서 뽑은 글을 원문과 견준다. 줄과 띄어쓰기는 쪽의 폭에 따라 달라지므로, 빈 곳을 뺀 글자가 처음부터 끝까지
 /// 원문의 줄과 앱이 더한 줄로 차례대로 남김없이 이어지는지 본다. `numbered`면 쪽마다 끝에서 쪽 번호를 하나 뺀다
-fn audit_stream(own: &[String], added: &[String], pages: &[String], numbered: bool) -> Audit {
+fn audit_stream(
+    own: &[String],
+    top: usize,
+    added: &[String],
+    pages: &[String],
+    numbered: bool,
+) -> Audit {
     let mut stream: Vec<char> = Vec::new();
     for (i, p) in pages.iter().enumerate() {
         let mut p: Vec<char> = p
             .lines()
             .flat_map(|l| {
-                let mut l = solid(l);
-                if l.last() == Some(&'-') {
-                    l.pop();
-                    l.push(BREAK);
+                let mut v: Vec<char> = Vec::new();
+                for (i, part) in l.split(BREAK).enumerate() {
+                    if i > 0 {
+                        v.push(BREAK);
+                    }
+                    v.extend(solid(part));
                 }
-                l
+                if v.last() == Some(&'-') {
+                    v.pop();
+                    v.push(BREAK);
+                }
+                v
             })
             .collect();
         let n: Vec<char> = (i + 1).to_string().chars().collect();
@@ -1033,27 +1114,42 @@ fn audit_stream(own: &[String], added: &[String], pages: &[String], numbered: bo
         }
         stream.extend(p);
     }
-    let lines: Vec<_> = own.iter().map(|l| tokens(l)).collect();
-    let extra: Vec<_> = added.iter().map(|l| tokens(l)).collect();
+    let lines: Vec<_> = own.iter().map(|l| pattern(l, top, solid)).collect();
+    let extra: Vec<_> = added.iter().map(|l| pattern(l, 0, solid)).collect();
     let mut a = Audit {
         sentences: own.iter().map(|l| count(l)).sum(),
         ..Default::default()
     };
     // 원문의 줄과 더한 줄의 머리가 같을 수 있어 갈림길을 모두 따라간다
-    let mut ways = BTreeSet::from([(0, 0, 0)]);
-    while let Some((i, k, at)) = ways.pop_last() {
+    let mut ways = vec![(0, 0, 0)];
+    let mut been: HashSet<(usize, usize, usize)> = HashSet::new();
+    while let Some((i, k, at)) = ways.pop() {
+        if !been.insert((i, k, at)) {
+            continue;
+        }
         if i == lines.len() && k == extra.len() && at == stream.len() {
             return a;
         }
         for to in extra.get(k).map_or(vec![], |l| follow(&stream, at, l)) {
-            ways.insert((i, k + 1, to));
+            ways.push((i, k + 1, to));
         }
         for to in lines.get(i).map_or(vec![], |l| follow(&stream, at, l)) {
-            ways.insert((i + 1, k, to));
+            ways.push((i + 1, k, to));
         }
     }
+    // 첫 글자가 나온 자리에서만 찾아 본다
+    let mut starts: HashMap<char, Vec<usize>> = HashMap::new();
+    for (at, c) in stream.iter().enumerate() {
+        starts.entry(*c).or_default().push(at);
+    }
     for (line, t) in own.iter().zip(&lines) {
-        if !(0..=stream.len()).any(|at| !follow(&stream, at, t).is_empty()) {
+        let first = match t.iter().find(|t| t.as_ref().is_none_or(|t| !t.is_empty())) {
+            Some(Some(t)) => t[0],
+            Some(None) => '[',
+            None => continue,
+        };
+        let mut at = starts.get(&first).into_iter().flatten();
+        if !at.any(|at| !follow(&stream, *at, t).is_empty()) {
             a.changed += count(line);
             a.examples.push(short(line));
         }
@@ -1068,38 +1164,62 @@ fn audit_stream(own: &[String], added: &[String], pages: &[String], numbered: bo
 }
 
 /// 결과를 다시 읽어 원문과 한 줄씩 견준다
-fn audit(own: &[String], added: &[String], result: &[String]) -> Audit {
+fn audit(own: &[String], top: usize, added: &[String], result: &[String]) -> Audit {
     let mut a = Audit {
         sentences: own.iter().map(|l| count(l)).sum(),
         ..Default::default()
     };
+    let chars = |l: &str| l.chars().collect::<Vec<char>>();
+    let lines = |v: &[String]| -> Vec<String> {
+        v.iter()
+            .map(|l| seen(l))
+            .filter(|l| !l.is_empty())
+            .collect()
+    };
+    let (own, added, result) = (lines(own), lines(added), lines(result));
+    let own_p: Vec<Pattern> = own.iter().map(|l| pattern(l, top, chars)).collect();
+    let result_c: Vec<Vec<char>> = result.iter().map(|l| chars(l)).collect();
+    let fits = |i: usize, r: usize| {
+        i < own.len() && follow(&result_c[r], 0, &own_p[i]).contains(&result_c[r].len())
+    };
+    // 사용자의 줄과 앱이 더한 줄이 같을 수 있어, 원문의 몇째 줄까지 왔는지를 모두 따라간다
+    let mut at = BTreeSet::from([0usize]);
+    for (r, line) in result.iter().enumerate() {
+        let mut next = BTreeSet::new();
+        for i in at {
+            if fits(i, r) {
+                next.insert(i + 1);
+            }
+            if added.get(r - i) == Some(line) {
+                next.insert(i);
+            }
+        }
+        at = next;
+    }
+    if own.len() + added.len() == result.len() && at.contains(&own.len()) {
+        return a;
+    }
+    // 어긋났다. 어디인지 앞에서부터 찾는다
     let mut wrong = |line: &str, n: usize| {
         a.changed += n;
         if a.examples.len() < 5 {
             a.examples.push(short(line));
         }
     };
-    let plain = |v: &[String]| -> Vec<String> {
-        v.iter()
-            .map(|l| without_numbers(l))
-            .filter(|l| !l.is_empty())
-            .collect()
-    };
-    let (own, added) = (plain(own), plain(added));
     let (mut i, mut k) = (0, 0);
-    for line in plain(result) {
-        if own.get(i) == Some(&line) {
+    for (r, line) in result.iter().enumerate() {
+        if fits(i, r) {
             i += 1;
-        } else if added.get(k) == Some(&line) {
+        } else if added.get(k) == Some(line) {
             k += 1;
-        } else if let Some(skip) = own[i..].iter().position(|o| *o == line) {
+        } else if let Some(to) = (i..own.len()).find(|i| fits(*i, r)) {
             // 원문의 줄이 빠졌다
-            for lost in &own[i..i + skip] {
+            for lost in &own[i..to] {
                 wrong(lost, count(lost));
             }
-            i += skip + 1;
+            i = to + 1;
         } else {
-            wrong(&line, 1);
+            wrong(line, 1);
         }
     }
     for lost in &own[i..] {
@@ -1107,6 +1227,9 @@ fn audit(own: &[String], added: &[String], result: &[String]) -> Audit {
     }
     for lost in &added[k..] {
         wrong(lost, 1);
+    }
+    if a.changed == 0 {
+        a.changed = 1;
     }
     a
 }
@@ -1159,11 +1282,15 @@ fn convert(
     blocks: &HashMap<i64, BlockIn>,
 ) -> Result<(ConvertView, Files), String> {
     let title = squash(title);
+    // 편집기는 홀로 있는 \r도 줄바꿈으로 본다
+    let text = &text.replace("\r\n", "\n").replace('\r', "\n");
     let mut b = build(text, blocks, format);
     if title.is_empty() {
         b.blanks.insert(0, "글 제목이 비었습니다".into());
     }
-    let mut own = own_lines(text, &doc::parse(text));
+    let parts = doc::parse(text);
+    let top = top_number(&parts);
+    let mut own = own_lines(text, &parts);
     let look = format
         .is_paper()
         .then(|| lay_out(&mut b, &mut own, text, &title, format, info));
@@ -1189,7 +1316,7 @@ fn convert(
             v.rich = html(&b.out, inline);
             v.preview = page(&title, &v.rich);
             v.plain = visible_lines(&v.rich).join("\n\n");
-            v.audit = audit(&own, &added(false, false), &visible_lines(&v.source));
+            v.audit = audit(&own, top, &added(false, false), &visible_lines(&v.source));
             files = pictures().collect();
             files.push((format.file().into(), v.source.clone().into_bytes()));
         }
@@ -1206,7 +1333,7 @@ fn convert(
                 );
             }
             v.preview = page("", &shown);
-            v.audit = audit(&own, &added(false, false), &visible_lines(&checked));
+            v.audit = audit(&own, top, &added(false, false), &visible_lines(&checked));
             files = pictures().collect();
             files.push((format.file().into(), v.source.clone().into_bytes()));
         }
@@ -1226,7 +1353,7 @@ fn convert(
                 yeobaek_library::extract::extract(yeobaek_library::extract::Kind::Pdf, &made.pdf)
                     .map_err(|e| format!("만든 PDF를 다시 읽어 확인하지 못했습니다: {e}"))?;
             let read: Vec<String> = read.into_iter().map(|p| p.text).collect();
-            v.audit = audit_stream(&own, &lines, &read, look.numbered);
+            v.audit = audit_stream(&own, top, &lines, &read, look.numbered);
             if !made.missing.is_empty() {
                 // 글자는 파일에 있어도 읽는 사람에게는 빈 네모다
                 v.audit.changed = v.audit.changed.max(made.missing.len());
@@ -1258,6 +1385,7 @@ fn convert(
             let made = docx::render(&title, &b.out, &b.pictures)?;
             v.audit = audit(
                 &own,
+                top,
                 &added_lines(&title, &b.out, true, false),
                 &docx::read_lines(&made)?,
             );
@@ -1269,6 +1397,10 @@ fn convert(
             );
             files = vec![(format.file().into(), made)];
         }
+    }
+    v.audit.changed += b.wrong.len();
+    for w in b.wrong.drain(..).rev() {
+        v.audit.examples.insert(0, w);
     }
     (v.changes, v.blanks, v.before) = (b.changes, b.blanks, b.before);
     Ok((v, files))
@@ -1742,7 +1874,7 @@ mod tests {
         let good = html(&build(text, &HashMap::new(), Format::Html).out, |_| {
             String::new()
         });
-        let run = |h: &str| audit(&own, &[], &visible_lines(h));
+        let run = |h: &str| audit(&own, 9, &[], &visible_lines(h));
         assert_eq!((run(&good).changed, run(&good).sentences), (0, 4));
         assert_eq!(run(&good.replace("[1]", "[7]")).changed, 0, "번호는 바뀐다");
         assert!(run(&good.replace("둘째", "두번째")).changed > 0);
@@ -1859,7 +1991,7 @@ mod tests {
         let added: Vec<String> = ["가", "•", "[1] 출처 12"].map(String::from).into();
         let run = |pages: &[&str]| {
             let pages: Vec<String> = pages.iter().map(|p| p.to_string()).collect();
-            audit_stream(&own, &added, &pages, true).changed
+            audit_stream(&own, 9, &added, &pages, true).changed
         };
         // 줄이 나뉘고 번호가 바뀌고 쪽 번호가 붙어도 같다. 쪽 번호처럼 끝나는 글도
         assert_eq!(
@@ -2101,5 +2233,163 @@ mod tests {
     fn random_markup_stays_literal_in_papers() {
         let texts: Vec<String> = messy(10, 25).iter().map(|t| t.replace('🌳', "")).collect();
         literal(texts, &PAPERS);
+    }
+
+    const EVERY: [Format; 7] = [
+        Format::Html,
+        Format::Markdown,
+        Format::Pdf,
+        Format::Docx,
+        Format::Acm,
+        Format::Ieee,
+        Format::Kcc,
+    ];
+
+    fn made(text: &str, f: Format) -> ConvertView {
+        convert(text, "제목", f, &info(), &blocks()).unwrap().0
+    }
+
+    #[test]
+    fn no_source_is_dropped_or_pointed_elsewhere() {
+        let two = "첫 주장[1]. 둘째 주장[2].\n\n[1] 위키백과, https://ko.wikipedia.org/wiki/한국\n[2] 위키백과, https://ko.wikipedia.org/wiki/일본";
+        let page = "첫 주장[1]. 둘째 주장[2].\n\n[1] 가, 12쪽, https://a.kr/x\n[2] 나, 90쪽, https://a.kr/x";
+        for t in [two, page] {
+            for f in EVERY {
+                assert_eq!(made(t, f).audit.changed, 0, "{f:?}");
+            }
+            let h = made(t, Format::Html).source;
+            assert!(h.contains("둘째 주장[2]"));
+            assert_eq!(h.matches("<li>").count(), 2, "{h}");
+        }
+        assert!(
+            made(two, Format::Html)
+                .source
+                .contains("href=\"https://ko.wikipedia.org/wiki/일본\"")
+        );
+        // 써줘가 같은 줄을 두 목록에 넣은 것은 여전히 하나로
+        let same = "가[1].\n\n[1] 에이, https://a.kr/1\n\n나[1].\n\n[1] 에이, https://a.kr/1";
+        assert_eq!(made(same, Format::Html).source.matches("<li>").count(), 1);
+    }
+
+    #[test]
+    fn brackets_without_a_source_stay_as_written() {
+        let raw = "사업 기간은 [2019-2023]이고 값은 [1,000]원, 요원 [007], 온도 [+5]도다.";
+        let listed =
+            format!("{raw} 근거다[2].\n\n[1] 에이, https://a.kr/1\n[2] 비, https://a.kr/2");
+        for f in EVERY {
+            for t in [raw, listed.as_str()] {
+                assert_eq!(made(t, f).audit.changed, 0, "{f:?}");
+            }
+        }
+        for f in [Format::Html, Format::Markdown] {
+            let s = made(&listed, f).source.replace('\\', "");
+            assert!(s.contains(raw), "{s}");
+        }
+        // 검사도 이런 대괄호를 봐주지 않는다
+        let own = own_lines(&listed, &doc::parse(&listed));
+        let bad = [own[0].replace("[2019-2023]", "[2019, 2020]")];
+        assert_ne!(audit(&own, 2, &[], &bad).changed, 0);
+    }
+
+    #[test]
+    fn half_known_citations_do_not_change_meaning() {
+        // 목록이 하나면 번호를 그대로 둔다
+        let one = "가[2]. 나[1, 9].\n\n[1] 에이, https://a.kr/1\n[2] 비, https://a.kr/2";
+        let v = made(one, Format::Html);
+        assert_eq!(v.audit.changed, 0);
+        assert!(v.source.contains("가[2]. 나[1, 9]."));
+        assert!(v.source.find("에이").unwrap() < v.source.find("비,").unwrap());
+        // 여럿이면 이을 수 없으니 잠그고 어디인지 알린다
+        let many = format!("{one}\n\n다[1].\n\n[1] 씨, https://a.kr/3");
+        for f in EVERY {
+            let a = made(&many, f).audit;
+            assert_eq!(a.changed, 1);
+            assert!(a.examples[0].starts_with("[1, 9]"), "{:?}", a.examples);
+        }
+    }
+
+    #[test]
+    fn ordinary_texts_are_not_blocked() {
+        let hyphen = "different configurations surfaces fluctuate significantly; official first-floor state-of-the-art measurements. ".repeat(12);
+        for (name, t) in [
+            ("하이픈", hyphen.as_str()),
+            (
+                "이어 붙은 글자",
+                "The office affirmed efficient flows, fjord ffl. ﬁne ﬂow",
+            ),
+            (
+                "0으로 시작하는 번호",
+                "가[01].\n\n[01] 에이, https://a.kr/1\n[02] 비, https://a.kr/2",
+            ),
+            (
+                "캡션과 같은 줄",
+                "[[블록 1]]\n\n표 1. 그늘과 햇볕의 기온\n\n27.1\n\n끝",
+            ),
+            ("홀로 있는 줄바꿈", "가나다.\r# 라마.\r\n바사."),
+            ("풀어쓴 글자", "cafe\u{301} 나무"),
+        ] {
+            for f in EVERY {
+                let a = made(t, f).audit;
+                assert_eq!(a.changed, 0, "{name} {f:?} {:?}", a.examples);
+            }
+        }
+        for t in ["C #", "##", "a\\#"] {
+            let (v, _) = convert("가", t, Format::Markdown, &info(), &blocks()).unwrap();
+            assert_eq!(v.audit.changed, 0, "{t}");
+        }
+    }
+
+    #[test]
+    fn a_failed_check_is_quick() {
+        let own: Vec<String> = (0..60)
+            .flat_map(|_| ["\u{200b}".into(), "항목".into(), "글.".into()])
+            .chain(["없는 글".into()])
+            .collect();
+        let added = vec!["•".to_string(); 60];
+        let page = ["• 항목 글. ".repeat(60)];
+        let t = std::time::Instant::now();
+        assert_ne!(audit_stream(&own, 0, &added, &page, false).changed, 0);
+        assert!(t.elapsed().as_secs() < 5);
+    }
+
+    #[test]
+    fn numbers_that_start_a_heading() {
+        let h = |t: &str| {
+            made(t, Format::Acm)
+                .changes
+                .iter()
+                .any(|c| c.contains("앞에 번호를"))
+        };
+        assert!(h("# 3 가지 이유\n\n가\n\n# 결론\n\n나"));
+        assert!(!h("# 1 서론\n\n가\n\n# 2 결론\n\n나"));
+        assert!(!h("# 1. 서론\n\n가\n\n# 결론\n\n나"));
+    }
+
+    #[test]
+    fn blind_check_finds_marked_names_and_places() {
+        let who = PaperInfo {
+            blind: true,
+            authors: vec![paper::Author {
+                name: "홍길동°".into(),
+                org: "여백대학교".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let (v, _) = convert(
+            "홍길동은 여백대학교에서 쟀다.",
+            "제목",
+            Format::Kcc,
+            &who,
+            &blocks(),
+        )
+        .unwrap();
+        for w in ["홍길동", "여백대학교"] {
+            assert!(
+                v.before.iter().any(|b| b.ends_with(&format!(": {w}"))),
+                "{:?}",
+                v.before
+            );
+        }
     }
 }

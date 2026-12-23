@@ -16,6 +16,14 @@ const EMU: f64 = 36000.0;
 
 fn esc(s: &str) -> String {
     s.chars()
+        // 세로 탭처럼 낱말을 가르는 제어 글자는 빈칸으로 남긴다
+        .map(|c| {
+            if c.is_control() && c.is_whitespace() && c != '\t' {
+                ' '
+            } else {
+                c
+            }
+        })
         // XML 1.0에 넣을 수 없는 글자. 하나만 있어도 Word가 파일을 열지 못한다
         .filter(|c| !(c.is_control() && *c != '\t') && !matches!(c, '\u{fffe}' | '\u{ffff}'))
         .fold(String::new(), |mut o, c| {
@@ -36,7 +44,7 @@ fn target(u: &str) -> Option<String> {
     let mut out = String::new();
     for (i, c) in b.iter().enumerate() {
         let hex = |n: usize| b.get(i + n).is_some_and(u8::is_ascii_hexdigit);
-        if b"\\^{}|".contains(c) || (*c == b'%' && !(hex(1) && hex(2))) {
+        if !c.is_ascii() || b"\\^{}|".contains(c) || (*c == b'%' && !(hex(1) && hex(2))) {
             out.push_str(&format!("%{c:02X}"));
         } else {
             out.push(*c as char);
@@ -94,7 +102,7 @@ impl Body {
             .map(|x| match x {
                 Span::Url(u) => self.link(&u),
                 Span::Text(t) => run(&t),
-                Span::Cite(n) => run(&cite_text(&n)),
+                Span::Cite(raw, _) => run(&raw),
             })
             .collect()
     }

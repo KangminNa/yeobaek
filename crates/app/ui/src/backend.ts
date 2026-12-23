@@ -328,9 +328,10 @@ export interface ConvertView {
   saved: string | null;
 }
 /** charts: 도표 블록 번호 → 화면이 그린 PNG(base64) */
-export const convertDoc = (format: ConvertFormat, title: string, charts: Record<number, string>, paper: PaperInfo | null, save: boolean) =>
-  invoke<ConvertView>("convert_doc", { ask: { format, title, charts, paper, save } });
-export const convertStart = () => invoke<{ title: string; paper: PaperInfo }>("convert_start");
+export const convertDoc = (format: ConvertFormat, title: string, charts: Record<number, string>, paper: PaperInfo | null, save: boolean, path: string) =>
+  invoke<ConvertView>("convert_doc", { ask: { format, title, charts, paper, save }, path });
+export const convertStart = (path: string) => invoke<{ title: string; paper: PaperInfo }>("convert_start", { path });
+export const savePaperInfo = (info: PaperInfo, path: string) => invoke<void>("save_paper_info", { info, path });
 
 // 쓸거리 추천(suggest.rs)
 
@@ -457,10 +458,11 @@ export const importSessions = () => invoke<Imported>("import_sessions");
 export const newDoc = (title: string) => invoke<string>("new_doc", { title });
 
 export const openDoc = (path: string) => invoke<Opened>("open_doc", { path });
-export const recordEdits = (edits: Edit[], idle: boolean) =>
-  invoke<Status>("record_edits", { edits, idle });
-export const resync = (text: string) => invoke<Status>("resync", { text });
-export const saveDoc = (text: string) => invoke<Status>("save_doc", { text });
+/** path: 화면이 본 글. 그사이 다른 글이 열렸으면 앱이 거절한다 */
+export const recordEdits = (edits: Edit[], idle: boolean, path: string) =>
+  invoke<Status>("record_edits", { edits, idle, path });
+export const resync = (text: string, path: string) => invoke<Status>("resync", { text, path });
+export const saveDoc = (text: string, path: string) => invoke<Status>("save_doc", { text, path });
 export const savePurpose = (kind: PurposeKind, fields: [string, string][]) =>
   invoke<{ purpose: PurposeView; status: Status }>("save_purpose", { kind, fields });
 export const initialPath = () => invoke<string | null>("initial_path");

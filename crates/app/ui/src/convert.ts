@@ -10,6 +10,8 @@ interface Hooks {
   sync: () => Promise<void>;
   /** 본문에 있는 도표 블록 */
   charts: () => backend.BlockView[];
+  /** 지금 열린 글 */
+  path: () => string;
   closed: () => void;
 }
 
@@ -28,11 +30,15 @@ function copy(plain: string, rich: string): boolean {
     if (rich) e.clipboardData?.setData("text/html", rich);
     done = !!e.clipboardData;
   };
+  // WebKit은 고른 글이 없으면 이 이벤트를 막아야 복사를 받아 준다
+  const allow = (e: Event) => e.preventDefault();
+  document.addEventListener("beforecopy", allow, true);
   document.addEventListener("copy", put, true);
   try {
     return document.execCommand("copy") && done;
   } finally {
     document.removeEventListener("copy", put, true);
+    document.removeEventListener("beforecopy", allow, true);
   }
 }
 
@@ -53,7 +59,10 @@ export function createConvert(root: HTMLElement, h: Hooks) {
   const save = el("button", { type: "button" }, "파일로 저장") as HTMLButtonElement;
   const close = el("button", { type: "button" }, "닫기") as HTMLButtonElement;
   const msg = el("p", { class: "setup-msg", "aria-live": "polite" });
-  const paper = createPaperForm(() => later());
+  const paper = createPaperForm(() => {
+    paperDirty = true;
+    later();
+  });
   root.replaceChildren(
     el(
       "div",
@@ -78,6 +87,9 @@ export function createConvert(root: HTMLElement, h: Hooks) {
   /** 늦게 온 답을 가린다 */
   let turn = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  /** 화면의 칸이 어느 글의 것인가. 불러오기 전에는 없다: 앞 글의 저자를 새 글에 쓰지 않는다 */
+  let loaded: string | null = null;
+  let paperDirty = false;
   const PAPERS = ["kcc", "ieee", "acm"];
   /** 학회 형식일 때만 저자 정보를 보낸다 */
   const info = () => (PAPERS.includes(chosen()) ? paper.value() : null);
@@ -92,6 +104,25 @@ export function createConvert(root: HTMLElement, h: Hooks) {
     paper.root.hidden = !PAPERS.includes(f);
     raw.textContent = f === "html" ? "HTML 복사" : "마크다운 복사";
     save.classList.toggle("primary", raw.hidden);
+  }
+
+  function load(path: string | null) {
+    loaded = path;
+    paperDirty = false;
+    title.readOnly = path === null;
+    paper.root.inert = path === null;
+  }
+
+  /** 고친 저자 정보를 남긴다 */
+  async function keep() {
+    if (!paperDirty || loaded === null) return;
+    paperDirty = false;
+    try {
+      await backend.savePaperInfo(paper.value(), loaded);
+    } catch (err) {
+      paperDirty = true;
+      msg.textContent = `저자 정보를 저장하지 못했습니다: ${err}`;
+    }
   }
 
   function draw(v: backend.ConvertView) {
@@ -109,6 +140,9 @@ export function createConvert(root: HTMLElement, h: Hooks) {
   }
 
   async function refresh() {
+    const path = loaded;
+    if (path === null) return;
+    void keep();
     const mine = ++turn;
     view = null;
     lock();
@@ -117,7 +151,7 @@ export function createConvert(root: HTMLElement, h: Hooks) {
       if (mine === turn) audit.textContent = "바꾸는 중…";
     }, 400);
     try {
-      const v = await backend.convertDoc(chosen(), title.value, charts, info(), false);
+      const v = await backend.convertDoc(chosen(), title.value, charts, info(), false, path);
       if (mine === turn) draw(v);
     } catch (err) {
       if (mine !== turn) return;
@@ -141,6 +175,7 @@ export function createConvert(root: HTMLElement, h: Hooks) {
   title.addEventListener("input", later);
   for (const f of formats)
     f.input.addEventListener("change", () => {
+      if (loaded === null) return lock(); // 다 불러오면 고른 형식으로 만든다
       msg.textContent = "";
       clearTimeout(timer);
       void refresh();
@@ -154,11 +189,11 @@ export function createConvert(root: HTMLElement, h: Hooks) {
     msg.textContent = copy(view.source, "") ? "복사했습니다. 그림은 파일로 저장한 폴더에 있습니다." : "복사하지 못했습니다. 파일로 저장해 주세요.";
   });
   save.addEventListener("click", async () => {
-    if (!view) return;
+    if (!view || loaded === null) return;
     const mine = turn;
     save.disabled = true;
     try {
-      const v = await backend.convertDoc(chosen(), title.value, charts, info(), true);
+      const v = await backend.convertDoc(chosen(), title.value, charts, info(), true, loaded);
       if (mine === turn) msg.textContent = `저장했습니다: ${v.saved}`;
     } catch (err) {
       if (mine === turn) msg.textContent = String(err);
@@ -168,8 +203,9 @@ export function createConvert(root: HTMLElement, h: Hooks) {
   });
 
   function hide() {
-    // 막 고친 저자 정보를 잃지 않게 한 번 더 보낸다
-    if (timer && !view && info()) void backend.convertDoc(chosen(), title.value, charts, info(), false).catch(() => {});
+    if (root.hidden) return;
+    void keep(); // 막 고친 저자 정보
+    load(null);
     turn++;
     clearTimeout(timer);
     view = null;
@@ -179,12 +215,16 @@ export function createConvert(root: HTMLElement, h: Hooks) {
   }
   close.addEventListener("click", hide);
   document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape" && !e.isComposing && !root.hidden) hide();
+    if (e.key === "Escape" && !e.isComposing && e.keyCode !== 229 && !root.hidden) hide();
   });
 
+  load(null);
   return {
+    keep,
+    close: hide,
     async show() {
       const mine = ++turn;
+      load(null);
       view = null;
       msg.textContent = "";
       audit.textContent = "바꾸는 중…";
@@ -198,7 +238,8 @@ export function createConvert(root: HTMLElement, h: Hooks) {
       charts = {};
       try {
         await h.sync();
-        const start = await backend.convertStart();
+        const path = h.path();
+        const start = await backend.convertStart(path);
         const made: Record<number, string> = {};
         for (const b of h.charts()) {
           // 하나가 안 되어도 나머지는 바꾼다. 빠진 도표는 앱이 빈칸으로 알린다
@@ -209,6 +250,7 @@ export function createConvert(root: HTMLElement, h: Hooks) {
         title.value = start.title;
         paper.set(start.paper);
         charts = made;
+        load(path);
         await refresh();
       } catch (err) {
         if (mine === turn) {

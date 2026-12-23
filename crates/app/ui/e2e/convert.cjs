@@ -114,7 +114,7 @@ const assert = require('assert');
   await page.locator('.paper-author').nth(1).locator('input').first().fill('<b>김</b>');
   await page.fill('.paper-form input[aria-label="영문 제목"]', 'Trees');
   await page.check('.paper-form input[type=checkbox]');
-  await page.waitForFunction(() => window.__calls.filter((c) => c.cmd === 'convert_doc').at(-1).args.ask.paper?.title_en === 'Trees' && window.__calls.at(-1).args.ask.paper.blind);
+  await page.waitForFunction(() => window.__calls.filter((c) => c.cmd === 'convert_doc').at(-1).args.ask.paper?.title_en === 'Trees' && window.__calls.filter((c) => c.cmd === 'convert_doc').at(-1).args.ask.paper.blind);
   const info = (await asks()).at(-1).paper;
   assert.deepStrictEqual(info.authors.map((a) => a.name), ['홍길동', '<b>김</b>']);
   await page.locator('.paper-author').first().locator('button').click();

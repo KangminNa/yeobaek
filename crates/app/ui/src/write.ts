@@ -196,7 +196,8 @@ export function createWriter(root: HTMLElement, d: WriterDeps) {
     if (p.text) box.value = "";
     if (p.sources.length) d.cardsChanged();
     draw();
-    box.focus();
+    const on = document.activeElement;
+    if (!on || on === document.body || root.contains(on)) box.focus(); // 다른 곳에서 쓰고 있으면 뺏지 않는다
   }
 
   function insert() {

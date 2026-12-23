@@ -86,8 +86,8 @@ class BlockWidget extends WidgetType {
     return box;
   }
 
-  ignoreEvent() {
-    return true;
+  ignoreEvent(e: Event) {
+    return !e.type.startsWith("drag") && e.type !== "drop"; // 블록 위에도 카드를 놓을 수 있다
   }
 }
 

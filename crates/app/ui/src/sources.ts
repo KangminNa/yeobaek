@@ -219,7 +219,7 @@ export function createSources(root: HTMLElement, closed: () => void) {
   close.addEventListener("click", hide);
   // 누른 단추가 잠기면 초점이 화면 밖(body)으로 빠지므로 문서에서 듣는다. 한글을 조합하는 중의 Esc는 조합을 그만두는 것이다
   document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape" && !e.isComposing && !root.hidden) hide();
+    if (e.key === "Escape" && !e.isComposing && e.keyCode !== 229 && !root.hidden) hide();
   });
 
   return {

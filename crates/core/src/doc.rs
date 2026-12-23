@@ -35,7 +35,8 @@ pub enum Part {
 pub enum Span {
     Text(String),
     /// `[1]`, `[1, 3]`, `[2-4]`
-    Cite(Vec<usize>),
+    /// 적은 그대로와, 읽은 번호
+    Cite(String, Vec<usize>),
     Url(String),
 }
 
@@ -74,6 +75,21 @@ pub fn citation_numbers(inner: &str) -> Option<Vec<usize>> {
     Some(out)
 }
 
+/// 숫자뿐인 대괄호 가운데 출처 번호일 수 없는 것을 거른다: `[0]`, `[+5]`, `[007]`, `[1,000]`
+fn looks_cited(inner: &str) -> bool {
+    let groups: Vec<&str> = inner.split(',').collect();
+    let thousands = groups.len() > 1
+        && groups[1..]
+            .iter()
+            .all(|g| g.len() == 3 && g.bytes().all(|b| b.is_ascii_digit()));
+    let mut numbers = inner
+        .split(|c: char| !c.is_ascii_digit())
+        .filter(|n| !n.is_empty());
+    !thousands
+        && !inner.contains('+')
+        && numbers.all(|n| !n.starts_with('0') || (n.len() == 2 && n != "00"))
+}
+
 pub fn heading(line: &str) -> Option<(usize, &str)> {
     let level = line.bytes().take_while(|b| *b == b'#').count();
     let text = line[level..].strip_prefix(' ')?.trim();
@@ -86,7 +102,8 @@ pub fn list_item(line: &str) -> Option<&str> {
         .filter(|s| !s.is_empty())
 }
 
-fn numbered(line: &str) -> Option<(usize, String)> {
+/// `[1] 글` 꼴의 출처 줄
+pub fn numbered(line: &str) -> Option<(usize, String)> {
     let (n, text) = line.trim().strip_prefix('[')?.split_once("] ")?;
     if n.is_empty() || !n.bytes().all(|b| b.is_ascii_digit()) || text.trim().is_empty() {
         return None;
@@ -185,9 +202,19 @@ fn url_len(s: &str) -> Option<usize> {
     let scheme = ["https://", "http://"]
         .into_iter()
         .find(|p| s.starts_with(p))?;
-    let end = s
-        .find(|c: char| !c.is_ascii_graphic() || "<>\"'`[]".contains(c))
+    let stop = |c: char| "<>\"'`[]".contains(c);
+    let mut end = s
+        .find(|c: char| !c.is_ascii_graphic() || stop(c))
         .unwrap_or(s.len());
+    // 백과의 주소처럼 한글이 든 주소(`…/wiki/한국`). 주소에 바로 붙은 조사(`a.kr/x를`)는 주소가 아니다
+    if s[scheme.len()..end].matches('/').count() > 1
+        && s[..end].ends_with(['/', '=', '_', '-'])
+        && s[end..].starts_with(|c: char| c.is_alphanumeric())
+    {
+        end = s
+            .find(|c: char| !(c.is_ascii_graphic() || c.is_alphanumeric()) || stop(c))
+            .unwrap_or(s.len());
+    }
     let mut url = &s[..end];
     loop {
         let cut = url.trim_end_matches(['.', ',', ';', ':', '!', '?']);
@@ -213,7 +240,9 @@ pub fn spans(line: &str) -> Vec<Span> {
         let rest = &line[i..];
         let found = if c == '[' {
             rest.find(']').and_then(|close| {
-                citation_numbers(&rest[1..close]).map(|n| (Span::Cite(n), close + 1))
+                let inner = &rest[1..close];
+                let ns = citation_numbers(inner).filter(|_| looks_cited(inner))?;
+                Some((Span::Cite(rest[..=close].to_string(), ns), close + 1))
             })
         } else if c == 'h' {
             url_len(rest).map(|n| (Span::Url(rest[..n].to_string()), n))
@@ -303,9 +332,9 @@ mod tests {
             spans("가[1]나[2, 4-5] [확인 필요] (https://a.kr/x_(y)). http://b.kr를 [ 끝"),
             [
                 Span::Text("가".into()),
-                Span::Cite(vec![1]),
+                Span::Cite("[1]".into(), vec![1]),
                 Span::Text("나".into()),
-                Span::Cite(vec![2, 4, 5]),
+                Span::Cite("[2, 4-5]".into(), vec![2, 4, 5]),
                 Span::Text(" [확인 필요] (".into()),
                 Span::Url("https://a.kr/x_(y)".into()),
                 Span::Text("). ".into()),
@@ -313,6 +342,35 @@ mod tests {
                 Span::Text("를 [ 끝".into()),
             ]
         );
+    }
+
+    #[test]
+    fn brackets_that_are_not_citations_stay_text() {
+        for t in [
+            "[1,000]",
+            "[12,345,678]",
+            "[0]",
+            "[+5]",
+            "[007]",
+            "[2019-2020-2021]",
+        ] {
+            assert_eq!(spans(t), [Span::Text(t.into())], "{t}");
+        }
+        assert_eq!(spans("[01]"), [Span::Cite("[01]".into(), vec![1])]);
+    }
+
+    #[test]
+    fn korean_addresses_are_whole() {
+        let url = |t: &str| match &spans(t)[0] {
+            Span::Url(u) => u.clone(),
+            s => panic!("{s:?}"),
+        };
+        assert_eq!(
+            url("https://ko.wikipedia.org/wiki/한국_(나라), 끝"),
+            "https://ko.wikipedia.org/wiki/한국_(나라)"
+        );
+        assert_eq!(url("https://a.kr/x를 보라"), "https://a.kr/x");
+        assert_eq!(url("https://a.kr/에서"), "https://a.kr/");
     }
 
     #[test]

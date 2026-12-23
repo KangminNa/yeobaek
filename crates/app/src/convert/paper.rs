@@ -145,10 +145,13 @@ fn roman(mut n: usize) -> String {
 
 /// 절 번호를 붙인다. 사용자가 번호를 적은 글이면 하나도 붙이지 않는다. 붙인 수를 돌려준다
 pub fn number_headings(out: &mut [Out], format: Format) -> usize {
+    // `1.`, `2.3`이나 첫 절의 `1 `. "3 가지 이유"처럼 숫자로 시작하는 제목은 번호가 아니다
     let by_hand = |t: &str| {
-        let t = t.trim_start();
-        let digits = t.trim_start_matches(|c: char| c.is_ascii_digit() || c == '.');
-        digits.len() < t.len() && digits.starts_with(' ') && t.starts_with(|c| c != '.')
+        let n = t.split_whitespace().next().unwrap_or_default();
+        n.starts_with(|c: char| c.is_ascii_digit())
+            && n.chars().all(|c| c.is_ascii_digit() || c == '.')
+            && (n == "1" || n.contains('.'))
+            && n.len() < t.trim().len()
     };
     let mut top = 3;
     let mut done = false;
@@ -489,9 +492,11 @@ pub fn check(
         let found = info
             .authors
             .iter()
-            .flat_map(|a| [&a.name, &a.name_en, &a.email])
+            .flat_map(|a| [&a.name, &a.name_en, &a.email, &a.org, &a.org_en])
+            // 발표자 표시는 이름이 아니다
+            .map(|w| w.trim_end_matches(['°', '○', '*']).trim())
             .filter(|w| w.chars().count() > 1 && low.contains(&w.to_lowercase()));
-        for w in found {
+        for w in found.collect::<std::collections::BTreeSet<_>>() {
             before.push(format!("심사용인데 본문에 저자 정보가 있습니다: {w}"));
         }
         before.push("감사의 글, 과제 번호, 자기 인용에 저자가 드러나는지 보세요".into());

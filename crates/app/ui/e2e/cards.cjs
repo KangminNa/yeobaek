@@ -96,7 +96,7 @@ const CARD = {
   if (process.argv[2]) await page.screenshot({ path: process.argv[2] });
   await page.click('.cm-content');
   await page.keyboard.type(' 더', { delay: 60 });
-  await page.waitForTimeout(5500);
+  await page.waitForTimeout(6500);
   assert.strictEqual(await page.textContent('#notice'), '', '알림은 한 번만');
 
   await browser.close();

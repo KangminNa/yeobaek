@@ -214,8 +214,6 @@ export function createSetup(root: HTMLElement, d: SetupDeps) {
     sessGo.disabled = busy || !v.library || s.found === 0;
     if (!v.library && s.found > 0) sessMsg.textContent = "서재를 먼저 골라 주세요.";
 
-    drawType(typeSaved);
-
     titleInput.disabled = titleGo.disabled = busy || !v.library;
     close.disabled = !v.library;
   }
@@ -464,7 +462,7 @@ export function createSetup(root: HTMLElement, d: SetupDeps) {
     if (v?.library) hide();
   });
   root.addEventListener("keydown", (e) => {
-    if (e.key === "Escape" && v?.library) hide();
+    if (e.key === "Escape" && !e.isComposing && e.keyCode !== 229 && v?.library) hide();
   });
 
   return {
@@ -478,6 +476,7 @@ export function createSetup(root: HTMLElement, d: SetupDeps) {
       fetchedImages = null;
       root.hidden = false;
       draw();
+      drawType(typeSaved); // draw가 부르면 적는 중인 이름이 지워진다
       const anthropic = v.keys.find((k) => k.provider === "anthropic");
       (anthropic?.source === "missing" ? keyRows.get("anthropic")!.input : close).focus();
       void loadChoices();

@@ -57,6 +57,8 @@ export function cardDrop(drop: (card: DraggedCard, pos: number, x: number, y: nu
     bar?.remove();
     bar = null;
   };
+  // 카드는 패널에서 끌려 오므로 끝남도 편집기 밖에서 온다
+  document.addEventListener("dragend", hide);
   const at = (view: EditorView, e: DragEvent) => view.posAtCoords({ x: e.clientX, y: e.clientY }) ?? view.state.doc.length;
   return EditorView.domEventHandlers({
     dragover(e, view) {
@@ -88,10 +90,6 @@ export function cardDrop(drop: (card: DraggedCard, pos: number, x: number, y: nu
       if (card) drop(card, at(view, e), e.clientX, e.clientY);
       return true;
     },
-    dragend() {
-      hide();
-      return false;
-    },
   });
 }
 
@@ -105,6 +103,7 @@ export function closeKindMenu() {
 /** 놓은 자리 옆에 종류 칸을 띄운다. 고르면 `pick`, Esc나 바깥을 누르면 아무것도 하지 않는다 */
 export function openKindMenu(x: number, y: number, kinds: BlockKind[], pick: (k: BlockKind) => void) {
   closeKindMenu();
+  const from = document.activeElement;
   const box = document.createElement("div");
   box.className = "drop-menu";
   box.setAttribute("role", "menu");
@@ -129,7 +128,11 @@ export function openKindMenu(x: number, y: number, kinds: BlockKind[], pick: (k:
     if (e.key === "Escape") {
       e.preventDefault();
       closeKindMenu();
+      if (from instanceof HTMLElement) from.focus();
     }
+  });
+  box.addEventListener("focusout", (e) => {
+    if (menu === box && e.relatedTarget instanceof Node && !box.contains(e.relatedTarget)) closeKindMenu();
   });
   box.style.left = `${Math.round(Math.min(x, window.innerWidth - 220))}px`;
   box.style.top = `${Math.round(Math.min(y + 8, window.innerHeight - 60))}px`;

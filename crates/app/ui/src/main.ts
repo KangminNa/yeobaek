@@ -54,6 +54,10 @@ let lastInput = 0;
 let idleSent = true;
 let dirty = false;
 let opened = false;
+/** 편집기에 보이는 글 */
+let docPath = "";
+/** 다른 글을 여는 중. 그동안 쓴 글은 어느 쪽에도 남지 않으므로 받지 않는다 */
+let opening = false;
 let purpose: backend.PurposeView | null = null;
 /** 대화 */
 let turns: backend.Turn[] = [];
@@ -189,14 +193,18 @@ const NOTICE_MS = 5000;
 let noticedAt = 0;
 /** 지금 알림이 기록 실패인가. 다시 되면 바로 지운다 */
 let recordFailed = false;
+/** 그사이 기록이 지나갔다. 시간이 되면 지운다 */
+let noticeStale = false;
 
 async function flush(idleAt: number | null) {
   if (!opened || (queue.length === 0 && idleAt === null)) return;
   const batch = queue;
+  const path = docPath;
   queue = [];
   try {
-    const st = await backend.recordEdits(batch, idleAt !== null);
-    if (st.out_of_sync) await backend.resync(view.state.doc.toString());
+    const st = await backend.recordEdits(batch, idleAt !== null, path);
+    if (path === docPath && st.out_of_sync) await backend.resync(view.state.doc.toString(), path);
+    if (path !== docPath) return; // 그사이 다른 글을 열었다
     if (st.now) renderNow($("now"), st.now);
     if (st.cards) renderCards($("cards"), st.cards);
     if (st.predictions) renderPredictions($("predictions"), $("predict-status"), st.predictions);
@@ -211,8 +219,10 @@ async function flush(idleAt: number | null) {
     const waiting = idleAt !== null ? takeNotice() : "";
     // 기록은 1초마다 돈다. 방금 뜬 다른 알림을 읽기 전에 지우지 않는다
     if (waiting || recordFailed || Date.now() - noticedAt >= NOTICE_MS) notice(waiting);
+    else noticeStale = true;
     recordFailed = false;
   } catch (e) {
+    if (path !== docPath) return;
     queue = batch.concat(queue); // 다음에 다시 보낸다
     notice(`기록 실패: ${e}`);
     recordFailed = true;
@@ -220,7 +230,9 @@ async function flush(idleAt: number | null) {
 }
 
 setInterval(() => {
+  if (opening) return;
   const now = Date.now();
+  if (noticeStale && now - noticedAt >= NOTICE_MS) notice("");
   if (!idleSent && now - lastInput >= IDLE_MS) {
     idleSent = true;
     void flush(now).then(autosave);
@@ -239,11 +251,17 @@ async function openPicked() {
 
 async function openPath(path: string) {
   if (dirty && !confirm("저장하지 않은 내용이 있습니다. 그래도 열까요?")) return;
-  await flush(null);
+  if (opening) return;
+  opening = true;
+  shield();
   try {
+    await flush(null);
     const doc = await backend.openDoc(path);
+    convert.close(); // 앞 글의 변환 화면
     writer?.close();
     opened = true;
+    openSeq += 1;
+    docPath = doc.path;
     queue = [];
     closeKindMenu();
     view.setState(newState(doc.text));
@@ -262,8 +280,9 @@ async function openPath(path: string) {
     $("purpose-edit").hidden = false;
     $("reading-section").hidden = false;
     $("suggest-section").hidden = false;
+    opening = false;
+    shield();
     await refreshReading();
-    openSeq += 1;
     await refreshSuggest();
     asking = false;
     turns = doc.chat.turns;
@@ -279,6 +298,12 @@ async function openPath(path: string) {
     view.focus();
   } catch (e) {
     notice(`열지 못했습니다: ${e}`);
+  } finally {
+    if (opening) {
+      opening = false;
+      shield();
+      if (opened) view.focus();
+    }
   }
 }
 
@@ -322,10 +347,11 @@ async function save(): Promise<boolean> {
   if (seq !== openSeq) return false; // 그사이 다른 글을 열었다
   const doc = view.state.doc;
   try {
-    await backend.saveDoc(doc.toString());
+    await backend.saveDoc(doc.toString(), docPath);
     if (seq === openSeq && view.state.doc === doc) setDirty(false);
     return true;
   } catch (e) {
+    if (seq !== openSeq) return false;
     notice(`저장하지 못했습니다: ${e}`);
     return false;
   }
@@ -334,7 +360,7 @@ async function save(): Promise<boolean> {
 /** 입력이 멈추면 자동으로 저장한다. 앱이 갑자기 꺼져도 멈춘 때까지 쓴 글은 파일에 남는다.
  * 한글을 조합하는 중이면(글자가 아직 확정되지 않음) 이번에는 건너뛴다 */
 async function autosave() {
-  if (!opened || !dirty || view.composing) return;
+  if (!opened || opening || !dirty || view.composing) return;
   await save();
 }
 
@@ -342,6 +368,7 @@ async function autosave() {
  * 저장하지 못했을 때만 묻는다(저장하지 않고 닫을지). 써줘 미리보기는 본문이 아니므로 버린다 */
 async function beforeClose() {
   await backend.closeAck().catch(() => undefined);
+  await convert.keep();
   await flush(null);
   const saved = !dirty || (await save());
   if (saved || confirm("글을 저장하지 못했습니다. 저장하지 않고 닫을까요?")) await backend.closeNow();
@@ -419,7 +446,7 @@ async function sendQuestion() {
   }
   showChat(contextItems);
   void refreshContext();
-  box.focus();
+  if (canFocus()) box.focus();
 }
 
 // 글만 읽으면(11-2)
@@ -464,12 +491,11 @@ async function readDraft() {
     const v = await backend.readDraft();
     readingBusy = false;
     if (seq === openSeq) showReading(v);
+    else await refreshReading(); // 새 글의 단추를 풀어 준다
   } catch (e) {
     readingBusy = false;
-    if (seq === openSeq) {
-      notice(`읽히지 못했습니다: ${e}`);
-      await refreshReading();
-    }
+    if (seq === openSeq) notice(`읽히지 못했습니다: ${e}`);
+    await refreshReading();
   }
 }
 
@@ -779,6 +805,7 @@ function setDirty(d: boolean) {
 
 function notice(s: string) {
   noticedAt = s ? Date.now() : 0;
+  noticeStale = false;
   $("notice").textContent = s;
 }
 
@@ -877,10 +904,22 @@ window.addEventListener("beforeunload", (e) => {
 
 createLibrary($("library"), { notice });
 
+/** 덮는 화면이 열려 있거나 글을 여는 동안 뒤의 화면에 글쇠와 초점이 가지 않게 막는다 */
+function shield() {
+  const over = ["setup", "sources", "convert"].some((id) => !$(id).hidden);
+  for (const e of document.querySelectorAll<HTMLElement>("header, main, #write, #ask-ai")) e.inert = over || opening;
+}
+const covers = new MutationObserver(shield);
+for (const id of ["setup", "sources", "convert"]) covers.observe($(id), { attributes: true, attributeFilter: ["hidden"] });
+
+/** 늦게 온 답이 다른 곳에서 쓰고 있는 초점을 뺏지 않게: 초점이 아무 데도 없을 때만 옮긴다 */
+const canFocus = () => !document.activeElement || document.activeElement === document.body;
+
 const setup = createSetup($("setup"), {
   openPath,
   closed: () => {
     modelLists = null; // 키나 모델을 바꿨을 수 있다
+    shield();
     if (opened) view.focus();
   },
 });
@@ -895,10 +934,17 @@ const convert = createConvert($("convert"), {
     findMarkers(view.state.doc)
       .map(([, , id]) => blockUI.get(id)?.view)
       .filter((v): v is backend.BlockView => !!v?.data && v.kind === "chart"),
-  closed: () => $("convert-open").focus(),
+  path: () => docPath,
+  closed: () => {
+    shield();
+    $("convert-open").focus();
+  },
 });
 $("convert-open").addEventListener("click", () => void convert.show());
-const sources = createSources($("sources"), () => $("sources-open").focus());
+const sources = createSources($("sources"), () => {
+  shield();
+  $("sources-open").focus();
+});
 $("sources-open").addEventListener("click", () => void sources.show());
 $("settings").addEventListener("click", () => void showSetup());
 async function showSetup() {
