@@ -205,6 +205,7 @@ impl Session {
             .recent_events(&[kind::READ_DONE], 20)
             .map_err(err)?
             .into_iter()
+            .rev() // 오래된 것부터 온다. 마지막 읽기를 보인다
             .filter_map(|e| {
                 let v: serde_json::Value = serde_json::from_str(&e.data).ok()?;
                 let reading: Reading = serde_json::from_value(v.get("reading")?.clone()).ok()?;
@@ -357,6 +358,12 @@ mod tests {
         assert!(gist.own && gist.text.starts_with("긴 문맥을"));
         assert!(v.fit.has_topic);
         assert!(v.fit.covered.contains(&"문맥".to_string()), "{:?}", v.fit);
+
+        // 다시 읽히면 새 읽기가 보인다
+        let p = s.begin_reading(22).unwrap();
+        let got = proxy().read(&p.req, &mut NoUsage);
+        let v = s.finish_reading(&p, &got, "2026-12-23", 25).unwrap();
+        assert_eq!(v.done.unwrap().at, 25);
 
         // 고쳐 쓰면 낡았다고 알리고, 사라진 구절은 자리가 없다
         let end = s.tracker.doc().encode_utf16().count();

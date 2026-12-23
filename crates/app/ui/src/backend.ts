@@ -297,6 +297,22 @@ export interface ReadingView {
   min_chars: number;
 }
 
+// 쓸거리 추천(suggest.rs)
+
+/** 추천의 근거. 모델의 글이 아니라 앱이 보낸 재료다 */
+export interface SuggestBasis {
+  kind: "purpose" | "missing" | "paragraph" | "here" | "card" | "library" | "pin";
+  title: string;
+  text: string;
+  range: [number, number] | null;
+}
+export interface SuggestView {
+  done: { at: number; model: string } | null;
+  items: { event: number; index: number; what: string; why: string; basis: SuggestBasis[] }[];
+  /** 추천할 수 없는 까닭 */
+  short: string | null;
+}
+
 export interface ProviderKey {
   provider: string;
   name: string;
@@ -422,6 +438,13 @@ export const reviewView = () => invoke<ReviewView>("review_view");
 /** 맥락 없는 모델에게 본문만 읽힌다(사용자가 부를 때만) */
 export const readDraft = () => invoke<ReadingView>("read_draft");
 export const readingView = () => invoke<ReadingView>("reading_view");
+/** 쓸거리를 추천받는다(사용자가 부를 때) */
+export const suggestNow = () => invoke<SuggestView>("suggest_now");
+export const suggestView = () => invoke<SuggestView>("suggest_view");
+export const dismissSuggestion = (event: number, index: number) => invoke<SuggestView>("dismiss_suggestion", { event, index });
+/** 멈추면 저절로 추천할지 */
+export const setSuggesting = (on: boolean) => invoke<void>("set_suggesting", { on });
+export const onSuggested = (f: (note: CollectedNote) => void) => listen<CollectedNote>("suggested", (e) => f(e.payload));
 export const predictionsView = () => invoke<PredictView>("predictions_view");
 /** 검토가 끝났다는 알림(added: 반박이나 견딤을 받은 주장 수) */
 export const onReviewed = (f: (note: CollectedNote) => void) =>

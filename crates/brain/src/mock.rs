@@ -319,6 +319,42 @@ impl Brain for MockBrain {
         })
     }
 
+    /// 쓸거리 추천: 마지막 두 재료와 첫 재료에서. 일부러 섞는다: 끝맺은 문장, 없는 번호(→ 버림)
+    fn suggest(
+        &mut self,
+        req: &crate::suggest::SuggestRequest,
+    ) -> Result<crate::suggest::SuggestMade, BrainError> {
+        use crate::suggest::{RawSuggestion, SuggestDraft, SuggestMade};
+        self.calls += 1;
+        let n = req.materials.len();
+        let word = |i: usize| {
+            let kw = yeobaek_core::keyword::keywords(&req.materials[i].text);
+            kw.first().cloned().unwrap_or_else(|| "이 부분".into())
+        };
+        let raw = |what: String, basis: Vec<i64>| RawSuggestion {
+            what,
+            why: "본문에서 아직 다루지 않았다".into(),
+            basis,
+        };
+        let mut items = vec![
+            raw("이 추천은 끝맺은 문장이다".into(), vec![1]),
+            raw("없는 재료에 기댄 추천".into(), vec![n as i64 + 5]),
+        ];
+        if n > 0 {
+            let turn = req.already.len() + 1;
+            items.push(raw(format!("{} 사례 {turn}", word(n - 1)), vec![n as i64]));
+            items.push(raw(format!("왜 {}인가? ({turn})", word(0)), vec![1]));
+        }
+        Ok(SuggestMade {
+            draft: SuggestDraft { items },
+            usage: Usage {
+                input: char_len(&req.draft) as u64,
+                output: 60,
+                ..Default::default()
+            },
+        })
+    }
+
     /// 자료원 관리: 이름이 말에 있으면 뒤따르는 낱말로 짐작한다. 일부러 섞는다: 없는 자료원(→ 버림)
     fn manage(
         &mut self,

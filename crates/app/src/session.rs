@@ -117,6 +117,10 @@ pub struct Session {
     pub(crate) reviewing: bool,
     /// 마지막으로 검토를 보낸 때
     pub(crate) last_review: Option<u64>,
+    /// 멈추면 저절로 쓸거리를 추천한다
+    pub(crate) suggesting: bool,
+    /// 마지막으로 추천을 부른 때
+    pub(crate) last_suggest: Option<u64>,
     /// 새로 예측한 주제: 서재에서 찾아 묶을 것. 앱이 가져간다([`Session::take_predicted_due`])
     pub(crate) predicted_due: Vec<crate::library::LibraryAsk>,
 }
@@ -181,6 +185,8 @@ impl Session {
             marks: load_marks(&store),
             reviewing: false,
             last_review: None,
+            suggesting: false,
+            last_suggest: None,
             predicted_due: Vec::new(),
             session: None,
             prov: Provenance::unknown(text),

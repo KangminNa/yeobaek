@@ -62,6 +62,12 @@ pub mod kind {
     pub const READ: &str = "read";
     /// 글만 읽기 답(거른 읽기, 걸러 낸 글) 또는 실패(오류 종류 이름). `read`에 요청 번호
     pub const READ_DONE: &str = "read_done";
+    /// 쓸거리 추천을 부름(저절로인지, 재료 수)
+    pub const SUGGEST: &str = "suggest";
+    /// 추천 답(확인을 지난 것, 버린 것) 또는 실패(오류 종류 이름). `suggest`에 요청 번호
+    pub const SUGGESTED: &str = "suggested";
+    /// 추천을 치움(`suggested` 번호와 차례)
+    pub const SUGGEST_OFF: &str = "suggest_off";
 }
 
 const SCHEMA: &str = r#"

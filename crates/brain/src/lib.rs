@@ -30,6 +30,7 @@ pub mod reading;
 pub mod reference;
 pub mod scholar;
 pub mod sources;
+pub mod suggest;
 pub mod verify;
 pub mod wire;
 
@@ -322,6 +323,15 @@ pub trait Brain: Send {
     fn read(&mut self, _req: &reading::ReadRequest) -> Result<reading::ReadMade, BrainError> {
         Err(BrainError::Unavailable(
             "이 두뇌는 글을 읽지 않습니다".into(),
+        ))
+    }
+    /// 쓸거리 추천. 밖에서는 확인까지 하는 [`suggest::suggest`]로 부른다
+    fn suggest(
+        &mut self,
+        _req: &suggest::SuggestRequest,
+    ) -> Result<suggest::SuggestMade, BrainError> {
+        Err(BrainError::Unavailable(
+            "이 두뇌는 쓸거리를 추천하지 않습니다".into(),
         ))
     }
     /// 말로 자료원 관리. 제안만 낸다. 밖에서는 [`manage::manage`]로 부른다

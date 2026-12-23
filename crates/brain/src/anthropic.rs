@@ -581,6 +581,22 @@ impl Brain for AnthropicBrain {
         })
     }
 
+    fn suggest(
+        &mut self,
+        req: &crate::suggest::SuggestRequest,
+    ) -> Result<crate::suggest::SuggestMade, BrainError> {
+        use crate::suggest;
+        let (text, usage) = self.structured(
+            suggest::SUGGEST_SYSTEM,
+            suggest::suggest_message(req),
+            suggest::suggest_schema(),
+        )?;
+        Ok(suggest::SuggestMade {
+            draft: suggest::parse_suggest(&text)?,
+            usage,
+        })
+    }
+
     fn manage(
         &mut self,
         req: &crate::manage::ManageRequest,
@@ -842,6 +858,20 @@ mod tests {
             sent["messages"][0]["content"],
             json!("<draft>\n본문 한 줄\n</draft>")
         );
+    }
+
+    /// 쓸거리 추천: 도구 없이 번호 붙인 재료만
+    #[test]
+    fn suggesting_sends_numbered_materials_without_tools() {
+        use crate::suggest::{suggest, tests::request};
+        let text = r#"{"items":[{"what":"그늘과 기온 측정값","why":"원인을 짐작으로만 적었다","basis":[4]}]}"#;
+        let (url, server) = serve_once(200, message(text, "end_turn"));
+        let got = suggest(&mut brain(&url), &request(), &Default::default()).unwrap();
+        let sent = server.join().unwrap();
+        assert_eq!(got.items.len(), 1, "{:?}", got.dropped);
+        assert!(got.usage.output > 0);
+        assert!(sent.get("tools").is_none());
+        assert!(sent["messages"][0].to_string().contains("[4] (모은 자료)"));
     }
 
     /// 자료원 관리: 도구 없이, 목록과 말만. 답은 제안으로 온다

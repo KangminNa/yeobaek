@@ -606,4 +606,29 @@ mod tests {
         let p = ask("한겨레 신문도 등록해 줘");
         assert!(p.changes.is_empty() && !p.note.is_empty());
     }
+
+    /// 진짜 CLI로 쓸거리 추천. `cargo test -p yeobaek-brain real_cli_suggest -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn real_cli_suggest() {
+        use crate::suggest::{MaterialKind, suggest, tests::request};
+        let model = std::env::var("YEOBAEK_CLI_MODEL").unwrap_or_else(|_| "haiku".into());
+        let mut b = Engine(Cli::new(model));
+        let mut req = request();
+        for turn in 1..=2 {
+            let s = suggest(&mut b, &req, &Default::default()).unwrap();
+            println!("{turn}: {:#?}\n버림 {:?}", s.items, s.dropped);
+            assert!(!s.items.is_empty());
+            if turn == 1 {
+                assert!(
+                    s.items
+                        .iter()
+                        .flat_map(|i| &i.basis)
+                        .any(|m| m.kind == MaterialKind::Card),
+                    "모아 두고 쓰지 않은 자료를 짚지 못했다"
+                );
+            }
+            req.already.extend(s.items.into_iter().map(|i| i.what));
+        }
+    }
 }

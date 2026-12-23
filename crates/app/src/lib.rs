@@ -11,6 +11,7 @@ pub mod review;
 pub mod session;
 pub mod setup;
 pub mod sources;
+pub mod suggest;
 pub mod talk;
 pub mod write;
 
@@ -70,6 +71,8 @@ struct AppState {
     close_acked: AtomicBool,
     /// 검토 보기를 켰다(앱 전체. 다른 글을 열어도 그대로)
     reviewing: AtomicBool,
+    /// 멈추면 저절로 쓸거리를 추천한다. 화면이 알려 줄 때까지는 꺼져 있다
+    suggesting: AtomicBool,
 }
 
 impl AppState {
@@ -145,6 +148,14 @@ impl Lane {
         req: &yeobaek_brain::reading::ReadRequest,
     ) -> Result<Routed<yeobaek_brain::reading::Reading>, BrainError> {
         self.with(|p| p.read(req, &mut NoUsage))
+    }
+
+    /// 쓸거리 추천(사용자가 눌렀을 때)
+    fn suggest(
+        &self,
+        req: &yeobaek_brain::suggest::SuggestRequest,
+    ) -> Result<Routed<yeobaek_brain::suggest::Suggestions>, BrainError> {
+        self.with(|p| p.suggest(req, false, &mut NoUsage))
     }
 
     /// 말로 자료원 관리. 제안만 받는다
@@ -669,6 +680,7 @@ fn open_doc(path: PathBuf, app: AppHandle, state: State<'_, AppState>) -> Result
     }
     let opened = Session::open(&path).and_then(|(mut session, text)| {
         session.set_reviewing(state.reviewing.load(Ordering::SeqCst));
+        session.suggesting = state.suggesting.load(Ordering::SeqCst);
         let opened = Opened {
             review: session.review_view()?,
             predictions: session.predictions_view()?,
@@ -949,7 +961,7 @@ fn record_edits(
     state: State<'_, AppState>,
 ) -> Result<Status, String> {
     let c = clock();
-    let (mut status, pending, due, review) = with_session(&state, |s| {
+    let (mut status, pending, due, review, suggest) = with_session(&state, |s| {
         let mut status = s.record(&edits, idle.then_some(c))?;
         let pending = if idle {
             s.take_collect(c, state.collector.hold(&today()))?
@@ -966,7 +978,12 @@ fn record_edits(
         } else {
             None
         };
-        Ok((status, pending, s.take_library_due(), review))
+        let suggest = if idle {
+            s.take_suggest(c, state.collector.suggest_hold(&today()))?
+        } else {
+            None
+        };
+        Ok((status, pending, s.take_library_due(), review, suggest))
     })?;
     // 서재 카드는 모델 없이 바로 만든다(색인이 바쁘면 이번은 건너뛴다)
     if let Some(ask) = &due
@@ -1009,10 +1026,78 @@ fn record_edits(
     if let Some(p) = pending {
         spawn_collect(app.clone(), state.collector.clone(), p);
     }
+    if let Some(p) = suggest {
+        spawn_suggest(app.clone(), state.collector.clone(), p);
+    }
     if let Some(r) = review {
         spawn_review(app, state.collector.clone(), r);
     }
     Ok(status)
+}
+
+/// 쓸거리 추천을 받는다. 사용자가 눌렀을 때. 대화 두뇌로 부르고 하루 한도에 걸지 않는다
+#[tauri::command]
+async fn suggest_now(app: AppHandle) -> Result<suggest::SuggestView, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let pending = with_session(&state, |s| s.begin_suggest(clock(), false))?;
+        let result = state.chat.suggest(&pending.req);
+        with_session(&state, |s| {
+            if s.path() != pending.path {
+                return Err("그사이 다른 글을 열어 추천을 버렸습니다".into());
+            }
+            s.finish_suggest(&pending, &result, Some(&today()), now_ms())
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn suggest_view(state: State<'_, AppState>) -> Result<suggest::SuggestView, String> {
+    with_session(&state, |s| s.suggest_view())
+}
+
+#[tauri::command]
+fn dismiss_suggestion(
+    event: i64,
+    index: usize,
+    state: State<'_, AppState>,
+) -> Result<suggest::SuggestView, String> {
+    with_session(&state, |s| s.dismiss_suggestion(event, index, now_ms()))
+}
+
+/// "멈추면 저절로"를 켜고 끈다. 켜도 바로 부르지 않고 다음 멈춤을 기다린다
+#[tauri::command]
+fn set_suggesting(on: bool, state: State<'_, AppState>) -> Result<(), String> {
+    state.suggesting.store(on, Ordering::SeqCst);
+    if let Some(s) = state.session.lock().map_err(|e| e.to_string())?.as_mut() {
+        s.suggesting = on;
+    }
+    Ok(())
+}
+
+/// 잠금 밖에서 추천을 부르고, 끝나면 세션을 다시 잠가 결과를 넣는다
+fn spawn_suggest(app: AppHandle, collector: Arc<Collector>, p: suggest::PendingSuggest) {
+    if !collector.start_suggest() {
+        return;
+    }
+    std::thread::spawn(move || {
+        let result = collector.suggest(&p.req, &today());
+        let state = app.state::<AppState>();
+        let added = state.session.lock().ok().and_then(|mut guard| {
+            let s = guard.as_mut().filter(|s| s.path() == p.path)?;
+            s.finish_suggest(&p, &result, None, now_ms()).ok()
+        });
+        collector.finish_suggest();
+        let _ = app.emit(
+            "suggested",
+            CollectedNote {
+                added: added.map_or(0, |v| v.items.len()),
+                error: result.err().map(|e| format!("쓸거리 추천: {e}")),
+            },
+        );
+    });
 }
 
 /// 검토 보기를 켜고 끈다. 켜면 바로 한 번 검토한다(쉬는 시간을 보지 않는다)
@@ -1292,6 +1377,7 @@ pub fn run() {
             closing: AtomicU64::new(0),
             close_acked: AtomicBool::new(false),
             reviewing: AtomicBool::new(false),
+            suggesting: AtomicBool::new(false),
         })
         .on_window_event(|window, event| {
             // 저장하지 않은 글을 묻지 않고 버리지 않는다: 닫기 전에 화면에 저장을 부탁한다
@@ -1379,6 +1465,10 @@ pub fn run() {
             close_ack,
             close_now,
             close_cancel,
+            suggest_now,
+            suggest_view,
+            dismiss_suggestion,
+            set_suggesting,
             set_review,
             review_view,
             predictions_view,

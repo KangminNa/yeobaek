@@ -224,6 +224,23 @@ impl Proxy {
         finish(self.chat.as_ref(), reading, &usage, sink)
     }
 
+    /// 쓸거리 추천. `auto`면 자동 수집 두뇌, 아니면(사용자가 눌렀으면) 대화 두뇌
+    pub fn suggest(
+        &mut self,
+        req: &crate::suggest::SuggestRequest,
+        auto: bool,
+        sink: &mut dyn UsageSink,
+    ) -> Result<Routed<crate::suggest::Suggestions>, BrainError> {
+        let brain = if auto {
+            self.auto.as_mut()
+        } else {
+            self.chat.as_mut()
+        };
+        let got = crate::suggest::suggest(brain, req, &self.guard)?;
+        let usage = got.usage;
+        finish(brain, got, &usage, sink)
+    }
+
     /// 말로 자료원 관리. 대화 두뇌로 부르고 제안만 돌려준다
     pub fn manage(
         &mut self,

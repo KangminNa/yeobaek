@@ -33,6 +33,7 @@ import {
   renderTurns,
 } from "./panel";
 import { renderReading } from "./reading";
+import { renderSuggest } from "./suggest";
 import { claimMarks, setClaimMarks } from "./review-mark";
 import { CARD_MIME, cardDrop, closeKindMenu, type DraggedCard, encodeCard, kindsFor, openKindMenu } from "./card-drop";
 import { applyEditor } from "./editor-style";
@@ -199,6 +200,7 @@ async function flush(idleAt: number | null) {
     if (st.review) showReview(st.review);
     // 읽힌 뒤로 글이 바뀌었는지, 주장 자리가 그대로인지 멈출 때 다시 본다(모델 호출 없음)
     if (idleAt !== null && !readingBusy) void refreshReading();
+    if (idleAt !== null) void refreshSuggest();
     notice(idleAt !== null ? takeNotice() : "");
   } catch (e) {
     queue = batch.concat(queue); // 다음에 다시 보낸다
@@ -248,8 +250,10 @@ async function openPath(path: string) {
     showPurpose(doc.purpose);
     $("purpose-edit").hidden = false;
     $("reading-section").hidden = false;
+    $("suggest-section").hidden = false;
     await refreshReading();
     openSeq += 1;
+    await refreshSuggest();
     asking = false;
     turns = doc.chat.turns;
     excluded = new Set();
@@ -458,6 +462,80 @@ async function readDraft() {
 }
 
 $("reading-go").addEventListener("click", () => void readDraft());
+
+// 다음에 쓸 것(쓸거리 추천)
+/** 멈추면 저절로 추천. 이 컴퓨터에 남긴다. 끄지 않았으면 켜져 있다 */
+const SUGGEST_KEY = "yeobaek.suggest";
+const suggestAuto = $("suggest-auto") as HTMLInputElement;
+suggestAuto.checked = localStorage.getItem(SUGGEST_KEY) !== "0";
+let suggestBusy = false;
+
+async function sendSuggesting() {
+  try {
+    await backend.setSuggesting(suggestAuto.checked);
+  } catch (e) {
+    notice(`저절로 추천을 바꾸지 못했습니다: ${e}`);
+  }
+}
+suggestAuto.addEventListener("change", () => {
+  localStorage.setItem(SUGGEST_KEY, suggestAuto.checked ? "1" : "0");
+  void sendSuggesting();
+});
+void sendSuggesting(); // 앱은 화면이 알려 줄 때까지 저절로 추천하지 않는다
+
+function showSuggest(v: backend.SuggestView) {
+  const go = $("suggest-go") as HTMLButtonElement;
+  renderSuggest($("suggest"), $("suggest-status"), go, v, {
+    jump: ([from, to]) => {
+      const end = view.state.doc.length;
+      view.dispatch({ selection: { anchor: Math.min(from, end), head: Math.min(to, end) }, scrollIntoView: true });
+      view.focus();
+    },
+    dismiss: (event, index) => {
+      const seq = openSeq;
+      backend
+        .dismissSuggestion(event, index)
+        .then((next) => seq === openSeq && showSuggest(next))
+        .catch((e) => notice(`치우지 못했습니다: ${e}`));
+    },
+  });
+  if (suggestBusy) {
+    go.disabled = true;
+    go.textContent = "고르는 중…";
+  }
+}
+
+async function refreshSuggest() {
+  if (!opened) return;
+  const seq = openSeq;
+  try {
+    const v = await backend.suggestView();
+    if (seq === openSeq && v) showSuggest(v);
+  } catch {
+    // 다음 멈춤에 다시 그린다
+  }
+}
+
+$("suggest-go").addEventListener("click", async () => {
+  if (!opened || suggestBusy) return;
+  const seq = openSeq;
+  suggestBusy = true;
+  const go = $("suggest-go") as HTMLButtonElement;
+  go.disabled = true;
+  go.textContent = "고르는 중…";
+  $("suggest-status").textContent = "목적, 본문, 모은 자료, 서재에서 찾은 조각을 대화 모델에 보냅니다.";
+  try {
+    await flush(null);
+    const v = await backend.suggestNow();
+    suggestBusy = false;
+    if (seq === openSeq) showSuggest(v);
+  } catch (e) {
+    suggestBusy = false;
+    if (seq === openSeq) notice(`추천받지 못했습니다: ${e}`);
+  }
+  if (seq !== openSeq) await refreshSuggest();
+  else if ($("suggest-go").textContent === "고르는 중…") await refreshSuggest();
+});
 
 /** 검토 보기를 그린다: 패널 "반박"과 여백의 점. 끄면 둘 다 지운다 */
 function showReview(v: backend.ReviewView) {
@@ -714,6 +792,15 @@ void backend
     } catch {
       // 다음 멈춤에 다시 그린다
     }
+    notice(takeNotice());
+  })
+  .catch(() => undefined);
+
+void backend
+  .onSuggested(async (note) => {
+    if (note.error) pendingNotice = note.error;
+    if (!opened || !isIdle()) return; // 다음 멈춤에 그린다
+    await refreshSuggest();
     notice(takeNotice());
   })
   .catch(() => undefined);

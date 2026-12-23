@@ -12,6 +12,7 @@ use std::sync::{Mutex, RwLock};
 use yeobaek_brain::config::Config;
 use yeobaek_brain::proxy::{Proxy, Routed, UsageSink};
 use yeobaek_brain::scholar::Checker;
+use yeobaek_brain::suggest::{SuggestRequest, Suggestions};
 use yeobaek_brain::{BrainError, Gathered, Judged, ReviewRequest, Usage};
 use yeobaek_store::{Store, UsageRow};
 
@@ -25,6 +26,8 @@ pub struct Collector {
     busy: AtomicBool,
     /// 검토(반박)가 돌고 있다. 수집과 따로 센다(두뇌 연결은 함께 쓰므로 실제 호출은 하나씩 간다)
     reviewing: AtomicBool,
+    /// 저절로 하는 쓸거리 추천이 돌고 있다
+    suggesting: AtomicBool,
     /// 자동 수집을 멈춘 이유
     stopped: Mutex<Option<String>>,
 }
@@ -47,6 +50,7 @@ impl Collector {
             usage: Mutex::new(usage),
             busy: AtomicBool::new(false),
             reviewing: AtomicBool::new(false),
+            suggesting: AtomicBool::new(false),
             stopped: Mutex::new(stopped),
         }
     }
@@ -96,6 +100,43 @@ impl Collector {
                 day,
             };
             proxy.review(req, &mut sink)
+        })();
+        if let Err(e @ BrainError::Unauthorized) = &result {
+            self.stop(e.to_string());
+        }
+        result
+    }
+
+    /// 지금 저절로 추천하면 안 되는 이유. 하루 한도와 멈춘 이유는 자동 수집과 같이 본다
+    pub fn suggest_hold(&self, day: &str) -> Option<String> {
+        if self.suggesting.load(Ordering::SeqCst) {
+            return Some("busy".into());
+        }
+        self.hold(day).filter(|h| h != "busy")
+    }
+
+    pub fn start_suggest(&self) -> bool {
+        !self.suggesting.swap(true, Ordering::SeqCst)
+    }
+
+    pub fn finish_suggest(&self) {
+        self.suggesting.store(false, Ordering::SeqCst);
+    }
+
+    /// 저절로 하는 쓸거리 추천. 자동 수집 두뇌와 하루 한도를 쓴다. 세션 잠금 밖에서 부른다
+    pub fn suggest(
+        &self,
+        req: &SuggestRequest,
+        day: &str,
+    ) -> Result<Routed<Suggestions>, BrainError> {
+        let result = (|| {
+            let mut guard = self.connected()?;
+            let proxy = guard.as_mut().expect("연결했다");
+            let mut sink = DaySink {
+                usage: &self.usage,
+                day,
+            };
+            proxy.suggest(req, true, &mut sink)
         })();
         if let Err(e @ BrainError::Unauthorized) = &result {
             self.stop(e.to_string());

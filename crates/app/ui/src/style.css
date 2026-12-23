@@ -314,3 +314,8 @@ ul.predictions { list-style: none; padding: 0; margin: 0; }
 .source-plan { overflow-wrap: anywhere; }
 .source-plan ul { margin: 8px 0; padding-left: 18px; }
 .source-plan li { margin: 6px 0; }
+ul.suggestions, ul.suggest-basis { list-style: none; padding: 0; margin: 0; }
+.suggestion { padding: 10px 0; border-top: 1px solid var(--rule); overflow-wrap: anywhere; }
+.suggestion:first-child { border-top: 0; }
+.suggestion p { margin: 0 0 4px; }
+.suggest-basis li { margin: 3px 0; font-size: 12px; line-height: 1.5; color: var(--muted); }

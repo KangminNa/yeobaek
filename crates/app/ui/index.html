@@ -28,6 +28,12 @@
           <h2>지금</h2>
           <div id="now"><p class="muted">글을 열면 진행 과정이 여기에 정리됩니다.</p></div>
         </section>
+        <section id="suggest-section" hidden>
+          <h2>다음에 쓸 것 <button id="suggest-go" type="button" class="link">추천받기</button></h2>
+          <p id="suggest-status" class="muted small"></p>
+          <div id="suggest"></div>
+          <label class="muted small" title="입력이 멈췄을 때, 10분에 한 번까지, 글이나 모은 자료가 늘었을 때만. 자동 수집의 모델과 하루 한도를 씁니다"><input id="suggest-auto" type="checkbox" /> 멈추면 저절로 추천</label>
+        </section>
         <section id="block-section" hidden>
           <h2>블록</h2>
           <div id="block"></div>
