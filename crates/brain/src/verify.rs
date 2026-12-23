@@ -25,6 +25,9 @@ const MAX_REDIRECTS: usize = 5;
 pub(crate) const MIN_QUOTE_CHARS: usize = 8;
 pub(crate) const MAX_QUOTE_CHARS: usize = 400;
 
+/// 쪽이 열리지 않은 까닭의 머리말
+pub(crate) const NOT_OPEN: &str = "링크가 열리지 않습니다";
+
 pub struct Verifier {
     client: Client,
     allow_local: bool,
@@ -86,10 +89,10 @@ impl SourceCheck for Verifier {
             .client
             .get(url)
             .send()
-            .map_err(|e| format!("링크가 열리지 않습니다 ({})", short(&e)))?;
+            .map_err(|e| format!("{NOT_OPEN} ({})", short(&e)))?;
         let status = resp.status();
         if !status.is_success() {
-            return Err(format!("링크가 열리지 않습니다 (HTTP {})", status.as_u16()));
+            return Err(format!("{NOT_OPEN} (HTTP {})", status.as_u16()));
         }
         let ctype = resp
             .headers()

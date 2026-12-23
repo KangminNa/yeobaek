@@ -14,6 +14,9 @@ use serde::{Deserialize, Serialize};
 
 pub const CROSSREF: &str = "crossref";
 pub const ARXIV: &str = "arxiv";
+pub const WIKIPEDIA: &str = "wikipedia";
+pub const OPENLIBRARY: &str = "openlibrary";
+pub const WORLDBANK: &str = "worldbank";
 
 /// 여백에 들어 있는 자료원
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -25,7 +28,7 @@ pub struct Info {
     pub home: &'static str,
 }
 
-pub const BUILTIN: [Info; 2] = [
+pub const BUILTIN: [Info; 5] = [
     Info {
         id: CROSSREF,
         name: "Crossref",
@@ -38,10 +41,44 @@ pub const BUILTIN: [Info; 2] = [
         about: "물리·수학·컴퓨터 과학 등의 논문 초고. 아직 심사 전인 글도 있습니다.",
         home: "https://arxiv.org",
     },
+    Info {
+        id: WIKIPEDIA,
+        name: "위키백과",
+        about: "백과사전(한국어, 영어). 뜻과 배경을 볼 때 좋습니다. 누구나 고칠 수 있으니 중요한 사실은 그 글이 댄 원래 출처도 보세요.",
+        home: "https://ko.wikipedia.org",
+    },
+    Info {
+        id: OPENLIBRARY,
+        name: "Open Library",
+        about: "책 목록(제목, 지은이, 처음 나온 해). 책의 본문은 찾지 않습니다. 한국어 책은 적습니다.",
+        home: "https://openlibrary.org",
+    },
+    Info {
+        id: WORLDBANK,
+        name: "세계은행 통계",
+        about: "나라별 인구, 출산율, 경제, 교육, 의료 등 자주 쓰는 지표 15가지의 최근 값.",
+        home: "https://data.worldbank.org",
+    },
 ];
 
 pub fn info(id: &str) -> Option<&'static Info> {
     BUILTIN.iter().find(|s| s.id == id)
+}
+
+/// 이 주소가 어느 자료원의 쪽인가(백과, 책, 통계). 논문 주소는 [`crate::scholar::paper_id`]가 본다
+pub fn of_page(url: &str) -> Option<&'static str> {
+    let url = reqwest::Url::parse(url.trim()).ok()?;
+    let host = url.host_str()?.trim_end_matches('.').to_ascii_lowercase();
+    [
+        ("wikipedia.org", WIKIPEDIA),
+        ("openlibrary.org", OPENLIBRARY),
+        ("worldbank.org", WORLDBANK),
+        ("arxiv.org", ARXIV),
+        ("crossref.org", CROSSREF),
+    ]
+    .into_iter()
+    .find(|(d, _)| host == *d || host.strip_suffix(d).is_some_and(|h| h.ends_with('.')))
+    .map(|(_, id)| id)
 }
 
 pub const PER_DAY: (u32, u32) = (1, 1000);
@@ -233,6 +270,20 @@ mod tests {
         }
         assert_eq!(r.today(ARXIV).unwrap(), Tally::default());
         assert!(r.config(CROSSREF).on, "적히지 않은 것은 기본값(켜짐)");
+    }
+
+    #[test]
+    fn pages_belong_to_their_source() {
+        assert_eq!(
+            of_page("https://ko.m.wikipedia.org/wiki/x"),
+            Some(WIKIPEDIA)
+        );
+        assert_eq!(
+            of_page("https://OpenLibrary.org/works/OL1W"),
+            Some(OPENLIBRARY)
+        );
+        assert_eq!(of_page("https://notwikipedia.org/"), None);
+        assert_eq!(of_page("https://wikipedia.org.evil.example/"), None);
     }
 
     /// 하루 횟수는 찾기만 막는다. 실패한 찾기도 센다

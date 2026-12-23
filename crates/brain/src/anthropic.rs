@@ -24,6 +24,7 @@ use anthropic::{ApiErrorKind, CallError, Client};
 use serde_json::json;
 
 use crate::keys::{KeyStore, Secret};
+use crate::reference::{self, Entry, Finder, INDICATORS, Place, References};
 use crate::scholar::{self, Indexes, Paper, Scholar};
 use crate::{
     AskRequest, Brain, BrainError, CollectPacket, Collected, Made, MakeRequest, Reply,
@@ -42,6 +43,10 @@ pub const MAX_PAPER_SEARCHES: usize = 4;
 const PAPERS_PER_SEARCH: usize = 6;
 /// 학술 검색 도구 이름
 pub const PAPER_TOOL: &str = "search_papers";
+/// 백과·책 찾기, 통계 도구 이름. 둘을 합쳐 한 호출에 [`MAX_REFERENCE_SEARCHES`]번
+pub const REFERENCE_TOOL: &str = "search_references";
+pub const STATISTICS_TOOL: &str = "get_statistics";
+pub const MAX_REFERENCE_SEARCHES: usize = 4;
 
 pub struct AnthropicBrain {
     client: Client,
@@ -50,17 +55,26 @@ pub struct AnthropicBrain {
     rt: tokio::runtime::Runtime,
     /// 학술 색인(2등급). 있으면 수집과 찾아 쓰기에 `search_papers` 도구를 준다
     scholar: Option<Arc<dyn Scholar>>,
+    /// 백과·책·통계
+    finder: Option<Arc<dyn Finder>>,
 }
 
 impl AnthropicBrain {
     /// 키체인에 여백이 넣은 키가 있으면 그것을, 없으면 SDK가 환경에서 찾은 것을 쓴다.
     /// 키체인을 열지 못해도 환경으로 간다(터미널, 개발용)
     pub fn connect(model: impl Into<String>, keys: &dyn KeyStore) -> Result<Self, BrainError> {
-        Ok(Self::with_client(client(keys)?, model)?.with_scholar(Arc::new(Indexes::new()?)))
+        Ok(Self::with_client(client(keys)?, model)?
+            .with_scholar(Arc::new(Indexes::new()?))
+            .with_finder(Arc::new(References::new()?)))
     }
 
     pub fn with_scholar(mut self, scholar: Arc<dyn Scholar>) -> Self {
         self.scholar = Some(scholar);
+        self
+    }
+
+    pub fn with_finder(mut self, finder: Arc<dyn Finder>) -> Self {
+        self.finder = Some(finder);
         self
     }
 
@@ -70,6 +84,22 @@ impl AnthropicBrain {
             // 모두 껐거나 오늘 횟수를 다 썼으면 도구를 주지 않는다
             Some(s) if s.ready() => params.add_tool(paper_tool()),
             _ => params,
+        };
+        let params = match &self.finder {
+            Some(f) => {
+                let places = f.places();
+                let params = if places.is_empty() {
+                    params
+                } else {
+                    params.add_tool(reference_tool(&places))
+                };
+                if f.statistics_ready() {
+                    params.add_tool(statistics_tool())
+                } else {
+                    params
+                }
+            }
+            None => params,
         };
         params.add_tool(WebSearchTool20260318::new().max_uses(MAX_SEARCHES))
     }
@@ -86,6 +116,7 @@ impl AnthropicBrain {
             effort: EffortLevel::Medium,
             rt,
             scholar: None,
+            finder: None,
         })
     }
 
@@ -221,6 +252,7 @@ impl AnthropicBrain {
             sources,
             seen: found.seen,
             papers: found.papers,
+            entries: found.entries,
             usage: found.usage,
             ..Default::default()
         })
@@ -240,6 +272,7 @@ impl AnthropicBrain {
             next,
             seen: found.seen,
             papers: found.papers,
+            entries: found.entries,
             usage: found.usage,
         })
     }
@@ -252,6 +285,8 @@ impl AnthropicBrain {
     fn search(&mut self, mut params: MessageCreateParams) -> Result<Searched, BrainError> {
         let mut seen = Vec::new();
         let mut papers: Vec<Paper> = Vec::new();
+        let mut entries: Vec<Entry> = Vec::new();
+        let mut reference_searches = 0;
         let mut total = Usage::default();
         let mut resumes = 0;
         let mut paper_searches = 0;
@@ -273,6 +308,7 @@ impl AnthropicBrain {
                     message,
                     seen,
                     papers,
+                    entries,
                     usage: total,
                 });
             }
@@ -280,7 +316,10 @@ impl AnthropicBrain {
             let (count, limit) = if message.stop_reason == Some(StopReason::PauseTurn) {
                 (&mut resumes, MAX_RESUMES)
             } else {
-                (&mut tool_rounds, MAX_PAPER_SEARCHES + 1)
+                (
+                    &mut tool_rounds,
+                    MAX_PAPER_SEARCHES + MAX_REFERENCE_SEARCHES + 1,
+                )
             };
             if *count >= limit {
                 return Err(BrainError::Malformed(
@@ -295,30 +334,46 @@ impl AnthropicBrain {
                     let ContentBlock::ToolUse(t) = block else {
                         continue;
                     };
-                    let reply = if t.name != PAPER_TOOL {
-                        Err(format!("모르는 도구입니다: {}", t.name))
-                    } else if paper_searches >= MAX_PAPER_SEARCHES {
-                        Err("학술 검색 한도에 닿았습니다. 찾은 것으로 답하세요".to_string())
-                    } else {
-                        paper_searches += 1;
-                        self.find_papers(t.input["query"].as_str().unwrap_or(""))
+                    let reply: Result<String, String> = match t.name.as_str() {
+                        PAPER_TOOL if paper_searches >= MAX_PAPER_SEARCHES => {
+                            Err("학술 검색 한도에 닿았습니다. 찾은 것으로 답하세요".into())
+                        }
+                        PAPER_TOOL => {
+                            paper_searches += 1;
+                            self.find_papers(t.input["query"].as_str().unwrap_or(""))
+                                .map(|found| {
+                                    let out = scholar::results_for_brain(&found);
+                                    for p in found {
+                                        see(&mut seen, p.url());
+                                        if !papers.iter().any(|k| k.id == p.id) {
+                                            papers.push(p);
+                                        }
+                                    }
+                                    out
+                                })
+                        }
+                        REFERENCE_TOOL | STATISTICS_TOOL
+                            if reference_searches >= MAX_REFERENCE_SEARCHES =>
+                        {
+                            Err("찾기 한도에 닿았습니다. 찾은 것으로 답하세요".into())
+                        }
+                        name @ (REFERENCE_TOOL | STATISTICS_TOOL) => {
+                            reference_searches += 1;
+                            self.find_entries(name, &t.input).map(|found| {
+                                let out = reference::results_for_brain(&found);
+                                for e in found {
+                                    see(&mut seen, e.url.clone());
+                                    if !entries.contains(&e) {
+                                        entries.push(e);
+                                    }
+                                }
+                                out
+                            })
+                        }
+                        other => Err(format!("모르는 도구입니다: {other}")),
                     };
                     let block = match reply {
-                        Ok(found) => {
-                            for p in &found {
-                                let url = p.url();
-                                if !seen.contains(&url) {
-                                    seen.push(url);
-                                }
-                                if !papers.iter().any(|k| k.id == p.id) {
-                                    papers.push(p.clone());
-                                }
-                            }
-                            ContentBlockParam::tool_result(
-                                t.id.clone(),
-                                scholar::results_for_brain(&found),
-                            )
-                        }
+                        Ok(out) => ContentBlockParam::tool_result(t.id.clone(), out),
                         Err(why) => {
                             let mut r = ContentBlockParam::tool_result(t.id.clone(), why);
                             if let ContentBlockParam::ToolResult(tr) = &mut r {
@@ -347,12 +402,29 @@ impl AnthropicBrain {
         let scholar = self.scholar.as_ref().ok_or("학술 색인을 쓸 수 없습니다")?;
         scholar.search(query, PAPERS_PER_SEARCH)
     }
+
+    fn find_entries(&self, tool: &str, input: &serde_json::Value) -> Result<Vec<Entry>, String> {
+        let finder = self.finder.as_ref().ok_or("자료원을 쓸 수 없습니다")?;
+        let get = |k: &str| input[k].as_str().unwrap_or("");
+        if tool == STATISTICS_TOOL {
+            return finder.statistics(get("indicator"), get("country"));
+        }
+        let place = Place::parse(get("where")).ok_or("찾을 곳이 목록에 없습니다")?;
+        finder.search(place, get("query"))
+    }
+}
+
+fn see(seen: &mut Vec<String>, url: String) {
+    if !seen.contains(&url) {
+        seen.push(url);
+    }
 }
 
 struct Searched {
     message: Message,
     seen: Vec<String>,
     papers: Vec<Paper>,
+    entries: Vec<Entry>,
     usage: Usage,
 }
 
@@ -372,6 +444,51 @@ fn paper_tool() -> Tool {
     Tool::new(PAPER_TOOL, schema).description(
         "학술 색인에서 논문을 찾는다. 결과의 url, 제목, 연도, 학술지, 초록을 준다. \
          철회된 논문은 빠져 있다. 논문을 출처로 쓸 때는 결과의 url을 그대로 쓰고, quote는 초록에서 그대로 옮긴다."
+            .to_string(),
+    )
+}
+
+/// 백과·책 찾기. 지금 켜진 곳만 고를 수 있다
+fn reference_tool(places: &[Place]) -> Tool {
+    let names: Vec<&str> = places.iter().map(|p| p.name()).collect();
+    let schema = ToolInputSchema::from_raw(json!({
+        "type": "object",
+        "properties": {
+            "where": { "type": "string", "enum": names },
+            "query": {
+                "type": "string",
+                "maxLength": 120,
+                "description": "찾을 말: 낱말 몇 개. 사용자 글의 문장을 그대로 넣지 않는다"
+            }
+        },
+        "required": ["where", "query"]
+    }));
+    Tool::new(REFERENCE_TOOL, schema).description(
+        "백과(wikipedia_ko, wikipedia_en)나 책 목록(books)을 찾는다. 결과의 url, 제목, 글(text)을 준다. \
+         백과는 뜻과 배경에 쓰고 quote는 text의 구절을 그대로 옮긴다. \
+         책은 제목·지은이·처음 나온 해만 있으니 읽어 볼 책을 알릴 때만 쓰고 내용을 짐작하지 않는다. quote는 text 한 줄을 그대로 옮긴다."
+            .to_string(),
+    )
+}
+
+/// 나라별 통계
+fn statistics_tool() -> Tool {
+    let ids: Vec<&str> = INDICATORS.iter().map(|(id, _)| *id).collect();
+    let names: Vec<String> = INDICATORS
+        .iter()
+        .map(|(id, name)| format!("{id} {name}"))
+        .collect();
+    let schema = ToolInputSchema::from_raw(json!({
+        "type": "object",
+        "properties": {
+            "indicator": { "type": "string", "enum": ids, "description": names.join(", ") },
+            "country": { "type": "string", "description": "ISO 부호 세 글자(KOR, USA). 세계 전체는 WLD" }
+        },
+        "required": ["indicator", "country"]
+    }));
+    Tool::new(STATISTICS_TOOL, schema).description(
+        "세계은행의 나라별 통계(값이 있는 최근 10년)를 준다. text는 한 줄에 한 해다. \
+         quote는 쓸 해의 줄 전체를 그대로 옮긴다."
             .to_string(),
     )
 }
@@ -980,6 +1097,89 @@ mod tests {
             "https://arxiv.org/abs/2307.03172"
         );
         assert_eq!(papers["papers"][0]["year"], 2023);
+    }
+
+    struct FakeFinder;
+
+    impl Finder for FakeFinder {
+        fn places(&self) -> Vec<Place> {
+            vec![Place::Books]
+        }
+        fn statistics_ready(&self) -> bool {
+            true
+        }
+        fn search(&self, _: Place, _: &str) -> Result<Vec<Entry>, String> {
+            Err("꺼 둔 자료원입니다".into())
+        }
+        fn statistics(&self, indicator: &str, country: &str) -> Result<Vec<Entry>, String> {
+            assert_eq!((indicator, country), ("SP.POP.TOTL", "KOR"));
+            Ok(vec![reference::tests::population()])
+        }
+    }
+
+    /// 백과·책·통계 도구: 켜진 곳만 고르게 주고, 찾은 기록은 확인까지 이어진다(통계 한 줄을 옮긴 카드가 남는다)
+    #[test]
+    fn collect_uses_statistics_and_checks_them() {
+        let call = |id: &str, name: &str, input: Value| json!({ "type": "tool_use", "id": id, "name": name, "input": input });
+        let ask = turn(
+            vec![
+                call(
+                    "t1",
+                    "get_statistics",
+                    json!({ "indicator": "SP.POP.TOTL", "country": "KOR" }),
+                ),
+                call(
+                    "t2",
+                    "search_references",
+                    json!({ "where": "books", "query": "q" }),
+                ),
+                call(
+                    "t3",
+                    "search_references",
+                    json!({ "where": "어딘가", "query": "q" }),
+                ),
+            ],
+            "tool_use",
+            None,
+        );
+        let url = "https://data.worldbank.org/indicator/SP.POP.TOTL?locations=KR";
+        let card = |summary: &str, quote: &str| {
+            json!({ "kind": "evidence", "about": "인구", "summary": summary,
+            "sources": [{ "title": "x", "url": url, "quote": quote }] })
+        };
+        let cards = json!({ "cards": [
+            card("2023년 인구는 51,712,619명", "Korea, Rep., Population, total, 2023: 51712619"),
+            card("인구가 많다", "Korea, Rep., Population, total, 2020: 51712619"),
+        ] });
+        let done = turn(
+            vec![json!({ "type": "text", "text": cards.to_string() })],
+            "end_turn",
+            None,
+        );
+        let (base, server) = serve_seq(vec![(200, ask), (200, done)]);
+        let mut b = brain(&base).with_finder(Arc::new(FakeFinder));
+        let check = scholar::Checker::standard(false).unwrap();
+        let got = crate::collect(
+            &mut b,
+            &CollectPacket::default(),
+            "",
+            &Default::default(),
+            &check,
+        )
+        .unwrap();
+        let sent = server.join().unwrap();
+        assert_eq!(sent[0]["tools"][0]["name"], "search_references");
+        assert_eq!(
+            sent[0]["tools"][0]["input_schema"]["properties"]["where"]["enum"],
+            json!(["books"])
+        );
+        assert_eq!(sent[0]["tools"][1]["name"], "get_statistics");
+        let results = &sent[1]["messages"][2]["content"];
+        assert!(results[0]["is_error"].is_null());
+        assert_eq!(results[1]["is_error"], true);
+        assert_eq!(results[2]["is_error"], true);
+        assert_eq!((got.kept.len(), got.dropped.len()), (1, 1), "{got:?}");
+        assert!(got.kept[0].sources[0].title.starts_with("The World Bank"));
     }
 
     /// 학술 검색 한도를 넘으면 오류 결과로 답한다(색인을 더 찾지 않는다)

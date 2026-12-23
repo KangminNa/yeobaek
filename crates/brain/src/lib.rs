@@ -18,12 +18,14 @@ pub mod config;
 pub mod engine;
 #[cfg(test)]
 mod fake_http;
+mod fetch;
 pub mod google;
 pub mod keys;
 pub mod mock;
 pub mod openai;
 pub mod proxy;
 pub mod reading;
+pub mod reference;
 pub mod scholar;
 pub mod sources;
 pub mod verify;
@@ -105,6 +107,8 @@ pub struct Made {
     pub failures: Vec<SourceFailure>,
     /// 학술 색인에서 찾은 논문(확인할 때 다시 묻지 않게)
     pub papers: Vec<scholar::Paper>,
+    /// 백과·책·통계에서 찾은 기록
+    pub entries: Vec<reference::Entry>,
     pub usage: Usage,
 }
 
@@ -217,6 +221,8 @@ pub struct Collected {
     pub seen: Vec<String>,
     /// 학술 색인에서 찾은 논문(확인할 때 다시 묻지 않게)
     pub papers: Vec<scholar::Paper>,
+    /// 백과·책·통계에서 찾은 기록
+    pub entries: Vec<reference::Entry>,
     /// 곧 다룰 주제 예측
     pub next: Vec<NextDraft>,
     pub usage: Usage,
@@ -366,6 +372,9 @@ pub trait SourceCheck {
 
     /// 이번 호출의 학술 검색 결과. 확인할 때 색인에 다시 묻지 않게 기억해 둔다
     fn known(&self, _papers: &[scholar::Paper]) {}
+
+    /// 이번 호출에서 백과·책·통계로 찾은 기록
+    fn known_entries(&self, _entries: &[reference::Entry]) {}
 }
 
 /// 확인을 통과한 출처에 대해 알게 된 것
@@ -424,6 +433,7 @@ pub fn collect(
 ) -> Result<Gathered, BrainError> {
     let reply = brain.collect(packet)?;
     check.known(&reply.papers);
+    check.known_entries(&reply.entries);
     let seen: Vec<String> = reply.seen.iter().map(|u| seen_key(u)).collect();
     let mut out = Gathered {
         usage: reply.usage,
@@ -620,6 +630,7 @@ pub fn make(
         made.text = unchecked_citations(&renumber(made.text.trim(), &[]), &[]);
     } else {
         check.known(&made.papers);
+        check.known_entries(&made.entries);
         let seen: Vec<String> = made.seen.iter().map(|u| seen_key(u)).collect();
         // 두뇌 번호(1부터) → 새 번호(1부터), 버리면 None
         let mut map: Vec<Option<usize>> = Vec::new();

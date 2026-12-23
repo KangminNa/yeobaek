@@ -99,6 +99,7 @@ impl<B: Backend> Brain for Engine<B> {
             next,
             seen: raw.seen,
             papers: Vec::new(),
+            entries: Vec::new(),
             usage: raw.usage,
         })
     }

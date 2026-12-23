@@ -321,7 +321,12 @@ async fn check_source(id: String) -> Result<Vec<sources::SourceView>, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let shared = yeobaek_brain::sources::shared();
         shared.allow(&id, yeobaek_brain::sources::Call::Lookup)?;
-        yeobaek_brain::scholar::probe(&id)?;
+        use yeobaek_brain::sources::{ARXIV, CROSSREF};
+        if [ARXIV, CROSSREF].contains(&id.as_str()) {
+            yeobaek_brain::scholar::probe(&id)?;
+        } else {
+            yeobaek_brain::reference::probe(&id)?;
+        }
         sources::view(&shared)
     })
     .await

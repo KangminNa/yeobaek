@@ -112,6 +112,7 @@ impl Brain for MockBrain {
             cards,
             seen: vec![page, ahead],
             papers: Vec::new(),
+            entries: Vec::new(),
             next: vec![NextDraft {
                 topic: "위치 인코딩".into(),
                 why: "목적에 있는데 아직 다루지 않았습니다.".into(),

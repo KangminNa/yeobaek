@@ -11,22 +11,20 @@
 //! 색인에는 사용자의 글을 보내지 않는다. 두뇌가 정한 검색어와 논문 번호만 간다.
 
 use std::collections::HashMap;
-use std::io::Read;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use regex::Regex;
 use reqwest::Url;
-use reqwest::blocking::Client;
 use serde::Serialize;
 use serde_json::Value;
 
+use crate::fetch::Fetch;
+use crate::reference::Entry;
 use crate::sources::{self, Call, Registry};
 use crate::verify::{Verifier, comparable, html_text};
 use crate::{BrainError, Confirmed, SourceCheck};
 
-const TIMEOUT: Duration = Duration::from_secs(15);
-const MAX_BYTES: u64 = 4 * 1024 * 1024;
 /// 두뇌에게 돌려주는 초록 길이
 const ABSTRACT_CHARS: usize = 1_500;
 
@@ -35,8 +33,6 @@ pub const ARXIV: &str = "https://export.arxiv.org";
 /// 색인이 정한 간격: Crossref 공개 풀은 1초에 5번(동시에 하나), arXiv API는 3초에 한 번
 const CROSSREF_GAP: Duration = Duration::from_millis(250);
 const ARXIV_GAP: Duration = Duration::from_secs(3);
-/// 429(너무 잦음)면 한 번만 다시 묻는다. 기다림은 `Retry-After`를 따르되 이만큼까지
-const MAX_RETRY_WAIT: Duration = Duration::from_secs(5);
 
 /// 논문 번호
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize)]
@@ -209,34 +205,12 @@ pub trait Scholar: Send + Sync {
     }
 }
 
-/// 429: 이만큼 기다리라는 답
-struct Busy(Duration);
-
 /// Crossref + arXiv
 pub struct Indexes {
-    client: Client,
-    crossref: String,
-    arxiv: String,
-    /// 색인마다 다음에 물어도 되는 때. 같은 색인 주소면 앱 안의 모든 `Indexes`가 함께 쓴다
-    /// (두뇌의 학술 검색과 출처 확인이 따로 만든 것이라도 같은 색인을 한꺼번에 두드리지 않게)
-    crossref_next: Arc<Mutex<Instant>>,
-    arxiv_next: Arc<Mutex<Instant>>,
+    crossref: Fetch,
+    arxiv: Fetch,
     /// 켜고 끄기, 하루 횟수, 장부
     sources: Arc<Registry>,
-}
-
-/// 색인 주소 → 다음에 물어도 되는 때
-fn gate(base: &str) -> Arc<Mutex<Instant>> {
-    static GATES: std::sync::OnceLock<Mutex<HashMap<String, Arc<Mutex<Instant>>>>> =
-        std::sync::OnceLock::new();
-    let mut gates = GATES
-        .get_or_init(Default::default)
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    gates
-        .entry(base.to_string())
-        .or_insert_with(|| Arc::new(Mutex::new(Instant::now())))
-        .clone()
 }
 
 impl Indexes {
@@ -250,95 +224,24 @@ impl Indexes {
     }
 
     fn with(crossref: &str, arxiv: &str, sources: Arc<Registry>) -> Result<Self, BrainError> {
-        let client = Client::builder()
-            .timeout(TIMEOUT)
-            .user_agent(concat!("yeobaek-scholar/", env!("CARGO_PKG_VERSION")))
-            .build()
-            .map_err(|e| BrainError::Unavailable(e.to_string()))?;
         Ok(Self {
-            client,
-            crossref: crossref.trim_end_matches('/').into(),
-            arxiv: arxiv.trim_end_matches('/').into(),
-            crossref_next: gate(crossref.trim_end_matches('/')),
-            arxiv_next: gate(arxiv.trim_end_matches('/')),
+            crossref: Fetch::new(crossref, CROSSREF_GAP)?,
+            arxiv: Fetch::new(arxiv, ARXIV_GAP)?,
             sources,
         })
     }
 
-    /// 색인이 정한 간격을 지켜 묻는다(잠금이 곧 "한 번에 하나"). 429면 한 번 기다렸다 다시 묻는다.
-    /// 본문을 돌려준다. 404는 `Ok(None)`
-    fn get(&self, url: Url) -> Result<Option<String>, String> {
-        let arxiv = self.arxiv != self.crossref && url.as_str().starts_with(&self.arxiv);
-        let (next, gap) = if arxiv {
-            (&self.arxiv_next, ARXIV_GAP)
-        } else {
-            (&self.crossref_next, CROSSREF_GAP)
-        };
-        let mut next = next.lock().map_err(|_| "색인 잠금".to_string())?;
-        let mut retried = false;
-        loop {
-            let now = Instant::now();
-            if *next > now {
-                std::thread::sleep(*next - now);
-            }
-            let result = self.get_once(url.clone());
-            *next = Instant::now() + gap;
-            match result {
-                Err(Busy(wait)) if !retried => {
-                    retried = true;
-                    *next = Instant::now() + wait.min(MAX_RETRY_WAIT).max(gap);
-                }
-                Err(Busy(_)) => return Err("색인이 바쁩니다(HTTP 429)".into()),
-                Ok(r) => return r,
-            }
-        }
-    }
-
-    fn get_once(&self, url: Url) -> Result<Result<Option<String>, String>, Busy> {
-        let resp = match self.client.get(url).send() {
-            Ok(r) => r,
-            Err(e) if e.is_timeout() => return Ok(Err("시간 초과".into())),
-            Err(_) => return Ok(Err("연결 실패".into())),
-        };
-        let status = resp.status();
-        if status.as_u16() == 429 {
-            let wait = resp
-                .headers()
-                .get(reqwest::header::RETRY_AFTER)
-                .and_then(|v| v.to_str().ok())
-                .and_then(|v| v.trim().parse::<u64>().ok())
-                .map(Duration::from_secs)
-                .unwrap_or(Duration::from_secs(1));
-            return Err(Busy(wait));
-        }
-        if status.as_u16() == 404 {
-            return Ok(Ok(None));
-        }
-        if !status.is_success() {
-            return Ok(Err(format!("HTTP {}", status.as_u16())));
-        }
-        let mut body = Vec::new();
-        if resp.take(MAX_BYTES).read_to_end(&mut body).is_err() {
-            return Ok(Err("답을 끝까지 받지 못했습니다".into()));
-        }
-        Ok(Ok(Some(String::from_utf8_lossy(&body).into_owned())))
-    }
-
-    fn crossref_url(&self, path: &str) -> Result<Url, String> {
-        Url::parse(&format!("{}{path}", self.crossref)).map_err(|e| e.to_string())
-    }
-
-    fn arxiv_url(&self) -> Result<Url, String> {
-        Url::parse(&format!("{}/api/query", self.arxiv)).map_err(|e| e.to_string())
-    }
-
     fn crossref_lookup(&self, doi: &str) -> Result<Option<Paper>, String> {
-        let mut url = self.crossref_url("/works/")?;
+        let mut url = self.crossref.url("/works/")?;
         url.path_segments_mut()
             .map_err(|_| "주소".to_string())?
             .pop_if_empty()
             .push(doi);
-        let Some(body) = self.get(url).map_err(|e| format!("Crossref: {e}"))? else {
+        let Some(body) = self
+            .crossref
+            .get(url)
+            .map_err(|e| format!("Crossref: {e}"))?
+        else {
             return Ok(None);
         };
         let v: Value = serde_json::from_str(&body).map_err(|_| "Crossref: 답을 읽지 못했습니다")?;
@@ -346,11 +249,12 @@ impl Indexes {
     }
 
     fn crossref_search(&self, query: &str, n: usize) -> Result<Vec<Paper>, String> {
-        let mut url = self.crossref_url("/works")?;
+        let mut url = self.crossref.url("/works")?;
         url.query_pairs_mut()
             .append_pair("query.bibliographic", query)
             .append_pair("rows", &(n * 2).to_string());
         let body = self
+            .crossref
             .get(url)
             .map_err(|e| format!("Crossref: {e}"))?
             .unwrap_or_default();
@@ -362,7 +266,7 @@ impl Indexes {
     }
 
     fn arxiv_query(&self, pairs: &[(&str, &str)]) -> Result<Vec<Paper>, String> {
-        let mut url = self.arxiv_url()?;
+        let mut url = self.arxiv.url("/api/query")?;
         {
             let mut q = url.query_pairs_mut();
             for (k, v) in pairs {
@@ -370,6 +274,7 @@ impl Indexes {
             }
         }
         let body = self
+            .arxiv
             .get(url)
             .map_err(|e| format!("arXiv: {e}"))?
             .unwrap_or_default();
@@ -628,6 +533,9 @@ pub struct Checker {
     web: Verifier,
     scholar: Arc<dyn Scholar>,
     cache: Mutex<HashMap<PaperId, Option<Paper>>>,
+    /// 이번 호출에서 백과·책·통계로 찾은 기록(주소 → 기록)
+    entries: Mutex<HashMap<String, Entry>>,
+    sources: Arc<Registry>,
 }
 
 impl Checker {
@@ -645,8 +553,27 @@ impl Checker {
         Self {
             web,
             scholar,
-            cache: Mutex::new(HashMap::new()),
+            cache: Mutex::default(),
+            entries: Mutex::default(),
+            sources: sources::shared(),
         }
+    }
+
+    /// 웹 쪽 확인. 자료원의 쪽이면(두뇌가 웹 검색으로 찾은 것도) 켜고 끄기를 따르고 장부에 센다
+    fn page(&self, url: &str, quote: &str) -> Result<Confirmed, String> {
+        let Some(id) = sources::of_page(url) else {
+            return self.web.confirm(url, quote);
+        };
+        let mut result = Err(String::new());
+        self.sources.call(id, Call::Lookup, || {
+            result = self.web.confirm(url, quote);
+            // 구절이 없는 것은 자료원의 실패가 아니다. 열리지 않은 것만 실패로 적는다
+            match &result {
+                Err(e) if e.starts_with(crate::verify::NOT_OPEN) => Err(e.clone()),
+                _ => Ok(()),
+            }
+        })?;
+        result
     }
 
     fn lookup(&self, id: &PaperId) -> Result<Option<Paper>, String> {
@@ -667,8 +594,21 @@ impl SourceCheck for Checker {
     }
 
     fn confirm(&self, url: &str, quote: &str) -> Result<Confirmed, String> {
+        let entry = self
+            .entries
+            .lock()
+            .ok()
+            .and_then(|m| m.get(&crate::seen_key(url)).cloned());
+        if let Some(e) = entry {
+            e.quoted(quote)?;
+            return Ok(Confirmed {
+                url: Some(e.url),
+                facts: e.title.clone(),
+                title: Some(e.title),
+            });
+        }
         let Some(id) = paper_id(url) else {
-            return self.web.confirm(url, quote);
+            return self.page(url, quote);
         };
         let wanted = comparable(quote);
         if yeobaek_core::text::char_len(&wanted) < crate::verify::MIN_QUOTE_CHARS {
@@ -706,6 +646,14 @@ impl SourceCheck for Checker {
         if let Ok(mut c) = self.cache.lock() {
             for p in papers {
                 c.entry(p.id.clone()).or_insert_with(|| Some(p.clone()));
+            }
+        }
+    }
+
+    fn known_entries(&self, entries: &[Entry]) {
+        if let Ok(mut m) = self.entries.lock() {
+            for e in entries {
+                m.insert(crate::seen_key(&e.url), e.clone());
             }
         }
     }
