@@ -4,21 +4,16 @@
 // 지난 대화 가져오기는 서재를 고른 뒤에만 되고 결과를 한 줄로 알린다. 첫 글을 만들면 화면이 닫히고 그 글이 열린다.
 // "설정"으로 다시 연다. 서재가 있으면 Esc로 닫는다. 글은 HTML이 아니다.
 // Tauri 백엔드는 가짜다. 실행: ui에서 `npm run dev`를 띄운 뒤 `node e2e/setup.cjs [스크린샷 경로]`.
-const { chromium } = require('playwright');
 const assert = require('assert');
+const { start } = require('./lib/app.cjs');
 
 const KEY = 'sk-ant-api03-SECRETSECRET0123456789';
 const OPENAI = 'sk-proj-OPENSECRET0123456789abcdef';
 
 (async () => {
-  const browser = await chromium.launch();
-  const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
-  page.on('pageerror', (e) => console.log('PAGE ERROR', e.message));
+  const { browser, page } = await start();
   await page.addInitScript(() => {
-    window.__calls = [];
     window.__pick = null;
-    const cbs = {};
-    let id = 0;
     const now = { focus: [], hesitations: [], purpose: { has_topic: false, covered: [], missing: [], avoided: [] }, today: { typed: 0, doc_chars: 0 }, next: { weight: 0, threshold: 5, waiting_on: ['weight'] } };
     const v = {
       first_run: true,
@@ -40,58 +35,52 @@ const OPENAI = 'sk-proj-OPENSECRET0123456789abcdef';
       editor: { font: 'serif', size: 20, line_height: 2.2, width: 600 },
     };
     const copy = () => JSON.parse(JSON.stringify(v));
-    window.__TAURI_INTERNALS__ = {
-      transformCallback: (cb) => ((cbs[++id] = cb), id),
-      invoke: async (cmd, args) => {
-        window.__calls.push({ cmd, args: JSON.parse(JSON.stringify(args ?? {})) });
-        if (cmd === 'plugin:event|listen') return 1;
-        if (cmd === 'setup_view') return copy();
-        if (cmd === 'initial_path') return null;
-        const key = (p) => v.keys.find((k) => k.provider === p);
-        if (cmd === 'save_key') {
-          if (args.provider === 'anthropic' && !args.key.startsWith('sk-ant-')) throw 'Anthropic API 키는 sk-ant- 로 시작합니다';
-          key(args.provider).source = 'keychain';
-          return { key: 'keychain', note: null };
-        }
-        if (cmd === 'delete_key') return ((key(args.provider).source = 'missing'), copy());
-        if (cmd === 'model_choices') {
-          const on = key('openai').source === 'keychain';
-          const extra = on ? [{ id: 'openai/gpt-x', label: 'OpenAI · gpt-x' }] : [];
-          return {
-            choices: [...v.choices, ...extra, { id: 'claude-code/default', label: 'Claude Code · 로그인한 계정의 기본 모델' }],
-            images: on ? [{ id: 'openai/gpt-image-x', label: 'OpenAI · gpt-image-x' }] : [],
-            notes: [],
-          };
-        }
-        if (cmd === 'save_models') return ((v.models = args.models), copy());
-        if (cmd === 'editor_settings') return { ...v.editor };
-        if (cmd === 'save_editor') {
-          // 앱처럼: 이상한 글꼴 이름은 거절, 숫자는 범위 안으로
-          if (!/^[\p{L}\p{N} _-]{1,60}$/u.test(args.editor.font)) throw '글꼴 이름은 60자 안에서 글자, 숫자, 띄어쓰기, -, _만 쓸 수 있습니다';
-          v.editor = { ...args.editor, width: Math.min(1200, Math.max(480, args.editor.width)) };
-          return { ...v.editor };
-        }
-        if (cmd === 'plugin:dialog|open') return window.__pick;
-        if (cmd === 'choose_library') {
-          if (args.path.includes('Dropbox')) throw 'Dropbox 동기화 폴더라 서재로 쓸 수 없습니다. 동기화되지 않는 폴더를 골라 주세요';
-          v.library = args.path;
-          v.first_run = false;
-          return copy();
-        }
-        if (cmd === 'import_sessions') {
-          v.sessions.enabled = true;
-          v.sessions.imported_turns = 120;
-          return { sessions: 3, unchanged: 0, turns: 120, redacted: 2, failed: [] };
-        }
-        if (cmd === 'new_doc') {
-          if (args.title.includes('<')) throw `제목에 쓸 수 없는 글자가 있습니다: '<'`;
-          return `${v.library}/글/${args.title}/본문.txt`;
-        }
-        if (cmd === 'open_doc')
-          return { review: { on: false, claims: [], waiting: 0 }, predictions: { open: [], hits: 0, missed: 0, recent: [] }, blocks: [], path: args.path, text: '', now, cards: [], chat: { turns: [], previous: null, context: [] }, purpose: { kind: 'paper', fields: [], version: 0, layouts: { paper: [], essay: [] } } };
-        return { weight: 0, signals: 0, out_of_sync: false, now: null, cards: null };
-      },
-    };
+    const { opened } = window.__fake;
+    window.__fake.install(async (cmd, args) => {
+      if (cmd === 'setup_view') return copy();
+      const key = (p) => v.keys.find((k) => k.provider === p);
+      if (cmd === 'save_key') {
+        if (args.provider === 'anthropic' && !args.key.startsWith('sk-ant-')) throw 'Anthropic API 키는 sk-ant- 로 시작합니다';
+        key(args.provider).source = 'keychain';
+        return { key: 'keychain', note: null };
+      }
+      if (cmd === 'delete_key') return ((key(args.provider).source = 'missing'), copy());
+      if (cmd === 'model_choices') {
+        const on = key('openai').source === 'keychain';
+        const extra = on ? [{ id: 'openai/gpt-x', label: 'OpenAI · gpt-x' }] : [];
+        return {
+          choices: [...v.choices, ...extra, { id: 'claude-code/default', label: 'Claude Code · 로그인한 계정의 기본 모델' }],
+          images: on ? [{ id: 'openai/gpt-image-x', label: 'OpenAI · gpt-image-x' }] : [],
+          notes: [],
+        };
+      }
+      if (cmd === 'save_models') return ((v.models = args.models), copy());
+      if (cmd === 'editor_settings') return { ...v.editor };
+      if (cmd === 'save_editor') {
+        // 앱처럼: 이상한 글꼴 이름은 거절, 숫자는 범위 안으로
+        if (!/^[\p{L}\p{N} _-]{1,60}$/u.test(args.editor.font)) throw '글꼴 이름은 60자 안에서 글자, 숫자, 띄어쓰기, -, _만 쓸 수 있습니다';
+        v.editor = { ...args.editor, width: Math.min(1200, Math.max(480, args.editor.width)) };
+        return { ...v.editor };
+      }
+      if (cmd === 'plugin:dialog|open') return window.__pick;
+      if (cmd === 'choose_library') {
+        if (args.path.includes('Dropbox')) throw 'Dropbox 동기화 폴더라 서재로 쓸 수 없습니다. 동기화되지 않는 폴더를 골라 주세요';
+        v.library = args.path;
+        v.first_run = false;
+        return copy();
+      }
+      if (cmd === 'import_sessions') {
+        v.sessions.enabled = true;
+        v.sessions.imported_turns = 120;
+        return { sessions: 3, unchanged: 0, turns: 120, redacted: 2, failed: [] };
+      }
+      if (cmd === 'new_doc') {
+        if (args.title.includes('<')) throw `제목에 쓸 수 없는 글자가 있습니다: '<'`;
+        return `${v.library}/글/${args.title}/본문.txt`;
+      }
+      if (cmd === 'open_doc') return opened(args, { now });
+      return { weight: 0, signals: 0, out_of_sync: false, now: null, cards: null };
+    });
   });
 
   await page.goto('http://localhost:1420');

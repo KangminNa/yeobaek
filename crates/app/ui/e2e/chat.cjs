@@ -2,20 +2,15 @@
 // 뺀 항목이 ask에 실려 간다. 한글 조합 중 Enter는 보내지 않는다. 답을 기다리는 동안 "…"이 보인다.
 // 물음·답 글은 HTML로 해석되지 않는다. 실패하면 물음을 칸에 남긴다.
 // Tauri 백엔드는 가짜다. 실행: ui에서 `npm run dev`를 띄운 뒤 `node e2e/chat.cjs [스크린샷 경로]`.
-const { chromium } = require('playwright');
 const assert = require('assert');
+const { start } = require('./lib/app.cjs');
 
 (async () => {
-  const browser = await chromium.launch();
-  const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
-  page.on('pageerror', (e) => console.log('PAGE ERROR', e.message));
+  const { browser, page } = await start();
   await page.addInitScript(() => {
-    window.__calls = [];
     window.__release = null;
     window.__fail = false;
-    const cbs = {};
-    let id = 0;
-    const now = { focus: [], hesitations: [], purpose: { has_topic: false, covered: [], missing: [], avoided: [] }, today: { typed: 0, doc_chars: 3 }, next: { weight: 0, threshold: 5, waiting_on: ['weight'] } };
+    const { opened } = window.__fake;
     const context = [
       { key: 'purpose', label: '목적', fixed: true },
       { key: 'near', label: '쓰는 곳 문단 2', fixed: false, ranges: [[7, 13], [15, 23]] },
@@ -28,27 +23,20 @@ const assert = require('assert');
       started_at: Date.UTC(2026, 11, 18, 1, 0), ended_at: Date.UTC(2026, 11, 18, 2, 30),
       summary: '412자 씀 · 문단 3개 완성 · 자료 2장 · 질문 1개', open_questions: ['지난번 물음'], focus: ['인코딩', '위치'],
     };
-    window.__TAURI_INTERNALS__ = {
-      transformCallback: (cb) => ((cbs[++id] = cb), id),
-      invoke: async (cmd, args) => {
-        window.__calls.push({ cmd, args: JSON.parse(JSON.stringify(args ?? {})) });
-        if (cmd === 'initial_path') return null;
-        if (cmd === 'plugin:event|listen') return 1;
-        if (cmd === 'open_doc')
-          return { review: { on: false, claims: [], waiting: 0 }, predictions: { open: [], hits: 0, missed: 0, recent: [] }, blocks: [], path: args.path, text: '첫 문단.\n\n둘째 문단.\n\n셋째 문단.', now, cards: [], chat: { turns: [old], previous, context }, purpose: { kind: 'paper', fields: [], version: 0, layouts: { paper: [], essay: [] } } };
-        if (cmd === 'chat_view') return { turns: [old], previous, context };
-        if (cmd === 'ask') {
-          await new Promise((r) => (window.__release = r));
-          if (window.__fail) throw '두뇌에 연결하지 못했습니다';
-          return {
-            id: 9, at: 2, question: args.question,
-            items: [{ kind: 'evidence', text: '<img src=x onerror="window.__xss=1">근거 항목' }, { kind: 'check', text: '확인 항목' }],
-            blocked: 1, error: null, model: 'mock/echo', pending: false,
-          };
-        }
-        return { weight: 0, signals: 0, out_of_sync: false, now: null, cards: null };
-      },
-    };
+    window.__fake.install(async (cmd, args) => {
+      if (cmd === 'open_doc') return opened(args, { text: '첫 문단.\n\n둘째 문단.\n\n셋째 문단.', chat: { turns: [old], previous, context } });
+      if (cmd === 'chat_view') return { turns: [old], previous, context };
+      if (cmd === 'ask') {
+        await new Promise((r) => (window.__release = r));
+        if (window.__fail) throw '두뇌에 연결하지 못했습니다';
+        return {
+          id: 9, at: 2, question: args.question,
+          items: [{ kind: 'evidence', text: '<img src=x onerror="window.__xss=1">근거 항목' }, { kind: 'check', text: '확인 항목' }],
+          blocked: 1, error: null, model: 'mock/echo', pending: false,
+        };
+      }
+      return { weight: 0, signals: 0, out_of_sync: false, now: null, cards: null };
+    });
   });
 
   await page.goto('http://localhost:1420');

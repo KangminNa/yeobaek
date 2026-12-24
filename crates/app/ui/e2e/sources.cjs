@@ -1,41 +1,32 @@
 // 자료원 시험: 위 막대의 "자료원"으로 연다. 켜고 끄기와 하루 횟수는 바꾸면 바로 저장하고, 끄면 횟수와 연결 확인을 못 누른다.
 // 저장이 실패하면 저장된 값으로 되돌린다. 연결 확인이 실패하면 까닭과 "마지막 결과"를 다시 읽는다. 글은 HTML이 아니다. Esc로 닫는다.
 // Tauri 백엔드는 가짜다. 실행: ui에서 `npm run dev`를 띄운 뒤 `node e2e/sources.cjs [스크린샷 경로]`.
-const { chromium } = require('playwright');
 const assert = require('assert');
+const { start } = require('./lib/app.cjs');
 
 (async () => {
-  const browser = await chromium.launch();
-  const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
-  page.on('pageerror', (e) => console.log('PAGE ERROR', e.message));
+  const { browser, page } = await start();
   await page.addInitScript(() => {
-    window.__calls = [];
     window.__fail = null;
-    let id = 0;
     const src = (id, name, about) => ({ id, name, about, home: `https://${id}.org`, custom: false, watchable: id === 'my-1', every_hours: 0, waiting: 0, on: true, per_day: 200, today: { searches: 3, lookups: 5, last: null } });
     const v = [src('crossref', 'Crossref', '논문 <img src=x onerror="window.__xss=1">'), src('arxiv', 'arXiv', '초고'), src('my-1', '나무 소식', '직접 등록한 RSS')];
     const copy = () => JSON.parse(JSON.stringify(v));
-    window.__TAURI_INTERNALS__ = {
-      transformCallback: () => ++id,
-      invoke: async (cmd, args) => {
-        window.__calls.push({ cmd, args: JSON.parse(JSON.stringify(args ?? {})) });
-        if (cmd === 'plugin:event|listen') return 1;
-        if (cmd === 'sources_view') return copy();
-        const s = v.find((x) => x.id === args?.id);
-        if (cmd === 'save_source') {
-          if (window.__fail) throw window.__fail;
-          Object.assign(s, { on: args.on, per_day: args.perDay, every_hours: args.everyHours });
-          return copy();
-        }
-        if (cmd === 'check_source') {
-          s.today.lookups++;
-          s.today.last = { at_ms: Date.now(), error: window.__fail };
-          if (window.__fail) throw window.__fail;
-          return copy();
-        }
-        return null;
-      },
-    };
+    window.__fake.install(async (cmd, args) => {
+      if (cmd === 'sources_view') return copy();
+      const s = v.find((x) => x.id === args?.id);
+      if (cmd === 'save_source') {
+        if (window.__fail) throw window.__fail;
+        Object.assign(s, { on: args.on, per_day: args.perDay, every_hours: args.everyHours });
+        return copy();
+      }
+      if (cmd === 'check_source') {
+        s.today.lookups++;
+        s.today.last = { at_ms: Date.now(), error: window.__fail };
+        if (window.__fail) throw window.__fail;
+        return copy();
+      }
+      return null;
+    });
   });
   await page.goto('http://localhost:1420');
   const saves = () => page.evaluate(() => window.__calls.filter((c) => c.cmd === 'save_source').map((c) => c.args));

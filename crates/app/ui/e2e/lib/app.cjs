@@ -1,0 +1,61 @@
+// e2e 시험이 함께 쓰는 준비: 브라우저를 띄우고 가짜 Tauri 백엔드의 바탕을 깐다.
+// 시험은 addInitScript 안에서 `window.__fake.install(async (cmd, args) => …)`로 자기 명령의 답만 정한다.
+// 이 폴더의 파일은 시험이 아니다(시험은 e2e/*.cjs).
+const { chromium } = require('playwright');
+
+async function start({ width = 1280, height = 900 } = {}) {
+  const browser = await chromium.launch();
+  const page = await browser.newPage({ viewport: { width, height } });
+  // 화면에서 난 오류는 확인을 다 지나도 실패로 친다
+  page.on('pageerror', (e) => {
+    console.error('PAGE ERROR', e.message);
+    process.exitCode = 1;
+  });
+  await page.addInitScript(fake);
+  return { browser, page };
+}
+
+// 브라우저 안에서 돈다(바깥 변수를 쓸 수 없다)
+function fake() {
+  const callbacks = {};
+  const listeners = [];
+  let id = 0;
+  const now = {
+    focus: [], hesitations: [],
+    purpose: { has_topic: false, covered: [], missing: [], avoided: [] },
+    today: { typed: 0, doc_chars: 3 },
+    next: { weight: 0, threshold: 5, waiting_on: ['weight'] },
+  };
+  /** 앱에 온 부탁 전부: { cmd, args } */
+  window.__calls = [];
+  /** 앱이 화면에 보내는 알림 */
+  window.__emit = (event, payload) => {
+    for (const l of listeners.filter((l) => l.event === event)) callbacks[l.handler]({ event, id: 1, payload });
+  };
+  window.__fake = {
+    now,
+    /** open_doc의 답. 아무것도 없는 논문에서 다른 것만 적는다 */
+    opened: (args, differs) => ({
+      path: args.path, text: '', now, cards: [], blocks: [],
+      chat: { turns: [], previous: null, context: [] },
+      purpose: { kind: 'paper', fields: [], version: 0, layouts: { paper: [], essay: [] } },
+      review: { on: false, claims: [], waiting: 0 },
+      predictions: { open: [], hits: 0, missed: 0, recent: [] },
+      ...differs,
+    }),
+    install(answer) {
+      window.__TAURI_INTERNALS__ = {
+        transformCallback: (cb) => ((callbacks[++id] = cb), id),
+        invoke: async (cmd, raw) => {
+          const args = JSON.parse(JSON.stringify(raw ?? {}));
+          window.__calls.push({ cmd, args });
+          if (cmd === 'plugin:event|listen') return listeners.push(args);
+          if (cmd === 'initial_path') return null;
+          return answer(cmd, args);
+        },
+      };
+    },
+  };
+}
+
+module.exports = { start };

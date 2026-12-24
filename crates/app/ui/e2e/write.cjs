@@ -5,51 +5,39 @@
 // 글을 선택하고 AI 버튼(또는 /)을 누르면 고치는 칸이 열린다. 그사이 선택한 글이 바뀌었으면 넣지 않는다. Esc는 아무것도 넣지 않는다.
 // 칸이 열린 동안 맥락 문단이 본문에 표시된다. 미리보기 글은 HTML이 아니다.
 // Tauri 백엔드는 가짜다. 실행: ui에서 `npm run dev`를 띄운 뒤 `node e2e/write.cjs [스크린샷 경로]`.
-const { chromium } = require('playwright');
 const assert = require('assert');
+const { start } = require('./lib/app.cjs');
 
 const DOC = '첫 문단.\n\n둘째 문단.';
 
 (async () => {
-  const browser = await chromium.launch();
-  const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
-  page.on('pageerror', (e) => console.log('PAGE ERROR', e.message));
+  const { browser, page } = await start();
   await page.addInitScript((doc) => {
-    window.__calls = [];
     window.__release = [];
     let made = 0;
-    const cbs = {};
-    let id = 0;
-    const now = { focus: [], hesitations: [], purpose: { has_topic: false, covered: [], missing: [], avoided: [] }, today: { typed: 0, doc_chars: 3 }, next: { weight: 0, threshold: 5, waiting_on: ['weight'] } };
+    const { opened } = window.__fake;
     localStorage.removeItem('yeobaek.research');
-    window.__TAURI_INTERNALS__ = {
-      transformCallback: (cb) => ((cbs[++id] = cb), id),
-      invoke: async (cmd, args) => {
-        window.__calls.push({ cmd, args: JSON.parse(JSON.stringify(args ?? {})) });
-        if (cmd === 'initial_path') return null;
-        if (cmd === 'plugin:event|listen') return 1;
-        if (cmd === 'open_doc')
-          return { review: { on: false, claims: [], waiting: 0 }, predictions: { open: [], hits: 0, missed: 0, recent: [] }, blocks: [], path: args.path, text: doc, now, cards: [], chat: { turns: [], previous: null, context: [] }, purpose: { kind: 'paper', fields: [], version: 0, layouts: { paper: [], essay: [] } } };
-        if (cmd === 'write_context') {
-          const items = [{ key: 'purpose', label: '목적', fixed: true }];
-          if (args.selection) items.push({ key: 'selection', label: '선택한 글', fixed: true, ranges: [args.selection] });
-          items.push({ key: 'near', label: '쓰는 곳 문단 2', fixed: false, ranges: [[0, 5], [7, 13]] });
-          return items;
-        }
-        if (cmd === 'make') {
-          await new Promise((r) => window.__release.push(r));
-          made += 1;
-          if (args.research)
-            return { id: 100 + made, text: `찾아 쓴 ${made}[1] [확인 필요]\n\n[1] 자료, https://example.org/a`, error: null, model: 'mock/echo', sources: [{ title: '자료', locator: 'https://example.org/a', quote: '구절' }], dropped: 1 };
-          return { id: 100 + made, text: `미리보기 ${made} <img src=x onerror="window.__xss=1">`, error: null, model: 'mock/echo', sources: [], dropped: 0 };
-        }
-        if (cmd === 'list_cards') {
-          window.__cardsAsked = (window.__cardsAsked ?? 0) + 1;
-          return [];
-        }
-        return { weight: 0, signals: 0, out_of_sync: false, now: null, cards: null };
-      },
-    };
+    window.__fake.install(async (cmd, args) => {
+      if (cmd === 'open_doc') return opened(args, { text: doc });
+      if (cmd === 'write_context') {
+        const items = [{ key: 'purpose', label: '목적', fixed: true }];
+        if (args.selection) items.push({ key: 'selection', label: '선택한 글', fixed: true, ranges: [args.selection] });
+        items.push({ key: 'near', label: '쓰는 곳 문단 2', fixed: false, ranges: [[0, 5], [7, 13]] });
+        return items;
+      }
+      if (cmd === 'make') {
+        await new Promise((r) => window.__release.push(r));
+        made += 1;
+        if (args.research)
+          return { id: 100 + made, text: `찾아 쓴 ${made}[1] [확인 필요]\n\n[1] 자료, https://example.org/a`, error: null, model: 'mock/echo', sources: [{ title: '자료', locator: 'https://example.org/a', quote: '구절' }], dropped: 1 };
+        return { id: 100 + made, text: `미리보기 ${made} <img src=x onerror="window.__xss=1">`, error: null, model: 'mock/echo', sources: [], dropped: 0 };
+      }
+      if (cmd === 'list_cards') {
+        window.__cardsAsked = (window.__cardsAsked ?? 0) + 1;
+        return [];
+      }
+      return { weight: 0, signals: 0, out_of_sync: false, now: null, cards: null };
+    });
   }, DOC);
 
   await page.goto('http://localhost:1420');

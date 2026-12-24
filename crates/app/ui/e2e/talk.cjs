@@ -1,48 +1,38 @@
 // 말로 자료원 바꾸기 시험: 제안을 받기만 해서는 아무것도 바뀌지 않고, 누른 것만 바뀐다. 지우기와 등록은 "모두 적용"에 들지 않는다.
 // 등록 제안은 직접 등록 칸을 채울 뿐이다. 닫은 뒤 늦게 온 답은 보이지 않는다. 모델의 글은 HTML이 아니다.
 // Tauri 백엔드는 가짜다. 실행: ui에서 `npm run dev`를 띄운 뒤 `node e2e/talk.cjs [스크린샷 경로]`.
-const { chromium } = require('playwright');
 const assert = require('assert');
+const { start } = require('./lib/app.cjs');
 
 (async () => {
-  const browser = await chromium.launch();
-  const page = await browser.newPage({ viewport: { width: 1280, height: 1300 } });
-  page.on('pageerror', (e) => console.log('PAGE ERROR', e.message));
+  const { browser, page } = await start({ height: 1300 });
   await page.addInitScript(() => {
-    window.__calls = [];
-    let id = 0;
     const src = (id, name, custom) => ({ id, name, about: '', home: 'https://a.kr', custom, watchable: custom, every_hours: 0, waiting: 0, on: true, per_day: 200, today: { searches: 0, lookups: 0, last: null } });
     let v = [src('arxiv', 'arXiv', false), src('my-1', '나무 소식', true), src('my-2', '옛 블로그', true)];
     const copy = () => JSON.parse(JSON.stringify(v));
     const ch = (action, id, name, value = 0, url = '') => ({ action, id, name, value, url });
-    window.__TAURI_INTERNALS__ = {
-      transformCallback: () => ++id,
-      invoke: async (cmd, args) => {
-        args = JSON.parse(JSON.stringify(args ?? {}));
-        window.__calls.push({ cmd, args });
-        if (cmd === 'plugin:event|listen') return 1;
-        if (cmd === 'sources_view') return copy();
-        if (cmd === 'plan_sources') {
-          if (args.ask.includes('느린')) await new Promise((r) => setTimeout(r, 400));
-          if (args.ask.includes('키')) throw '키처럼 보이는 글이 있어 보내지 않았습니다';
-          return {
-            changes: [ch('off', 'arxiv', 'arXiv'), ch('every', 'my-1', '나무 소식', 24), ch('per_day', 'my-1', '나무 소식', 20), ch('remove', 'my-2', '옛 블로그'), ch('add', '', '도시숲', 0, 'https://b.kr/rss')],
-            dropped: ['목록에 없는 자료원을 바꾸자는 제안을 버렸습니다'],
-            note: '<img src=x onerror="window.__xss=1">', model: 'echo', usage: { input: 10, output: 5 },
-          };
-        }
-        if (cmd === 'save_source') {
-          Object.assign(v.find((x) => x.id === args.id), { on: args.on, per_day: args.perDay, every_hours: args.everyHours });
-          return copy();
-        }
-        if (cmd === 'remove_source') {
-          v = v.filter((x) => x.id !== args.id);
-          return copy();
-        }
-        if (cmd === 'inspect_source') return { draft: args.draft, lists: [], samples: [] };
-        return null;
-      },
-    };
+    window.__fake.install(async (cmd, args) => {
+      if (cmd === 'sources_view') return copy();
+      if (cmd === 'plan_sources') {
+        if (args.ask.includes('느린')) await new Promise((r) => setTimeout(r, 400));
+        if (args.ask.includes('키')) throw '키처럼 보이는 글이 있어 보내지 않았습니다';
+        return {
+          changes: [ch('off', 'arxiv', 'arXiv'), ch('every', 'my-1', '나무 소식', 24), ch('per_day', 'my-1', '나무 소식', 20), ch('remove', 'my-2', '옛 블로그'), ch('add', '', '도시숲', 0, 'https://b.kr/rss')],
+          dropped: ['목록에 없는 자료원을 바꾸자는 제안을 버렸습니다'],
+          note: '<img src=x onerror="window.__xss=1">', model: 'echo', usage: { input: 10, output: 5 },
+        };
+      }
+      if (cmd === 'save_source') {
+        Object.assign(v.find((x) => x.id === args.id), { on: args.on, per_day: args.perDay, every_hours: args.everyHours });
+        return copy();
+      }
+      if (cmd === 'remove_source') {
+        v = v.filter((x) => x.id !== args.id);
+        return copy();
+      }
+      if (cmd === 'inspect_source') return { draft: args.draft, lists: [], samples: [] };
+      return null;
+    });
   });
   await page.goto('http://localhost:1420');
   const T = '#source-talk';

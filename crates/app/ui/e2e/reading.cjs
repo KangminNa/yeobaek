@@ -3,21 +3,16 @@
 // 모델 글이 본문을 되풀이했으면 사용자 문장(«», 본문 문장)으로, 찾지 못한 주장은 누를 수 없다. 글은 HTML이 아니다.
 // 읽힌 뒤 글이 바뀌면(멈출 때 reading_view) 알린다. 실패하면 알림을 띄우고 버튼을 되살린다.
 // Tauri 백엔드는 가짜다. 실행: ui에서 `npm run dev`를 띄운 뒤 `node e2e/reading.cjs [스크린샷 경로]`.
-const { chromium } = require('playwright');
 const assert = require('assert');
+const { start } = require('./lib/app.cjs');
 
 const TEXT = '긴 문맥을 받는 언어 모델은 앞부분 정보를 덜 쓴다. 이 글은 원인이 위치 인코딩에 있다고 본다.\n\n실험에서 위치 인코딩을 바꾸면 정확도가 올랐다.';
 const QUOTE = '원인이 위치 인코딩에 있다고';
 
 (async () => {
-  const browser = await chromium.launch();
-  const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
-  page.on('pageerror', (e) => console.log('PAGE ERROR', e.message));
+  const { browser, page } = await start();
   await page.addInitScript(({ TEXT, QUOTE }) => {
-    window.__calls = [];
-    const cbs = {};
-    let id = 0;
-    const now = { focus: [], hesitations: [], purpose: { has_topic: false, covered: [], missing: [], avoided: [] }, today: { typed: 0, doc_chars: 3 }, next: { weight: 0, threshold: 5, waiting_on: ['weight'] } };
+    const { now, opened } = window.__fake;
     const rows = (read) => [
       { field: '누가 읽나', purpose: '심사위원', read: read ? { text: '이 주제를 처음 접하는 독자 <img src=x onerror="window.__xss=1">', own: false } : null },
       { field: '읽고 나서 무엇을', purpose: null, read: read ? { text: '원인을 알게 된다.', own: false } : null },
@@ -43,27 +38,20 @@ const QUOTE = '원인이 위치 인코딩에 있다고';
         min_chars: 200,
       };
     };
-    window.__TAURI_INTERNALS__ = {
-      transformCallback: (cb) => ((cbs[++id] = cb), id),
-      invoke: async (cmd, args) => {
-        window.__calls.push({ cmd, args: JSON.parse(JSON.stringify(args ?? {})) });
-        if (cmd === 'initial_path') return null;
-        if (cmd === 'plugin:event|listen') return 1;
-        if (cmd === 'reading_view') return window.__view();
-        if (cmd === 'read_draft') {
-          await new Promise((r) => setTimeout(r, 300));
-          if (window.__state.fail) throw '두뇌를 쓸 수 없습니다: 연결 실패';
-          window.__state.done = { at: Date.UTC(2026, 11, 23, 3, 4), brain: 'mock', model: 'echo' };
-          window.__state.stale = false;
-          return window.__view();
-        }
-        if (cmd === 'open_doc')
-          return { path: args.path, text: TEXT, now, cards: [], chat: { turns: [], previous: null, context: [] }, purpose: { kind: 'paper', fields: [], version: 0, layouts: { paper: [], essay: [] } }, review: { on: false, claims: [], waiting: 0 }, predictions: { open: [], hits: 0, missed: 0, recent: [] }, blocks: [] };
-        if (cmd === 'record_edits') return { weight: 1, signals: 0, out_of_sync: false, now: args.idle ? now : null, cards: null, review: null };
-        if (cmd === 'set_review') return { on: false, claims: [], waiting: 0 };
-        return null;
-      },
-    };
+    window.__fake.install(async (cmd, args) => {
+      if (cmd === 'reading_view') return window.__view();
+      if (cmd === 'read_draft') {
+        await new Promise((r) => setTimeout(r, 300));
+        if (window.__state.fail) throw '두뇌를 쓸 수 없습니다: 연결 실패';
+        window.__state.done = { at: Date.UTC(2026, 11, 23, 3, 4), brain: 'mock', model: 'echo' };
+        window.__state.stale = false;
+        return window.__view();
+      }
+      if (cmd === 'open_doc') return opened(args, { text: TEXT });
+      if (cmd === 'record_edits') return { weight: 1, signals: 0, out_of_sync: false, now: args.idle ? now : null, cards: null, review: null };
+      if (cmd === 'set_review') return { on: false, claims: [], waiting: 0 };
+      return null;
+    });
   }, { TEXT, QUOTE });
 
   await page.goto('http://localhost:1420');

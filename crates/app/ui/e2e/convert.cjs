@@ -1,45 +1,33 @@
 // 변환 시험: 연 글에만 버튼이 있다. 도표를 PNG로 그려 보내고, 문장 변경 수와 점검 목록, 미리보기(스크립트가 돌지 않는 틀)를 보인다.
 // 서식째 복사는 HTML과 글을 함께 담는다. 누르기 전에는 저장하지 않는다. 문장이 달라졌으면 복사도 저장도 잠근다.
 // Tauri 백엔드는 가짜다. 실행: ui에서 `npm run dev`를 띄운 뒤 `node e2e/convert.cjs [스크린샷 경로]`.
-const { chromium } = require('playwright');
 const assert = require('assert');
+const { start } = require('./lib/app.cjs');
 
 (async () => {
-  const browser = await chromium.launch();
-  const page = await browser.newPage({ viewport: { width: 1280, height: 1100 } });
-  page.on('pageerror', (e) => console.log('PAGE ERROR', e.message));
+  const { browser, page } = await start({ height: 1100 });
   await page.addInitScript(() => {
-    window.__calls = [];
-    let id = 0;
-    const now = { focus: [], hesitations: [], purpose: { has_topic: false, covered: [], missing: [], avoided: [] }, today: { typed: 0, doc_chars: 3 }, next: { weight: 0, threshold: 5, waiting_on: ['weight'] } };
+    const { opened } = window.__fake;
     const data = { kind: 'chart', title: 't', columns: ['해', '기온'], rows: [['2024', '27'], ['2025', '29']], row_sources: [1, 1], sources: [], chart: { type: 'bar', x: 0, y: [1], log: false }, quote: null };
     const block = { id: 1, kind: 'chart', caption: '', version: 1, data, versions: [], declined: null, dropped: 0, image: null, candidate: null };
     window.__changed = 0;
-    window.__TAURI_INTERNALS__ = {
-      transformCallback: () => ++id,
-      invoke: async (cmd, args) => {
-        args = JSON.parse(JSON.stringify(args ?? {}));
-        window.__calls.push({ cmd, args });
-        if (cmd === 'plugin:event|listen') return 1;
-        if (cmd === 'initial_path') return null;
-        if (cmd === 'convert_start') return { title: '나무 이야기', paper: { blind: false, title_en: '', keywords: '', authors: [{ name: '홍길동', name_en: '', org: '', org_en: '', email: '' }] } };
-        if (cmd === 'convert_doc') {
-          const a = args.ask;
-          if (a.title === '느린') await new Promise((r) => setTimeout(r, 500));
-          return {
-            preview: `<!DOCTYPE html><body><h1>${a.title}</h1><p>본문</p><script>parent.__xss=1</script><img src=x onerror="parent.__xss=1"></body>`,
-            rich: '<p>본문</p>', plain: '본문', source: a.format === 'html' ? '<html>' : '# 글',
-            audit: { sentences: 3, changed: window.__changed, examples: window.__changed ? ['달라진 줄'] : [] },
-            changes: ['블록을 그림 1개로'], blanks: ['<img src=y onerror="window.__xss=1">'], before: [], saved: a.save ? '/서재/글/나무 이야기/변환/블로그-HTML' : null,
-          };
-        }
-        if (cmd === 'open_doc')
-          return { path: args.path, text: '본문\n[[블록 1]]', now, cards: [], chat: { turns: [], previous: null, context: [] }, purpose: { kind: 'essay', fields: [], version: 0, layouts: { paper: [], essay: [] } }, review: { on: false, claims: [], waiting: 0 }, predictions: { open: [], hits: 0, missed: 0, recent: [] }, blocks: [block] };
-        if (cmd === 'record_edits') return { weight: 1, signals: 0, out_of_sync: false, now: null, cards: null, review: null };
-        if (cmd === 'set_review') return { on: false, claims: [], waiting: 0 };
-        return null;
-      },
-    };
+    window.__fake.install(async (cmd, args) => {
+      if (cmd === 'convert_start') return { title: '나무 이야기', paper: { blind: false, title_en: '', keywords: '', authors: [{ name: '홍길동', name_en: '', org: '', org_en: '', email: '' }] } };
+      if (cmd === 'convert_doc') {
+        const a = args.ask;
+        if (a.title === '느린') await new Promise((r) => setTimeout(r, 500));
+        return {
+          preview: `<!DOCTYPE html><body><h1>${a.title}</h1><p>본문</p><script>parent.__xss=1</script><img src=x onerror="parent.__xss=1"></body>`,
+          rich: '<p>본문</p>', plain: '본문', source: a.format === 'html' ? '<html>' : '# 글',
+          audit: { sentences: 3, changed: window.__changed, examples: window.__changed ? ['달라진 줄'] : [] },
+          changes: ['블록을 그림 1개로'], blanks: ['<img src=y onerror="window.__xss=1">'], before: [], saved: a.save ? '/서재/글/나무 이야기/변환/블로그-HTML' : null,
+        };
+      }
+      if (cmd === 'open_doc') return opened(args, { text: '본문\n[[블록 1]]', purpose: { kind: 'essay', fields: [], version: 0, layouts: { paper: [], essay: [] } }, blocks: [block] });
+      if (cmd === 'record_edits') return { weight: 1, signals: 0, out_of_sync: false, now: null, cards: null, review: null };
+      if (cmd === 'set_review') return { on: false, claims: [], waiting: 0 };
+      return null;
+    });
   });
   await page.goto('http://localhost:1420');
   const asks = () => page.evaluate(() => window.__calls.filter((c) => c.cmd === 'convert_doc').map((c) => c.args.ask));

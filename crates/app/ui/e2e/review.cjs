@@ -3,22 +3,17 @@
 // 점을 누르면 패널의 그 주장으로 간다. 글은 HTML이 아니다. 검토가 쓰는 중에 끝나면 다음 멈춤에 그린다.
 // 켠 것은 이 컴퓨터에 남아, 앱을 다시 켜도 그대로 앱에 알린다. 끄면 점과 여백 칸까지 빠진다.
 // Tauri 백엔드는 가짜다. 실행: ui에서 `npm run dev`를 띄운 뒤 `node e2e/review.cjs [스크린샷 경로]`.
-const { chromium } = require('playwright');
 const assert = require('assert');
+const { start } = require('./lib/app.cjs');
 
 const TEXT = '긴 문맥에서 모델은 가운데 정보를 거의 쓰지 못한다. 그래서 중요한 정보는 늘 앞으로 옮겨야 한다.\n\n다음 문단은 아직 검토하지 않았다.';
 const FIRST = '긴 문맥에서 모델은 가운데 정보를 거의 쓰지 못한다.';
 const SECOND = '그래서 중요한 정보는 늘 앞으로 옮겨야 한다.';
 
 (async () => {
-  const browser = await chromium.launch();
-  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
-  page.on('pageerror', (e) => console.log('PAGE ERROR', e.message));
+  const { browser, page } = await start({ height: 800 });
   await page.addInitScript(({ TEXT, FIRST, SECOND }) => {
-    window.__calls = [];
-    const cbs = {};
-    let id = 0;
-    const now = { focus: [], hesitations: [], purpose: { has_topic: false, covered: [], missing: [], avoided: [] }, today: { typed: 0, doc_chars: 3 }, next: { weight: 0, threshold: 5, waiting_on: ['weight'] } };
+    const { now, opened } = window.__fake;
     const at = (s) => [TEXT.indexOf(s), TEXT.indexOf(s) + s.length];
     const claims = [
       {
@@ -34,28 +29,17 @@ const SECOND = '그래서 중요한 정보는 늘 앞으로 옮겨야 한다.';
     window.__appReview = false;
     window.__view = () => ({ on: window.__appReview, claims: window.__appReview ? window.__claims : [], waiting: window.__appReview ? 1 : 0 });
     window.__claims = claims;
-    window.__emit = (event, payload) => {
-      for (const c of window.__calls.filter((c) => c.cmd === 'plugin:event|listen' && c.args.event === event))
-        cbs[c.args.handler]({ event, id: 1, payload });
-    };
-    window.__TAURI_INTERNALS__ = {
-      transformCallback: (cb) => ((cbs[++id] = cb), id),
-      invoke: async (cmd, args) => {
-        window.__calls.push({ cmd, args: JSON.parse(JSON.stringify(args ?? {})) });
-        if (cmd === 'initial_path') return null;
-        if (cmd === 'plugin:event|listen') return 1;
-        if (cmd === 'set_review') {
-          window.__appReview = args.on;
-          return window.__view();
-        }
-        if (cmd === 'review_view') return window.__view();
-        if (cmd === 'open_doc')
-          return { path: args.path, text: TEXT, now, cards: [], chat: { turns: [], previous: null, context: [] }, purpose: { kind: 'paper', fields: [], version: 0, layouts: { paper: [], essay: [] } }, review: window.__view(), predictions: { open: [], hits: 0, missed: 0, recent: [] }, blocks: [] };
-        if (cmd === 'record_edits')
-          return { weight: 1, signals: 0, out_of_sync: false, now: args.idle ? now : null, cards: args.idle ? [] : null, review: args.idle && window.__appReview ? window.__view() : null };
-        return { weight: 0, signals: 0, out_of_sync: false, now: null, cards: null, review: null };
-      },
-    };
+    window.__fake.install(async (cmd, args) => {
+      if (cmd === 'set_review') {
+        window.__appReview = args.on;
+        return window.__view();
+      }
+      if (cmd === 'review_view') return window.__view();
+      if (cmd === 'open_doc') return opened(args, { text: TEXT, review: window.__view() });
+      if (cmd === 'record_edits')
+        return { weight: 1, signals: 0, out_of_sync: false, now: args.idle ? now : null, cards: args.idle ? [] : null, review: args.idle && window.__appReview ? window.__view() : null };
+      return { weight: 0, signals: 0, out_of_sync: false, now: null, cards: null, review: null };
+    });
   }, { TEXT, FIRST, SECOND });
 
   await page.goto('http://localhost:1420');

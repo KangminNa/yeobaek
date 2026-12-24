@@ -1,53 +1,43 @@
 // 자료원 직접 등록 시험: 주소를 넣고 불러와 본 뒤에만 등록할 수 있다. 고치면 다시 불러와야 한다. JSON은 읽을 칸을 고른다.
 // 키는 등록하거나 닫으면 칸에서 사라진다. 지우기는 두 번 눌러야 한다. 받은 글은 HTML이 아니다.
 // Tauri 백엔드는 가짜다. 실행: ui에서 `npm run dev`를 띄운 뒤 `node e2e/register.cjs [스크린샷 경로]`.
-const { chromium } = require('playwright');
 const assert = require('assert');
+const { start } = require('./lib/app.cjs');
 
 (async () => {
-  const browser = await chromium.launch();
-  const page = await browser.newPage({ viewport: { width: 1280, height: 1500 } });
-  page.on('pageerror', (e) => console.log('PAGE ERROR', e.message));
+  const { browser, page } = await start({ height: 1500 });
   await page.addInitScript(() => {
-    window.__calls = [];
-    let id = 0;
     const today = { searches: 0, lookups: 0, last: null };
     let v = [{ id: 'arxiv', name: 'arXiv', about: '초고', home: 'https://arxiv.org', custom: false, watchable: false, every_hours: 0, waiting: 0, on: true, per_day: 200, today }];
     const copy = () => JSON.parse(JSON.stringify(v));
     const evil = '<img src=x onerror="window.__xss=1">';
-    window.__TAURI_INTERNALS__ = {
-      transformCallback: () => ++id,
-      invoke: async (cmd, args) => {
-        args = JSON.parse(JSON.stringify(args ?? {}));
-        window.__calls.push({ cmd, args });
-        if (cmd === 'plugin:event|listen') return 1;
-        if (cmd === 'sources_view') return copy();
-        if (cmd === 'inspect_source') {
-          const d = args.draft;
-          if (d.url.includes('bad')) throw 'HTTP 404';
-          if (d.url.includes('slow')) await new Promise((r) => setTimeout(r, 400));
-          if (!d.url.includes('api')) return { draft: { ...d, name: d.name || '나무 소식', url: 'https://a.kr/rss' }, lists: [], samples: [{ title: evil, url: '', text: '그늘은 보도를 식힌다' }] };
-          const f = (path, sample) => ({ path, sample });
-          return {
-            draft: { ...d, kind: 'json', name: d.name || 'api.kr', map: { list: 'rows', title: 'NM', link: '', text: [] } },
-            lists: [
-              { path: 'rows', count: 9, fields: [f('NM', '서울'), f('YR', '2024'), f('DT', '9331828'), f('link', 'https://x.kr/1')] },
-              { path: 'notes', count: 2, fields: [f('t', '주석 ' + evil)] },
-            ],
-            samples: [],
-          };
-        }
-        if (cmd === 'add_source') {
-          v.push({ id: 'my-1', name: args.draft.name, about: '직접 등록한 곳', home: args.draft.url, custom: true, watchable: false, every_hours: 0, waiting: 0, on: true, per_day: 200, today });
-          return copy();
-        }
-        if (cmd === 'remove_source') {
-          v = v.filter((s) => s.id !== args.id);
-          return copy();
-        }
-        return null;
-      },
-    };
+    window.__fake.install(async (cmd, args) => {
+      if (cmd === 'sources_view') return copy();
+      if (cmd === 'inspect_source') {
+        const d = args.draft;
+        if (d.url.includes('bad')) throw 'HTTP 404';
+        if (d.url.includes('slow')) await new Promise((r) => setTimeout(r, 400));
+        if (!d.url.includes('api')) return { draft: { ...d, name: d.name || '나무 소식', url: 'https://a.kr/rss' }, lists: [], samples: [{ title: evil, url: '', text: '그늘은 보도를 식힌다' }] };
+        const f = (path, sample) => ({ path, sample });
+        return {
+          draft: { ...d, kind: 'json', name: d.name || 'api.kr', map: { list: 'rows', title: 'NM', link: '', text: [] } },
+          lists: [
+            { path: 'rows', count: 9, fields: [f('NM', '서울'), f('YR', '2024'), f('DT', '9331828'), f('link', 'https://x.kr/1')] },
+            { path: 'notes', count: 2, fields: [f('t', '주석 ' + evil)] },
+          ],
+          samples: [],
+        };
+      }
+      if (cmd === 'add_source') {
+        v.push({ id: 'my-1', name: args.draft.name, about: '직접 등록한 곳', home: args.draft.url, custom: true, watchable: false, every_hours: 0, waiting: 0, on: true, per_day: 200, today });
+        return copy();
+      }
+      if (cmd === 'remove_source') {
+        v = v.filter((s) => s.id !== args.id);
+        return copy();
+      }
+      return null;
+    });
   });
   await page.goto('http://localhost:1420');
   const N = '#source-new';

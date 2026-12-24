@@ -1,27 +1,19 @@
 // 한글 IME 시험: 화면을 실제 Chromium에 띄우고(Tauri 백엔드는 가짜), 조합 중 입력이 기록되지 않는지 본다.
 // 실행: ui에서 `npm run dev`를 띄운 뒤 `node e2e/ime.cjs [스크린샷 경로]`. playwright와 chromium이 필요하다.
-const { chromium } = require('playwright');
 const assert = require('assert');
+const { start } = require('./lib/app.cjs');
 
 const INITIAL = '주장 하나.';
 
 (async () => {
-  const browser = await chromium.launch();
-  const page = await browser.newPage();
-  page.on('pageerror', (e) => console.log('PAGE ERROR', e.message));
+  const { browser, page } = await start({ height: 720 });
   await page.addInitScript((initial) => {
-    window.__calls = [];
-    let id = 0;
-    window.__TAURI_INTERNALS__ = {
-      transformCallback: () => ++id,
-      invoke: async (cmd, args) => {
-        window.__calls.push({ cmd, args: JSON.parse(JSON.stringify(args ?? {})) });
-        if (cmd === 'initial_path') return null;
-        if (cmd === 'open_doc') return { review: { on: false, claims: [], waiting: 0 }, predictions: { open: [], hits: 0, missed: 0, recent: [] }, blocks: [], path: args.path, text: initial, chat: { turns: [], previous: null, context: [] } };
-        if (cmd === 'plugin:dialog|open') return '/서재/글/첫 글/본문.txt';
-        return { weight: 0, signals: 0, out_of_sync: false };
-      },
-    };
+    const { opened } = window.__fake;
+    window.__fake.install(async (cmd, args) => {
+      if (cmd === 'open_doc') return opened(args, { text: initial });
+      if (cmd === 'plugin:dialog|open') return '/서재/글/첫 글/본문.txt';
+      return { weight: 0, signals: 0, out_of_sync: false };
+    });
   }, INITIAL);
   await page.goto('http://localhost:1420');
   await page.evaluate(() => window.yeobaek.openPath('/서재/글/첫 글/본문.txt'));

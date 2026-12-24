@@ -5,21 +5,16 @@
 // 10-6: 블록마다 모델을 골라 같은 요청을 다른 모델로 만들어 나란히 보고 고른다(지금 버전은 고를 때까지 그대로).
 // `/사진 …`은 그림 블록을 만들고, 그림 아래에 늘 "AI가 만든 그림 · 모델"이 붙는다. 그림은 PNG·JPEG·WebP data 주소만 그린다.
 // Tauri 백엔드는 가짜다. 실행: ui에서 `npm run dev`를 띄운 뒤 `node e2e/block.cjs [스크린샷 경로]`.
-const { chromium } = require('playwright');
 const assert = require('assert');
+const { start } = require('./lib/app.cjs');
 
 const DOC = '서론. 처음 75.8%, 가운데 53.8%.\n\n[[블록 1]]\n\n끝.';
 
 (async () => {
-  const browser = await chromium.launch();
-  const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
-  page.on('pageerror', (e) => console.log('PAGE ERROR', e.message));
+  const { browser, page } = await start();
   await page.addInitScript((doc) => {
-    window.__calls = [];
     window.__release = [];
-    const cbs = {};
-    let id = 0;
-    const now = { focus: [], hesitations: [], purpose: { has_topic: false, covered: [], missing: [], avoided: [] }, today: { typed: 0, doc_chars: 3 }, next: { weight: 0, threshold: 5, waiting_on: ['weight'] } };
+    const { now, opened } = window.__fake;
     const src = [{ title: '자료 <b>굵게</b>', locator: 'https://example.org/a' }];
     const chart = (type) => ({
       kind: 'chart', title: '위치별 정확도 <img src=x onerror="window.__xss=1">',
@@ -44,47 +39,40 @@ const DOC = '서론. 처음 75.8%, 가운데 53.8%.\n\n[[블록 1]]\n\n끝.';
       data: { kind: 'photo', title: '안개 낀 숲길', columns: [], rows: [], row_sources: [], sources: [], chart: null, quote: null,
         image: { file: 'image.png', mime: 'image/png', model: 'openai/gpt-image-x', prompt: '안개 낀 숲길' } },
     });
-    window.__TAURI_INTERNALS__ = {
-      transformCallback: (cb) => ((cbs[++id] = cb), id),
-      invoke: async (cmd, args) => {
-        window.__calls.push({ cmd, args: JSON.parse(JSON.stringify(args ?? {})) });
-        if (cmd === 'initial_path') return null;
-        if (cmd === 'plugin:event|listen') return 1;
-        if (cmd === 'open_doc')
-          return { review: { on: false, claims: [], waiting: 0 }, predictions: { open: [], hits: 0, missed: 0, recent: [] }, blocks: [window.__b1], path: args.path, text: doc, now, cards: [], chat: { turns: [], previous: null, context: [] }, purpose: { kind: 'paper', fields: [], version: 0, layouts: { paper: [], essay: [] } } };
-        if (cmd === 'write_context') return [{ key: 'near', label: '쓰는 곳 문단 1', fixed: false, ranges: [] }];
-        if (cmd === 'model_choices')
-          return { choices: [{ id: 'openai/gpt-x', label: 'OpenAI · gpt-x' }], images: [{ id: 'openai/gpt-image-x', label: 'OpenAI · gpt-image-x' }], notes: [] };
-        if (cmd === 'set_block_version' && args.id === 2) {
-          window.__tableView = { ...window.__tableView, version: args.version, data: args.version === 2 ? table2 : table, candidate: null };
-          return window.__tableView;
+    window.__fake.install(async (cmd, args) => {
+      if (cmd === 'open_doc') return opened(args, { blocks: [window.__b1], text: doc });
+      if (cmd === 'write_context') return [{ key: 'near', label: '쓰는 곳 문단 1', fixed: false, ranges: [] }];
+      if (cmd === 'model_choices')
+        return { choices: [{ id: 'openai/gpt-x', label: 'OpenAI · gpt-x' }], images: [{ id: 'openai/gpt-image-x', label: 'OpenAI · gpt-image-x' }], notes: [] };
+      if (cmd === 'set_block_version' && args.id === 2) {
+        window.__tableView = { ...window.__tableView, version: args.version, data: args.version === 2 ? table2 : table, candidate: null };
+        return window.__tableView;
+      }
+      if (cmd === 'set_block_version') {
+        window.__b1 = { ...window.__b1, version: args.version, data: chart(args.version === 1 ? 'bar' : 'line') };
+        return window.__b1;
+      }
+      if (cmd === 'set_block_caption') {
+        window.__b1 = { ...window.__b1, caption: args.caption };
+        return window.__b1;
+      }
+      if (cmd === 'new_block') return args.kind === 'photo' ? 3 : 2;
+      if (cmd === 'block_view') return args.id === 1 ? window.__b1 : args.id === 3 ? photo(PNG) : window.__tableView;
+      if (cmd === 'make_block') {
+        await new Promise((r) => window.__release.push(r));
+        if (args.id === 3) return photo(args.instruction.includes('svg') ? 'data:image/svg+xml;base64,PHN2ZyBvbmxvYWQ9IndpbmRvdy5fX3hzcz0xIi8+' : PNG);
+        if (args.instruction.includes('없는')) return { ...window.__tableView, declined: '숫자가 있는 근거가 없습니다', dropped: 0 };
+        if (args.compare) {
+          window.__tableView = {
+            ...window.__tableView, dropped: 0,
+            versions: [...window.__tableView.versions, { version: 2, at: 4, model: args.model, request: args.instruction }],
+          };
+          return { ...window.__tableView, candidate: { version: 2, model: args.model, data: table2, image: null } };
         }
-        if (cmd === 'set_block_version') {
-          window.__b1 = { ...window.__b1, version: args.version, data: chart(args.version === 1 ? 'bar' : 'line') };
-          return window.__b1;
-        }
-        if (cmd === 'set_block_caption') {
-          window.__b1 = { ...window.__b1, caption: args.caption };
-          return window.__b1;
-        }
-        if (cmd === 'new_block') return args.kind === 'photo' ? 3 : 2;
-        if (cmd === 'block_view') return args.id === 1 ? window.__b1 : args.id === 3 ? photo(PNG) : window.__tableView;
-        if (cmd === 'make_block') {
-          await new Promise((r) => window.__release.push(r));
-          if (args.id === 3) return photo(args.instruction.includes('svg') ? 'data:image/svg+xml;base64,PHN2ZyBvbmxvYWQ9IndpbmRvdy5fX3hzcz0xIi8+' : PNG);
-          if (args.instruction.includes('없는')) return { ...window.__tableView, declined: '숫자가 있는 근거가 없습니다', dropped: 0 };
-          if (args.compare) {
-            window.__tableView = {
-              ...window.__tableView, dropped: 0,
-              versions: [...window.__tableView.versions, { version: 2, at: 4, model: args.model, request: args.instruction }],
-            };
-            return { ...window.__tableView, candidate: { version: 2, model: args.model, data: table2, image: null } };
-          }
-          return window.__tableView;
-        }
-        return { weight: 0, signals: 0, out_of_sync: false, now: args?.idle ? now : null, cards: null, review: null, predictions: null };
-      },
-    };
+        return window.__tableView;
+      }
+      return { weight: 0, signals: 0, out_of_sync: false, now: args?.idle ? now : null, cards: null, review: null, predictions: null };
+    });
   }, DOC);
 
   await page.goto('http://localhost:1420');

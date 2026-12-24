@@ -1,8 +1,8 @@
 // 패널 시험: 타이핑 중에는 패널 DOM이 한 번도 바뀌지 않고, 멈춘 뒤 한 번에 바뀌는지 본다.
 // 목적 고치기(논문 ↔ 글 전환에도 쓴 칸 유지, 저장)도 본다. Tauri 백엔드는 가짜다.
 // 실행: ui에서 `npm run dev`를 띄운 뒤 `node e2e/panel.cjs [스크린샷 경로]`.
-const { chromium } = require('playwright');
 const assert = require('assert');
+const { start } = require('./lib/app.cjs');
 
 const LAYOUTS = {
   paper: ['누가 읽나', '읽고 나서 무엇을', '한 문장으로', '다루지 않을 것', '분량·마감·제출처', '아직 확신 없는 것', '연구 질문', '기여'],
@@ -10,11 +10,8 @@ const LAYOUTS = {
 };
 
 (async () => {
-  const browser = await chromium.launch();
-  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
-  page.on('pageerror', (e) => console.log('PAGE ERROR', e.message));
+  const { browser, page } = await start({ height: 800 });
   await page.addInitScript((layouts) => {
-    window.__calls = [];
     const now = (typed, focus) => ({
       focus,
       hesitations: typed ? [{ at_ms: 1, deleted: '아마도 거의 확실히', sentence: '위치 인코딩이 원인이다.' }] : [],
@@ -23,31 +20,18 @@ const LAYOUTS = {
       next: { weight: typed ? 4.5 : 0, threshold: 5, waiting_on: ['weight'] },
     });
     const purpose = (version, fields) => ({ kind: 'paper', fields, version, layouts });
-    let id = 0;
-    window.__TAURI_INTERNALS__ = {
-      transformCallback: () => ++id,
-      invoke: async (cmd, args) => {
-        window.__calls.push({ cmd, args: JSON.parse(JSON.stringify(args ?? {})) });
-        if (cmd === 'initial_path') return null;
-        if (cmd === 'open_doc')
-          return {
-            review: { on: false, claims: [], waiting: 0 }, predictions: { open: [], hits: 0, missed: 0, recent: [] }, blocks: [], path: args.path,
-            text: '서론.',
-            purpose: purpose(0, layouts.paper.map((n) => [n, ''])),
-            now: now(0, []),
-            cards: [],
-            chat: { turns: [], previous: null, context: [] },
-          };
-        if (cmd === 'record_edits')
-          return { weight: 1, signals: 0, out_of_sync: false, now: args.idle ? now(32, ['모델', '인코딩']) : null, cards: args.idle ? [] : null };
-        if (cmd === 'save_purpose')
-          return {
-            purpose: { ...purpose(1, args.fields), kind: args.kind },
-            status: { weight: 5, signals: 1, out_of_sync: false, now: now(32, ['모델']) },
-          };
-        return { weight: 0, signals: 0, out_of_sync: false, now: null };
-      },
-    };
+    window.__fake.install(async (cmd, args) => {
+      if (cmd === 'open_doc')
+        return window.__fake.opened(args, { text: '서론.', purpose: purpose(0, layouts.paper.map((n) => [n, ''])), now: now(0, []) });
+      if (cmd === 'record_edits')
+        return { weight: 1, signals: 0, out_of_sync: false, now: args.idle ? now(32, ['모델', '인코딩']) : null, cards: args.idle ? [] : null };
+      if (cmd === 'save_purpose')
+        return {
+          purpose: { ...purpose(1, args.fields), kind: args.kind },
+          status: { weight: 5, signals: 1, out_of_sync: false, now: now(32, ['모델']) },
+        };
+      return { weight: 0, signals: 0, out_of_sync: false, now: null };
+    });
   }, LAYOUTS);
 
   await page.goto('http://localhost:1420');

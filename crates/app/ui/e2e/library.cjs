@@ -3,19 +3,14 @@
 // "자료 넣기"는 열기 대화상자에서 여러 파일을 고르고, 경로만 add_materials로 건넨다. 결과를 한 줄로 알린다.
 // 서재가 없으면 앱이 준 까닭을 그대로 보여준다.
 // Tauri 백엔드는 가짜다. 실행: ui에서 `npm run dev`를 띄운 뒤 `node e2e/library.cjs [스크린샷 경로]`.
-const { chromium } = require('playwright');
 const assert = require('assert');
+const { start } = require('./lib/app.cjs');
 
 (async () => {
-  const browser = await chromium.launch();
-  const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
-  page.on('pageerror', (e) => console.log('PAGE ERROR', e.message));
+  const { browser, page } = await start();
   await page.addInitScript(() => {
-    window.__calls = [];
     window.__pick = null;
     window.__noLibrary = false;
-    const cbs = {};
-    let id = 0;
     const at = new Date(2026, 11, 3, 14, 0).getTime();
     const hits = [
       { kind: 'material', title: '위치 인코딩.pdf', locator: '자료/위치 인코딩.pdf', page: 3, at_ms: null, speaker: null, text: '…', snippet: '…긴 문맥에서 가운데 정보를 놓친다 <img src=x onerror="window.__xss=1">…', score: 31 },
@@ -23,28 +18,22 @@ const assert = require('assert');
       { kind: 'session', title: '논문', locator: '세션/claude-code/논문/abc.jsonl#u1', page: null, at_ms: at, speaker: 'user', text: '…', snippet: '가운데를 놓치는 건 위치 때문 아닐까', score: 21 },
       { kind: 'session', title: '논문', locator: '세션/claude-code/논문/abc.jsonl#m1', page: null, at_ms: at, speaker: 'model', text: '…', snippet: '그 관찰은 여러 논문에서 보고되었습니다', score: 20 },
     ];
-    window.__TAURI_INTERNALS__ = {
-      transformCallback: (cb) => ((cbs[++id] = cb), id),
-      invoke: async (cmd, args) => {
-        window.__calls.push({ cmd, args: JSON.parse(JSON.stringify(args ?? {})) });
-        if (cmd === 'plugin:event|listen') return 1;
-        if (cmd === 'setup_view')
-          return { first_run: false, keys: [{ provider: 'anthropic', name: 'Anthropic', source: 'keychain', placeholder: 'sk-ant-…' }], keychain_error: null, models: { chat: 'a', auto: 'a', make: 'a', photo: '' }, choices: [], images: [], library: '/home/me/여백', default_library: '/home/me/여백', sessions: { found: 0, projects: 0, enabled: false, imported_turns: 0 } };
-        if (cmd === 'initial_path') return null;
-        if (cmd === 'plugin:dialog|open') return window.__pick;
-        if (cmd === 'search_library') {
-          if (window.__noLibrary) throw '서재를 먼저 골라 주세요';
-          return args.query.includes('없는') ? [] : hits;
-        }
-        if (cmd === 'add_materials')
-          return {
-            added: [{ path: '자료/a.pdf', existed: false }, { path: '자료/b.docx', existed: false }, { path: '자료/c.txt', existed: true }],
-            failed: [],
-            indexed: { read: 2, unchanged: 5, removed: 0, failed: ['자료/b.docx: word/document.xml이 없습니다'] },
-          };
-        return null;
-      },
-    };
+    window.__fake.install(async (cmd, args) => {
+      if (cmd === 'setup_view')
+        return { first_run: false, keys: [{ provider: 'anthropic', name: 'Anthropic', source: 'keychain', placeholder: 'sk-ant-…' }], keychain_error: null, models: { chat: 'a', auto: 'a', make: 'a', photo: '' }, choices: [], images: [], library: '/home/me/여백', default_library: '/home/me/여백', sessions: { found: 0, projects: 0, enabled: false, imported_turns: 0 } };
+      if (cmd === 'plugin:dialog|open') return window.__pick;
+      if (cmd === 'search_library') {
+        if (window.__noLibrary) throw '서재를 먼저 골라 주세요';
+        return args.query.includes('없는') ? [] : hits;
+      }
+      if (cmd === 'add_materials')
+        return {
+          added: [{ path: '자료/a.pdf', existed: false }, { path: '자료/b.docx', existed: false }, { path: '자료/c.txt', existed: true }],
+          failed: [],
+          indexed: { read: 2, unchanged: 5, removed: 0, failed: ['자료/b.docx: word/document.xml이 없습니다'] },
+        };
+      return null;
+    });
   });
 
   await page.goto('http://localhost:1420');
