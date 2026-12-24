@@ -3,6 +3,8 @@
 
 import type { ReadingView, Said } from "./backend";
 import { el } from "./panel";
+import { $, type Desk, jump } from "./desk";
+import * as backend from "./backend";
 
 export interface ReadingHandlers {
   /** 본문의 그 구절로 간다(UTF-16 범위) */
@@ -97,4 +99,60 @@ export function renderReading(target: HTMLElement, status: HTMLElement, go: HTML
     claims,
     el("p", { class: "muted small" }, v.unquoted ? `본문에 없는 구절을 단 주장 ${v.unquoted}개는 버렸습니다.` : ""),
   );
+}
+
+/** 패널의 "글만 읽으면"(11-2). 사용자가 누를 때만 읽힌다 */
+export function createReading(d: Desk) {
+  let busy = false;
+
+  function show(v: backend.ReadingView) {
+    const go = $("reading-go") as HTMLButtonElement;
+    renderReading($("reading"), $("reading-status"), go, v, {
+      jump: (range) => jump(d, range),
+    });
+    if (busy) {
+      go.disabled = true;
+      go.textContent = "읽는 중…";
+    }
+  }
+
+  async function refresh() {
+    if (!d.opened()) return;
+    const seq = d.seq();
+    try {
+      const v = await backend.readingView();
+      if (seq === d.seq()) show(v);
+    } catch {
+      // 다음 멈춤에 다시 그린다
+    }
+  }
+
+  async function readDraft() {
+    if (!d.opened() || busy) return;
+    const seq = d.seq();
+    busy = true;
+    const go = $("reading-go") as HTMLButtonElement;
+    go.disabled = true;
+    go.textContent = "읽는 중…";
+    $("reading-status").textContent = "본문만 보냅니다. 목적, 제목, 대화, 모은 자료는 보내지 않습니다.";
+    try {
+      await d.flush(); // 읽힐 본문을 앱과 맞춘다
+      const v = await backend.readDraft();
+      busy = false;
+      if (seq === d.seq()) show(v);
+      else await refresh(); // 새 글의 단추를 풀어 준다
+    } catch (e) {
+      busy = false;
+      if (seq === d.seq()) d.notice(`읽히지 못했습니다: ${e}`);
+      await refresh();
+    }
+  }
+
+  $("reading-go").addEventListener("click", () => void readDraft());
+
+  return {
+    /** 지금 글 기준으로 다시 그린다(모델 호출 없음) */
+    refresh,
+    busy: () => busy,
+  };
 }
