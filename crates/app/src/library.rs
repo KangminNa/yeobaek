@@ -1,5 +1,5 @@
 //! 서재 검색을 글 쪽에 잇는다: 맥락 항목 "서재 N"과, 차면 보내기 때 모델 없이 만드는 카드.
-//! 색인은 앱(lib.rs)이 잠그고 찾는다. 여기는 무엇을 찾을지 정하고, 찾은 것을 세션에 담는다.
+//! 색인은 앱(commands/library.rs)이 잠그고 찾는다. 여기는 무엇을 찾을지 정하고, 찾은 것을 세션에 담는다.
 
 use serde_json::{Value, json};
 use yeobaek_core::card::{CardKind, Source};

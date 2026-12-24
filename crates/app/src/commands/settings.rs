@@ -1,0 +1,134 @@
+//! 첫 실행과 설정 명령: 키, 모델, 글씨, 서재 고르기, 지난 대화 가져오기.
+
+use std::path::PathBuf;
+
+use tauri::{AppHandle, State};
+use yeobaek_brain::proxy::Models;
+use yeobaek_library::root::RealProbe;
+use yeobaek_library::{Imported, claude_code};
+
+use crate::commands::library::{current_library, spawn_reindex, with_index};
+use crate::session::now_ms;
+use crate::setup;
+use crate::setup::{KeySaved, SetupView};
+use crate::state::{AppState, aside, config_path};
+
+/// 첫 실행·설정 화면
+#[tauri::command]
+pub(crate) fn setup_view(state: State<'_, AppState>) -> Result<SetupView, String> {
+    let config = state.config()?;
+    let index = state.index.lock().map_err(|e| e.to_string())?;
+    Ok(setup::view(&config, state.keys.as_ref(), index.as_ref()))
+}
+
+/// 고를 수 있는 모델 전체(키가 있는 회사의 목록, Claude Code 명령). 회사에 물으므로 따로 돈다
+#[tauri::command]
+pub(crate) async fn model_choices(app: AppHandle) -> Result<setup::ChoicesView, String> {
+    aside(app, move |state| {
+        let models = state.config()?.models;
+        let store = state.keys.as_ref();
+        Ok(setup::choices(
+            &models,
+            store,
+            |p| setup::list_models(p, store),
+            yeobaek_brain::cli::available(),
+        ))
+    })
+    .await
+}
+
+/// 키를 키체인에 넣는다. 넣기 전에 그 회사에 한 번 확인한다(몇 초 걸릴 수 있어 따로 돈다).
+/// 키는 여기서 키체인으로만 간다. 기록, 설정, 로그에 쓰지 않는다
+#[tauri::command]
+pub(crate) async fn save_key(
+    provider: String,
+    key: String,
+    app: AppHandle,
+) -> Result<KeySaved, String> {
+    aside(app, move |state| {
+        let saved = setup::save_key(state.keys.as_ref(), &provider, &key, |k| {
+            setup::check_key(&provider, k)
+        })?;
+        drop(key);
+        let config = state.config()?;
+        state.reconnect(&config);
+        Ok(saved)
+    })
+    .await
+}
+
+/// 키체인에서 키를 지운다
+#[tauri::command]
+pub(crate) fn delete_key(
+    provider: String,
+    state: State<'_, AppState>,
+) -> Result<SetupView, String> {
+    if !yeobaek_brain::keys::PROVIDERS
+        .iter()
+        .any(|(p, _, _)| *p == provider)
+    {
+        return Err("키를 넣을 수 없는 회사입니다".into());
+    }
+    state.keys.delete(&provider).map_err(|e| e.to_string())?;
+    let config = state.config()?;
+    state.reconnect(&config);
+    setup_view(state)
+}
+
+#[tauri::command]
+pub(crate) fn save_models(models: Models, state: State<'_, AppState>) -> Result<SetupView, String> {
+    let config = setup::save_models(&config_path()?, models)?;
+    state.set_config(config);
+    setup_view(state)
+}
+
+/// 쓰는 화면의 글씨. 화면이 처음 뜰 때 받는다
+#[tauri::command]
+pub(crate) fn editor_settings(
+    state: State<'_, AppState>,
+) -> Result<yeobaek_brain::config::Editor, String> {
+    Ok(state.config()?.editor)
+}
+
+/// 글씨를 저장한다. 저장한 값(맞춘 값)을 돌려준다
+#[tauri::command]
+pub(crate) fn save_editor(
+    editor: yeobaek_brain::config::Editor,
+    state: State<'_, AppState>,
+) -> Result<yeobaek_brain::config::Editor, String> {
+    let config = setup::save_editor(&config_path()?, &editor)?;
+    // 글씨만 바뀌었다: 두뇌는 다시 잇지 않는다
+    let saved = config.editor.clone();
+    state.config.lock().map_err(|e| e.to_string())?.editor = saved.clone();
+    Ok(saved)
+}
+
+/// 서재를 고른다. 동기화 폴더와 네트워크 드라이브는 까닭을 돌려준다
+#[tauri::command]
+pub(crate) fn choose_library(
+    path: PathBuf,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<SetupView, String> {
+    let (lib, config) = setup::choose_library(&config_path()?, &path, &RealProbe)?;
+    *state.library.lock().map_err(|e| e.to_string())? = Some(lib);
+    state.set_config(config);
+    spawn_reindex(app);
+    setup_view(state)
+}
+
+/// Claude Code 지난 대화를 가져온다(가져오기를 켠다)
+#[tauri::command]
+pub(crate) async fn import_sessions(app: AppHandle) -> Result<Imported, String> {
+    aside(app, move |state| {
+        let dir = claude_code::default_dir().ok_or("홈 폴더를 찾지 못했습니다")?;
+        // 가져오기는 오래 걸릴 수 있다. 서재 잠금은 바로 놓는다(서재는 경로뿐)
+        let lib = current_library(&state).ok_or("서재를 먼저 골라 주세요")?;
+        let (r, config) = with_index(&state, |idx| {
+            setup::import_sessions(&config_path()?, &lib, idx, &dir, now_ms())
+        })?;
+        state.set_config(config);
+        Ok(r)
+    })
+    .await
+}

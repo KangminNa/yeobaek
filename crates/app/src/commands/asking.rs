@@ -1,0 +1,126 @@
+//! 사용자가 눌러서 두뇌를 부르는 명령: 묻기, 써줘, 글만 읽기, 추천받기. 하루 한도에 걸지 않는다.
+//! 세션 잠금 밖에서 부르고, 그사이 다른 글을 열었으면 답을 버린다.
+
+use tauri::{AppHandle, State};
+
+use crate::commands::library::refresh_library;
+use crate::session::now_ms;
+use crate::state::{AppState, aside, clock, today, with_same, with_session};
+use crate::talk::{ChatView, ContextItem, Turn};
+use crate::write::{MakeAsk, Preview};
+use crate::{reading, suggest};
+
+/// 대화창: 지난 대화, 지난 세션, 지금 들어갈 맥락 항목. `cursor`는 편집기 위치(UTF-16)
+#[tauri::command]
+pub(crate) fn chat_view(
+    cursor: Option<usize>,
+    state: State<'_, AppState>,
+) -> Result<ChatView, String> {
+    refresh_library(&state, cursor);
+    with_session(&state, |s| s.chat_view(cursor, clock()))
+}
+
+/// 묻는다. 두뇌는 몇 초 걸리므로 화면을 막지 않게 따로 돈다. `exclude`는 칸에서 뺀 맥락 항목
+#[tauri::command]
+pub(crate) async fn ask(
+    question: String,
+    cursor: Option<usize>,
+    exclude: Vec<String>,
+    app: AppHandle,
+) -> Result<Turn, String> {
+    aside(app, move |state| {
+        refresh_library(&state, cursor);
+        let (asking, path) = with_session(&state, |s| {
+            Ok((
+                s.begin_ask(&question, cursor, &exclude, clock())?,
+                s.path().to_path_buf(),
+            ))
+        })?;
+        let result = state.chat.ask(&asking.req);
+        with_same(&state, &path, "답을", |s| {
+            s.finish_ask(&asking, &result, &today(), now_ms())
+        })
+    })
+    .await
+}
+
+/// 써줘 칸 아래 맥락 항목. `selection`은 고칠 글(편집기 위치 [from, to))
+#[tauri::command]
+pub(crate) fn write_context(
+    cursor: Option<usize>,
+    selection: Option<[usize; 2]>,
+    state: State<'_, AppState>,
+) -> Result<Vec<ContextItem>, String> {
+    refresh_library(&state, cursor);
+    with_session(&state, |s| s.write_context(cursor, selection, clock()))
+}
+
+/// 써줘. 미리보기만 돌려준다. 본문에 넣는 것은 화면이 넣기를 누를 때(편집으로) 한다
+#[tauri::command]
+pub(crate) async fn make(
+    instruction: String,
+    cursor: Option<usize>,
+    selection: Option<[usize; 2]>,
+    previous: Option<i64>,
+    exclude: Vec<String>,
+    research: bool,
+    app: AppHandle,
+) -> Result<Preview, String> {
+    aside(app, move |state| {
+        refresh_library(&state, cursor);
+        let (making, path) = with_session(&state, |s| {
+            Ok((
+                s.begin_make(
+                    &MakeAsk {
+                        instruction,
+                        cursor,
+                        selection,
+                        previous,
+                        exclude,
+                        research,
+                    },
+                    clock(),
+                )?,
+                s.path().to_path_buf(),
+            ))
+        })?;
+        let result = state.writer.make(&making.req);
+        with_same(&state, &path, "미리보기를", |s| {
+            s.finish_make(&making, &result, &today(), now_ms())
+        })
+    })
+    .await
+}
+
+/// 글만 읽기(11-2): 맥락 없는 모델이 본문만 읽는다. 사용자가 부를 때만
+#[tauri::command]
+pub(crate) async fn read_draft(app: AppHandle) -> Result<reading::ReadingView, String> {
+    aside(app, move |state| {
+        let (pending, path) = with_session(&state, |s| {
+            Ok((s.begin_reading(now_ms())?, s.path().to_path_buf()))
+        })?;
+        let result = state.chat.read(&pending.req);
+        with_same(&state, &path, "읽기를", |s| {
+            s.finish_reading(&pending, &result, &today(), now_ms())
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+pub(crate) fn reading_view(state: State<'_, AppState>) -> Result<reading::ReadingView, String> {
+    with_session(&state, |s| s.reading_view())
+}
+
+/// 쓸거리 추천을 받는다. 사용자가 눌렀을 때. 대화 두뇌로 부르고 하루 한도에 걸지 않는다
+#[tauri::command]
+pub(crate) async fn suggest_now(app: AppHandle) -> Result<suggest::SuggestView, String> {
+    aside(app, move |state| {
+        let pending = with_session(&state, |s| s.begin_suggest(clock(), false))?;
+        let result = state.chat.suggest(&pending.req);
+        with_same(&state, &pending.path, "추천을", |s| {
+            s.finish_suggest(&pending, &result, Some(&today()), now_ms())
+        })
+    })
+    .await
+}

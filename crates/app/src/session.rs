@@ -63,7 +63,7 @@ pub struct Pending {
     pub anchor: String,
 }
 
-/// 지금 시각과 오늘이 시작된 시각(사용자 시간대). 화면 쪽(lib.rs)이 정해서 넘긴다
+/// 지금 시각과 오늘이 시작된 시각(사용자 시간대). 화면 쪽(state.rs의 `clock`)이 정해서 넘긴다
 #[derive(Debug, Clone, Copy)]
 pub struct Clock {
     pub now_ms: u64,

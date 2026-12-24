@@ -1,0 +1,191 @@
+//! 저절로 하는 일: 수집, 검토, 추천([`spawn_job`])과 계속 가져오기. 켜고 끄는 명령과 결과를 보는 명령도 여기 있다.
+//! 세션 잠금 밖에서 돌고, 끝나면 화면에 알린다(`collected`, `reviewed`, `suggested`).
+
+use std::path::Path;
+use std::sync::atomic::Ordering;
+
+use serde::Serialize;
+use tauri::{AppHandle, Emitter, Manager, State};
+use yeobaek_brain::BrainError;
+
+use crate::collect::Job;
+use crate::commands::library::{current_library, try_search};
+use crate::predict::PredictView;
+use crate::review::{PendingReview, ReviewView};
+use crate::session::{Pending, now_ms};
+use crate::state::{AppState, clock, today, with_same, with_session};
+use crate::{library, suggest};
+
+/// 수집이 끝났다는 알림. 화면은 입력이 멈춰 있을 때만 "모은 것"을 다시 그린다
+#[derive(Clone, Serialize)]
+pub(crate) struct CollectedNote {
+    added: usize,
+    /// 사용자가 알아야 할 실패(연결 끊김 등). 출처가 확인되지 않아 버린 카드는 여기 오지 않는다
+    error: Option<String>,
+}
+
+/// 때가 된 자료원에서 새 글을 가져온다. 새 글이 있으면 지금 글과 견주어 카드로 만들고 화면에 알린다
+pub(crate) fn poll_feeds(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    let shared = yeobaek_brain::sources::shared();
+    if state
+        .feeds
+        .poll(&shared, &yeobaek_brain::reference::latest, now_ms)
+        == 0
+    {
+        return;
+    }
+    // 열어 둔 글이 없으면 모아 두기만 한다
+    let added = with_session(&state, |s| {
+        let ask = s.feed_ask(clock())?;
+        let found = state.feeds.matching(&shared, &ask.terms);
+        s.add_feed_cards(&ask, &found, now_ms())
+    });
+    if let Ok(added) = added
+        && added > 0
+    {
+        let _ = app.emit("collected", CollectedNote { added, error: None });
+    }
+}
+
+#[tauri::command]
+pub(crate) fn suggest_view(state: State<'_, AppState>) -> Result<suggest::SuggestView, String> {
+    with_session(&state, |s| s.suggest_view())
+}
+
+#[tauri::command]
+pub(crate) fn dismiss_suggestion(
+    event: i64,
+    index: usize,
+    state: State<'_, AppState>,
+) -> Result<suggest::SuggestView, String> {
+    with_session(&state, |s| s.dismiss_suggestion(event, index, now_ms()))
+}
+
+/// "멈추면 저절로"를 켜고 끈다. 켜도 바로 부르지 않고 다음 멈춤을 기다린다
+#[tauri::command]
+pub(crate) fn set_suggesting(on: bool, state: State<'_, AppState>) -> Result<(), String> {
+    state.suggesting.store(on, Ordering::SeqCst);
+    if let Some(s) = state.session.lock().map_err(|e| e.to_string())?.as_mut() {
+        s.suggesting = on;
+    }
+    Ok(())
+}
+
+pub(crate) fn spawn_suggest(app: AppHandle, p: suggest::PendingSuggest) {
+    spawn_job(app, Job::Suggest, move |state| {
+        let result = state.collector.suggest(&p.req, &today());
+        let added = with_same(state, &p.path, "추천을", |s| {
+            s.finish_suggest(&p, &result, None, now_ms())
+        });
+        (added.map_or(0, |v| v.items.len()), result.err())
+    });
+}
+
+/// 검토 보기를 켜고 끈다. 켜면 바로 한 번 검토한다(쉬는 시간을 보지 않는다)
+#[tauri::command]
+pub(crate) fn set_review(
+    on: bool,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<ReviewView, String> {
+    state.reviewing.store(on, Ordering::SeqCst);
+    let mut guard = state.session.lock().map_err(|e| e.to_string())?;
+    let Some(s) = guard.as_mut() else {
+        return Ok(ReviewView {
+            on,
+            claims: vec![],
+            waiting: 0,
+        });
+    };
+    s.set_reviewing(on);
+    let pending = s.take_review(clock(), state.collector.hold(Job::Review, &today()), true)?;
+    let view = s.review_view()?;
+    drop(guard);
+    if let Some(r) = pending {
+        spawn_review(app, r);
+    }
+    Ok(view)
+}
+
+#[tauri::command]
+pub(crate) fn review_view(state: State<'_, AppState>) -> Result<ReviewView, String> {
+    with_session(&state, |s| s.review_view())
+}
+
+pub(crate) fn spawn_review(app: AppHandle, p: PendingReview) {
+    spawn_job(app, Job::Review, move |state| {
+        let result = state.collector.review(&p.req, &today());
+        let added = with_same(state, &p.path, "검토를", |s| {
+            s.add_review(&p, &result, now_ms())
+        })
+        .inspect_err(|e| eprintln!("{e}"));
+        (added.unwrap_or(0), result.err())
+    });
+}
+
+pub(crate) fn spawn_collect(app: AppHandle, p: Pending) {
+    spawn_job(app, Job::Collect, move |state| {
+        let result = state.collector.run(&p, &today());
+        let (mut added, due) = with_same(state, &p.path, "카드를", |s| {
+            let added = s.add_gathered(&p, &result, now_ms())?;
+            Ok((added, s.take_predicted_due()))
+        })
+        .inspect_err(|e| eprintln!("{e}"))
+        .unwrap_or_default();
+        // 새로 예측한 주제는 서재에서도 모델 없이 찾아 그 예측에 묶는다(색인이 바쁘면 건너뛴다)
+        for ask in &due {
+            added += add_from_library(state, &p.path, ask).unwrap_or(0);
+        }
+        (added, result.err())
+    });
+}
+
+/// 저절로 하는 일 하나를 잠금 밖에서 돌리고 끝나면 화면에 알린다. 같은 일이 이미 돌고 있으면 하지 않는다.
+/// `f`는 두뇌를 부른 뒤 세션을 다시 잠가 결과를 넣고, 더해진 수와 실패를 돌려준다
+fn spawn_job(
+    app: AppHandle,
+    job: Job,
+    f: impl FnOnce(&AppState) -> (usize, Option<BrainError>) + Send + 'static,
+) {
+    if !app.state::<AppState>().collector.start(job) {
+        return;
+    }
+    std::thread::spawn(move || {
+        let state = app.state::<AppState>();
+        let (added, error) = f(&state);
+        state.collector.finish(job);
+        let (event, name) = match job {
+            Job::Collect => ("collected", "자동 수집"),
+            Job::Review => ("reviewed", "검토"),
+            Job::Suggest => ("suggested", "쓸거리 추천"),
+        };
+        let error = error.map(|e| format!("{name}: {e}"));
+        let _ = app.emit(event, CollectedNote { added, error });
+    });
+}
+
+/// 서재에서 모델 없이 찾아 카드로 만든다. 만든 수를 돌려준다. 색인이 바쁘면(훑는 중) 이번은 건너뛴다
+pub(crate) fn add_from_library(
+    state: &AppState,
+    path: &Path,
+    ask: &library::LibraryAsk,
+) -> Result<usize, String> {
+    let Some(lib) = current_library(state) else {
+        return Ok(0);
+    };
+    let exclude = lib.locator(path);
+    let words = ask.terms.join(" ");
+    match try_search(state, &words, library::CARD_HITS, exclude.as_deref()) {
+        Some(hits) if !hits.is_empty() => with_same(state, path, "서재 카드를", |s| {
+            s.add_library_cards(ask, &hits, now_ms())
+        }),
+        _ => Ok(0),
+    }
+}
+
+/// 패널 "곧 필요할 것"
+#[tauri::command]
+pub(crate) fn predictions_view(state: State<'_, AppState>) -> Result<PredictView, String> {
+    with_session(&state, |s| s.predictions_view())
+}

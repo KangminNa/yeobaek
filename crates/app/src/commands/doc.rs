@@ -1,0 +1,237 @@
+//! 글 명령: 열기, 편집 기록, 저장, 목적, 변환.
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
+
+use serde::Serialize;
+use tauri::{AppHandle, State};
+use yeobaek_core::card::Card;
+use yeobaek_core::edit::Edit;
+use yeobaek_core::now::Now;
+use yeobaek_core::purpose::PurposeKind;
+
+use crate::block::BlockView;
+use crate::collect::Job;
+use crate::commands::auto::{add_from_library, spawn_collect, spawn_review, spawn_suggest};
+use crate::commands::library::spawn_reindex;
+use crate::convert;
+use crate::predict::PredictView;
+use crate::review::ReviewView;
+use crate::session::{PurposeView, Session, Status, now_ms};
+use crate::state::{AppState, aside, clock, today, with_doc, with_session};
+use crate::talk::ChatView;
+
+/// 처음 열 글: 실행할 때 준 경로, 없으면 서재에서 가장 최근에 고친 글
+#[tauri::command]
+pub(crate) fn initial_path(state: State<'_, AppState>) -> Option<String> {
+    if let Some(p) = &state.initial {
+        return Some(p.display().to_string());
+    }
+    let lib = state.library.lock().ok()?;
+    lib.as_ref()?
+        .docs()
+        .into_iter()
+        .next()
+        .map(|p| p.display().to_string())
+}
+
+#[derive(Serialize)]
+pub(crate) struct Opened {
+    path: String,
+    text: String,
+    purpose: PurposeView,
+    now: Now,
+    cards: Vec<Card>,
+    chat: ChatView,
+    review: ReviewView,
+    predictions: PredictView,
+    blocks: Vec<BlockView>,
+}
+
+#[derive(Serialize)]
+pub(crate) struct PurposeSaved {
+    purpose: PurposeView,
+    status: Status,
+}
+
+#[tauri::command]
+pub(crate) fn open_doc(
+    path: PathBuf,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<Opened, String> {
+    // 서재의 글과 자료가 앱 밖에서 바뀌었을 수 있다. 바뀐 파일만 다시 읽는다
+    spawn_reindex(app);
+    let c = clock();
+    let mut guard = state.session.lock().map_err(|e| e.to_string())?;
+    // 앞의 글의 세션을 먼저 닫는다(압축). 같은 글을 다시 열 때 새 세션이 그것을 "닫지 못한 세션"으로 보지 않게
+    if let Some(old) = guard.as_mut() {
+        old.end_session(c.now_ms)?;
+    }
+    let opened = Session::open(&path).and_then(|(mut session, text)| {
+        session.set_reviewing(state.reviewing.load(Ordering::SeqCst));
+        session.suggesting = state.suggesting.load(Ordering::SeqCst);
+        let opened = Opened {
+            review: session.review_view()?,
+            predictions: session.predictions_view()?,
+            blocks: session.blocks_view()?,
+            path: path.display().to_string(),
+            text,
+            purpose: session.purpose_view()?,
+            now: session.now(c)?,
+            cards: session.cards()?,
+            chat: session.chat_view(None, c)?,
+        };
+        Ok((session, opened))
+    });
+    match opened {
+        Ok((session, opened)) => {
+            *guard = Some(session);
+            Ok(opened)
+        }
+        Err(e) => {
+            // 열지 못했으면 앞의 글을 그대로 이어 쓴다
+            if let Some(old) = guard.as_mut() {
+                old.begin_session(now_ms())?;
+            }
+            Err(e)
+        }
+    }
+}
+
+/// 편집을 기록한다. `idle`이면 입력이 멈춘 것이고, 그때만 "지금"을 돌려준다.
+/// 멈췄고 보낼 때가 되었으면 차면 보내기를 뒤에서 시작한다
+#[tauri::command]
+pub(crate) fn record_edits(
+    edits: Vec<Edit>,
+    idle: bool,
+    path: String,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<Status, String> {
+    let c = clock();
+    let (mut status, pending, due, review, suggest) = with_doc(&state, &path, |s| {
+        let mut status = s.record(&edits, idle.then_some(c))?;
+        let pending = if idle {
+            s.take_collect(c, state.collector.hold(Job::Collect, &today()))?
+        } else {
+            None
+        };
+        if pending.is_some() {
+            // 방금 보냈으니 "다음 수집"은 비운 무게와 대기 시간으로 다시 센다
+            status.weight = 0.0;
+            status.now = Some(s.now(c)?);
+        }
+        let review = if idle {
+            s.take_review(c, state.collector.hold(Job::Review, &today()), false)?
+        } else {
+            None
+        };
+        let suggest = if idle {
+            s.take_suggest(c, state.collector.hold(Job::Suggest, &today()))?
+        } else {
+            None
+        };
+        Ok((status, pending, s.take_library_due(), review, suggest))
+    })?;
+    // 서재와 모아 둔 새 글에서는 모델 없이 바로 카드를 만든다
+    if let Some(ask) = &due {
+        let mut added = add_from_library(&state, Path::new(&path), ask)?;
+        let found = state
+            .feeds
+            .matching(&yeobaek_brain::sources::shared(), &ask.terms);
+        if !found.is_empty() {
+            added += with_doc(&state, &path, |s| s.add_feed_cards(ask, &found, now_ms()))?;
+        }
+        if added > 0 {
+            status.cards = Some(with_doc(&state, &path, |s| s.cards())?);
+        }
+    }
+    if let Some(p) = pending {
+        spawn_collect(app.clone(), p);
+    }
+    if let Some(p) = suggest {
+        spawn_suggest(app.clone(), p);
+    }
+    if let Some(r) = review {
+        spawn_review(app, r);
+    }
+    Ok(status)
+}
+
+/// 변환(11-4): 형식만 바꾼다. 모델도 네트워크도 쓰지 않는다. `save`면 글 폴더 `변환/`에 쓴다.
+/// 조판은 몇 초 걸릴 수 있어 글을 붙들지 않고 따로 돌린다
+#[tauri::command]
+pub(crate) async fn convert_doc(
+    ask: convert::ConvertAsk,
+    path: String,
+    app: AppHandle,
+) -> Result<convert::ConvertView, String> {
+    aside(app, move |state| {
+        let job = with_doc(&state, &path, |s| s.convert_job(&ask))?;
+        let made = job.run()?;
+        if !ask.save {
+            return Ok(made.view);
+        }
+        with_doc(&state, &path, |s| s.save_converted(made, now_ms()))
+    })
+    .await
+}
+
+#[tauri::command]
+pub(crate) fn convert_start(
+    path: String,
+    state: State<'_, AppState>,
+) -> Result<convert::Start, String> {
+    with_doc(&state, &path, |s| {
+        Ok(convert::Start {
+            title: s.default_title(),
+            paper: s.paper_info()?,
+        })
+    })
+}
+
+/// 논문 정보 칸. 고친 뒤 멈추거나 화면을 떠날 때 온다
+#[tauri::command]
+pub(crate) fn save_paper_info(
+    info: convert::PaperInfo,
+    path: String,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    with_doc(&state, &path, |s| s.save_paper_info(&info))
+}
+
+#[tauri::command]
+pub(crate) fn list_cards(state: State<'_, AppState>) -> Result<Vec<Card>, String> {
+    with_session(&state, |s| s.cards())
+}
+
+#[tauri::command]
+pub(crate) fn save_purpose(
+    kind: PurposeKind,
+    fields: Vec<(String, String)>,
+    state: State<'_, AppState>,
+) -> Result<PurposeSaved, String> {
+    with_session(&state, |s| {
+        let (purpose, status) = s.save_purpose(kind, &fields, clock())?;
+        Ok(PurposeSaved { purpose, status })
+    })
+}
+
+#[tauri::command]
+pub(crate) fn resync(
+    text: String,
+    path: String,
+    state: State<'_, AppState>,
+) -> Result<Status, String> {
+    with_doc(&state, &path, |s| Ok(s.resync(&text)))
+}
+
+#[tauri::command]
+pub(crate) fn save_doc(
+    text: String,
+    path: String,
+    state: State<'_, AppState>,
+) -> Result<Status, String> {
+    with_doc(&state, &path, |s| s.save(&text, now_ms()))
+}
