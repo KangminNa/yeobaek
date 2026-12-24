@@ -27,6 +27,8 @@ const MAX_TEXT_CHARS: usize = 600;
 /// 이만큼 비슷하면 같은 추천이다
 const SAME: f32 = 0.6;
 const UNCHECKED: &str = "[확인 필요]";
+/// 재료 글에 이미 있던 출처 번호 대신 보내는 말. 대괄호 번호는 재료의 번호뿐이어야 한다
+const SOURCED: &str = "(출처 있음)";
 
 pub const SUGGEST_SYSTEM: &str = "\
 당신은 글쓴이 옆에서 다음에 쓸거리를 짚어 주고, 그 대목을 짧게 써 보이는 편집자다. 글의 주인은 글쓴이다. \
@@ -61,9 +63,10 @@ text를 쓰는 법:
 빈칸 말고는 쓸 것이 없으면, 이미 적은 일을 견주거나 뜻을 풀거나 물음을 좁히는 글을 쓴다.
 - 장면과 대사를 지어 써도 되는 것은 소설, 동화, 희곡뿐이다. 목적에 그렇게 적혀 있거나 본문이 지어낸 인물의 이야기일 때만이고, \
 '나'의 이야기인데 소설이라는 말이 없으면 실제로 겪은 일로 본다. 지어 쓸 때도 이미 정한 설정과 어긋나지 않게 한다.
-- 사실과 숫자는 재료에 있는 것만 쓴다. 책, 논문, 기관 이름을 만들어 넣지 않는다. \
+- 사실과 숫자는 재료에 있는 것만 쓴다. 숫자는 단위까지 재료 그대로 옮긴다. 책, 논문, 기관 이름을 만들어 넣지 않는다. \
 모은 자료를 쓴 문장 끝에는 그 재료의 번호를 [4]처럼 단다(앱이 출처로 바꾼다). 다른 번호는 달지 않는다. \
-소설이나 시에는 번호를 달지 않고 장면 속에 녹인다.
+소설이나 시에는 번호를 달지 않고 장면 속에 녹인다. \
+재료 속의 (출처 있음)은 그 말에 이미 출처가 달렸다는 앱의 표시다. text에는 쓰지 않는다.
 - 본문에 이미 있는 문장을 되풀이하거나 다듬어 쓰지 않는다.
 - 설명, 머리말, 따옴표, 마크다운을 붙이지 않는다.
 
@@ -72,6 +75,8 @@ text를 쓰는 법:
 
 <rewrite>가 있으면 새로 고르지 않는다. 글쓴이가 그 추천 하나의 글을 다시 써 달라고 한 것이다. \
 items에 하나만 내고, ask대로 text를 다시 쓴다(위의 쓰는 법은 그대로 지킨다). ask가 비었으면 다른 첫머리, 다른 짜임으로 새로 쓴다. \
+ask에 글쓴이가 적은 사실과 숫자는 글쓴이가 알려 준 것이니 그대로 쓴다. \
+ask가 길게 써 달라고 하면 100~250자를 넘겨도 되지만 550자는 넘기지 않는다. \
 what과 why는 ask가 방향을 바꿀 때만 고친다.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -124,6 +129,9 @@ pub struct Material {
     pub text: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub card: Option<CardRef>,
+    /// 본문 문단이면 몇째 문단인가(0부터). 두뇌로 가지 않는다: 첫머리가 같은 문단이 여럿일 때 앱이 가린다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<usize>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -210,7 +218,8 @@ pub fn suggest_message(req: &SuggestRequest) -> String {
             } else {
                 format!("{}: ", safe(&m.title))
             };
-            format!("[{}] ({}) {title}{}", i + 1, m.kind.label(), safe(&m.text))
+            let text = safe(&without_marks(&m.text));
+            format!("[{}] ({}) {title}{text}", i + 1, m.kind.label())
         })
         .collect();
     let mut out = format!("<materials>\n{}\n</materials>", materials.join("\n"));
@@ -222,7 +231,7 @@ pub fn suggest_message(req: &SuggestRequest) -> String {
             safe(&r.why),
             basis.join(" "),
             r.after.unwrap_or(0),
-            safe(&r.text),
+            safe(&with_material_numbers(req, &r.text)),
             safe(&r.ask),
         ));
     } else if !req.already.is_empty() {
@@ -234,6 +243,37 @@ pub fn suggest_message(req: &SuggestRequest) -> String {
         out.push_str(&format!("\n\n<already>\n{}\n</already>", list.join("\n")));
     }
     out
+}
+
+/// 재료 글 속의 출처 번호(`[4]`, `[1, 3]`)를 [`SOURCED`]로 바꾼다. 두면 두뇌가 옮겨 적은 번호를 재료의 번호로 읽게 된다
+fn without_marks(s: &str) -> String {
+    static MARK: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    MARK.get_or_init(|| regex::Regex::new(r"\[([^\[\]\n]*)\]").expect("정규식"))
+        .replace_all(s, |c: &regex::Captures| match citation_numbers(&c[1]) {
+            // `[2019-2023]`은 출처 번호가 아니다
+            Some(ns) if ns.iter().all(|n| *n < 1000) => SOURCED.to_string(),
+            _ => c[0].to_string(),
+        })
+        .into_owned()
+}
+
+/// 화면에 보인 추천 글([`written`])의 출처 번호를 재료의 번호로 되돌리고, 앱이 붙인 출처 목록은 뺀다
+fn with_material_numbers(req: &SuggestRequest, text: &str) -> String {
+    let Some(at) = text.rfind("\n\n[1] ") else {
+        return text.to_string();
+    };
+    let map: Vec<Option<usize>> = text[at..]
+        .lines()
+        .filter(|l| !l.is_empty())
+        .map(|l| {
+            let from = |m: &Material| {
+                let card = m.card.as_ref();
+                card.is_some_and(|c| l.ends_with(&format!(", {}", c.locator.trim())))
+            };
+            req.materials.iter().position(from).map(|i| i + 1)
+        })
+        .collect();
+    crate::renumber(&text[..at], &map)
 }
 
 pub fn suggest_schema() -> Value {
@@ -410,7 +450,7 @@ fn written(
     raw: &str,
     cfg: &GuardConfig,
 ) -> Result<String, &'static str> {
-    let text = without_list(&tidy(raw));
+    let text = without_list(&tidy(&raw.replace(SOURCED, "")));
     if text.is_empty() {
         return Err("no_text");
     }
@@ -425,9 +465,12 @@ fn written(
         return Err("text_echoes_draft");
     }
     let (text, cited) = cite(req, basis, &text);
-    let mut known = numbers(&req.draft);
+    let mut known = settled(&req.draft);
     for m in req.materials.iter().filter(|m| m.kind.own()).chain(&*basis) {
-        known.extend(numbers(&format!("{} {}", m.title, m.text)));
+        known.extend(settled(&format!("{} {}", m.title, m.text)));
+    }
+    if let Some(r) = &req.rewrite {
+        known.extend(settled(&format!("{} {}", r.ask, r.text)));
     }
     let mut text = flag_numbers(&unchecked_citations(&text, &[]), &known);
     if !cited.is_empty() {
@@ -510,12 +553,93 @@ fn cite(req: &SuggestRequest, basis: &mut Vec<Material>, text: &str) -> (String,
     (text, cited)
 }
 
-/// 재료에 없는 숫자 뒤에 `[확인 필요]`를 단다. 붙어 있는 숫자들("1978년 7월 14일")에는 한 번만
+/// 만·천이나 million이 붙은 수. "1만 2천"과 "12,000", "120만"과 "1.2 million"은 같은 수다
+fn amounts() -> &'static regex::Regex {
+    static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    RE.get_or_init(|| {
+        let n = r"\d[\d,]*(?:\.\d+)?";
+        regex::Regex::new(&format!(
+            r"(?i)(?:{n} ?(?:[백천][만억조]?|[만억조]) ?)+(?:\d[\d,]*)?|{n} (?:thousand|million|billion|trillion)"
+        ))
+        .expect("정규식")
+    })
+}
+
+/// 그 수의 값([`numbers`]와 같은 꼴)
+fn amount(s: &str) -> String {
+    // 백·천은 만·억·조 앞에서 모은다: 3억 5천2백만
+    let (mut total, mut section, mut digits) = (0.0, 0.0, String::new());
+    let mut unit = |name: &str, digits: &mut String| {
+        let n: f64 = std::mem::take(digits).parse().unwrap_or(0.0);
+        let (small, big) = match name {
+            "백" => (100.0, 0.0),
+            "천" => (1e3, 0.0),
+            "만" => (1.0, 1e4),
+            "억" => (1.0, 1e8),
+            "조" => (1.0, 1e12),
+            "thousand" => (1.0, 1e3),
+            "million" => (1.0, 1e6),
+            "billion" => (1.0, 1e9),
+            "trillion" => (1.0, 1e12),
+            _ => (1.0, 0.0),
+        };
+        section += n * small;
+        if big > 0.0 {
+            total += section * big;
+            section = 0.0;
+        }
+    };
+    let mut word = String::new();
+    for c in s.to_lowercase().chars() {
+        match c {
+            '0'..='9' | '.' => digits.push(c),
+            'a'..='z' => word.push(c),
+            ',' | ' ' => {}
+            c => unit(c.encode_utf8(&mut [0; 4]), &mut digits),
+        }
+    }
+    unit(&word, &mut digits);
+    format!("{}", ((total + section) * 100.0).round() / 100.0)
+}
+
+/// 확인된 숫자. 바로 뒤에 `[확인 필요]`가 붙은 것은 아직 아니다. 음수는 부호 없이도 쓴다("영하 5도")
+fn settled(s: &str) -> Vec<String> {
+    static OPEN: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let open = OPEN.get_or_init(|| {
+        regex::Regex::new(r"[^\s\[\]]*\d[^\s\[\]]*(?:[ \t]+[^\s\[\]]*\d[^\s\[\]]*)*\[확인 필요\]")
+            .expect("정규식")
+    });
+    let s = open.replace_all(s, " ");
+    let mut out = numbers(&s);
+    let plain: Vec<String> = out
+        .iter()
+        .filter_map(|n| n.strip_prefix('-').map(String::from))
+        .collect();
+    out.extend(plain);
+    out.extend(amounts().find_iter(&s).map(|m| amount(m.as_str())));
+    out
+}
+
+/// 이 글의 숫자가 모두 아는 것인가
+fn all_known(run: &str, known: &[String]) -> bool {
+    let rest = amounts().replace_all(run, |c: &regex::Captures| {
+        if known.contains(&amount(&c[0])) {
+            " ".to_string()
+        } else {
+            c[0].to_string()
+        }
+    });
+    numbers(&rest).iter().all(|n| known.contains(n))
+}
+
+/// 재료에 없는 숫자 뒤에 `[확인 필요]`를 단다. 줄 첫머리의 차례 번호("1. ")는 숫자가 아니다. 붙어 있는 숫자들("1978년 7월 14일")에는 한 번만
 fn flag_numbers(text: &str, known: &[String]) -> String {
     static RUN: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     let run = RUN.get_or_init(|| {
-        regex::Regex::new(r"\[[^\[\]\n]*\]|[^\s\[\]]*\d[^\s\[\]]*(?:[ \t]+[^\s\[\]]*\d[^\s\[\]]*)*")
-            .expect("정규식")
+        regex::Regex::new(
+            r"\[[^\[\]\n]*\]|(?m:^)\d{1,2}\.[ \t]|[^\s\[\]]*\d[^\s\[\]]*(?:[ \t]+[^\s\[\]]*\d[^\s\[\]]*)*",
+        )
+        .expect("정규식")
     });
     let mut out = String::with_capacity(text.len());
     let mut at = 0;
@@ -523,8 +647,9 @@ fn flag_numbers(text: &str, known: &[String]) -> String {
         out.push_str(&text[at..m.start()]);
         at = m.end();
         let run = m.as_str();
-        let checked = run.starts_with('[') || text[at..].starts_with(UNCHECKED);
-        if checked || numbers(run).iter().all(|n| known.contains(n)) {
+        let checked =
+            run.starts_with('[') || run.ends_with([' ', '\t']) || text[at..].starts_with(UNCHECKED);
+        if checked || all_known(run, known) {
             out.push_str(run);
             continue;
         }
@@ -586,6 +711,7 @@ pub(crate) mod tests {
             title: title.into(),
             text: text.into(),
             card: None,
+            at: None,
         };
         SuggestRequest {
             materials: vec![
@@ -610,6 +736,7 @@ pub(crate) mod tests {
                         title: "가로수와 기온".into(),
                         locator: "https://forest.example/shade".into(),
                     }),
+                    at: None,
                     ..m(
                         MaterialKind::Card,
                         "가로수와 기온 (forest.example)",
@@ -893,6 +1020,76 @@ pub(crate) mod tests {
         );
         assert_eq!(s.items[0].what, "그늘이 없어도 괜찮다는 반론");
         assert_eq!(s.items[0].basis, req.materials[1..2]);
+    }
+
+    #[test]
+    fn bracketed_numbers_sent_are_only_material_numbers() {
+        let mut req = request();
+        req.materials[1].text = "나무는 시원하다[4]. 값은 [2019-2023] 표에 있다[1, 3].".into();
+        let shown = "그늘 아래는 2.3도 낮았다[1]. [누가 앉아 있었는지]\n\n[1] 가로수와 기온, https://forest.example/shade";
+        req.rewrite = Some(Rewrite {
+            basis: vec![4],
+            text: shown.into(),
+            ..Default::default()
+        });
+        let m = suggest_message(&req);
+        assert!(
+            m.contains(
+                "[2] (본문 문단) 나무는 시원하다(출처 있음). 값은 [2019-2023] 표에 있다(출처 있음)."
+            ),
+            "{m}"
+        );
+        assert!(
+            m.contains("\ntext: 그늘 아래는 2.3도 낮았다[4]. [누가 앉아 있었는지]\n"),
+            "{m}"
+        );
+        // 그 번호를 그대로 두고 고쳐 쓰면 같은 출처가 남는다
+        let text = "그늘 아래는(출처 있음) 2.3도 낮았다[4].";
+        let s = check_items(&req, vec![raw("가", "나", &[4], 3, text)]);
+        assert_eq!(
+            s.items[0].text,
+            "그늘 아래는 2.3도 낮았다[1].\n\n[1] 가로수와 기온, https://forest.example/shade"
+        );
+    }
+
+    #[test]
+    fn numbers_the_writer_gave_are_known_and_unchecked_ones_are_not() {
+        let mut req = request();
+        req.draft
+            .push_str("\n\n낮 기온이 35.7도까지[확인 필요] 올랐다. 겨울에는 -5도였다.");
+        req.rewrite = Some(Rewrite {
+            basis: vec![3],
+            ask: "평상은 2019년에 사라졌어. 넣어 줘".into(),
+            ..Default::default()
+        });
+        let text = "1. 평상은 2019년에 사라졌다.\n2. 35.7도의 더위였다. 영하 5도의 겨울도 있었다.";
+        let s = check_items(&req, vec![raw("가", "나", &[3], 3, text)]);
+        assert_eq!(
+            s.items[0].text,
+            "1. 평상은 2019년에 사라졌다.\n2. 35.7도의[확인 필요] 더위였다. 영하 5도의 겨울도 있었다."
+        );
+    }
+
+    #[test]
+    fn the_same_amount_in_another_unit_is_known() {
+        for (s, n) in [
+            ("1만 2천", "12000"),
+            ("1만2000", "12000"),
+            ("1.2 million", "1200000"),
+            ("120만", "1200000"),
+            ("3억 5천2백만", "352000000"),
+            ("2.3억", "230000000"),
+            ("5천", "5000"),
+        ] {
+            assert_eq!(amounts().find(s).map(|m| m.as_str()), Some(s));
+            assert_eq!(amount(s), n, "{s}");
+        }
+        let known = settled("In 2023 about 12,000 people planted 1.2 million trees");
+        let text = "2023년 1만 2천 명이 120만 그루를 심었다. 2023년 1만 3천 명이 [1] 3만큼 심었다";
+        assert_eq!(
+            flag_numbers(text, &known),
+            "2023년 1만 2천 명이 120만 그루를 심었다. 2023년 1만 3천[확인 필요] 명이 [1] 3만큼[확인 필요] 심었다"
+        );
     }
 
     #[test]

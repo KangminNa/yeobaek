@@ -1,6 +1,6 @@
 // 추천 글 시험: 누르면 AI가 쓴 추천 글과 근거를 가운데 칸에 보이고, 본문은 "본문에 넣기"를 누를 때만 바뀐다.
 // 넣으면 이어 쓴 문단 바로 뒤에 들어가고 첫 빈칸이 골라진다. ⌘Z 한 번에 넣은 글만 빠진다. 그사이 쓴 글만큼 밀린 자리에도 맞게 넣는다.
-// 저절로 온 추천은 쓰는 중에도, 이 칸을 보고 있을 때도 바꿔 끼우지 않는다. 실패하면 알리고 지난 추천을 둔다. 바깥 글은 HTML이 아니다.
+// 저절로 온 추천은 쓰는 중에도, 보던 것이 남아 있을 때도 바꿔 끼우지 않는다. 실패하면 알리고 지난 추천을 둔다. 바깥 글은 HTML이 아니다.
 // Tauri 백엔드는 가짜다. 실행: ui에서 `npm run dev`를 띄운 뒤 `node e2e/suggest.cjs [스크린샷 경로]`.
 const assert = require('assert');
 const { openSuggest, TEXT, HERE, SHADE, CALL } = require('./lib/suggest.cjs');
@@ -66,7 +66,7 @@ const { openSuggest, TEXT, HERE, SHADE, CALL } = require('./lib/suggest.cjs');
   await page.waitForFunction(() => !/본문에 넣음/.test(document.querySelector('#suggest').textContent), null, { timeout: 8000 });
   assert.strictEqual(await page.isVisible(of(0, '.suggest-insert')), true, '되돌리면 전처럼 보인다');
 
-  // 커서 자리에 넣기: 커서가 있는 문단 뒤. 두 번 빨리 눌러도 한 번만
+  // 커서 문단 뒤에 넣기. 두 번 빨리 눌러도 한 번만
   await page.click('.cm-content');
   await page.keyboard.press('Control+Home');
   await expand(1);
@@ -80,40 +80,48 @@ const { openSuggest, TEXT, HERE, SHADE, CALL } = require('./lib/suggest.cjs');
   // 근거: 내 문단은 본문의 그 자리, 모은 자료는 정보 칸의 그 카드(닫혀 있으면 연다)
   await expand(0);
   await page.click(of(0, '.suggest-basis button'));
-  await page.waitForFunction((t) => { const s = window.yeobaek.view.state; return s.sliceDoc(s.selection.main.from, s.selection.main.to) === t; }, HERE);
+  // 그 문단 끝에 커서만 둔다: 이어 친 글이 문단을 지우지 않는다
+  await page.waitForFunction((t) => { const { doc, selection: { main } } = window.yeobaek.view.state; return main.empty && main.head === doc.toString().indexOf(t) + t.length; }, HERE);
   await page.click('#show-panel');
   assert.strictEqual(await page.isVisible('#panel'), false);
   await page.click(of(0, '.suggest-basis li:nth-child(2) button'));
   assert.ok(await page.isVisible('#panel .card.picked'));
 
-  // 치우면 다시 묻지 않는다
+  // 치우면 그 자리에 되돌리기만 남는다. 글을 더 쓰면 그것도 사라진다
   await expand(0);
   await page.click(of(0, '[data-act="off"]'));
-  await page.waitForFunction(() => document.querySelectorAll('#suggest > .suggestion').length === 2);
-  assert.deepStrictEqual(await calls('dismiss_suggestion'), [{ event: 7, index: 0 }]);
-
-  // 저절로 온 추천: 쓰는 중에는 그대로, 멈추면 그린다
-  const arrive = (what) => page.evaluate((what) => {
-    const t = window.__t;
-    t.items = [{ event: 9, index: 0, versions: [t.version('새 추천 글이다.', 300, { what })] }];
-    t.done = { ...t.done, at: t.done.at + 1000 };
-    window.__emit('suggested', { added: 1, error: null });
-  }, what);
-  const drawn = (what) => page.waitForFunction((w) => document.querySelector('#suggest .suggest-what').textContent === w, what, { timeout: 8000 });
+  await page.waitForFunction((s) => document.querySelector(s).textContent === '치웠습니다: 그늘과 기온 차이 되돌리기', of(0));
+  assert.strictEqual(await page.evaluate(() => document.activeElement.dataset.act), 'back');
+  await page.click(of(0, '[data-act="back"]'));
+  await page.waitForSelector(of(0, '.suggest-insert'));
+  await page.click(of(0, '[data-act="off"]'));
+  await page.waitForSelector(of(0, '[data-act="back"]'));
+  const dismissed = (off) => ({ event: 7, index: 0, off });
+  assert.deepStrictEqual(await calls('dismiss_suggestion'), [true, false, true].map(dismissed));
   await page.click('.cm-content');
   await page.keyboard.type('y');
+  await page.waitForFunction(() => document.querySelectorAll('#suggest > .suggestion').length === 2, null, { timeout: 8000 });
+
+  // 저절로 온 추천: 쓰는 중에는 그대로, 온 뒤에 더 쓰고 멈추면 그린다
+  const arrive = (what) => page.evaluate((what) => window.__t.arrive(what), what);
+  const drawn = (what) => page.waitForFunction((w) => document.querySelector('#suggest .suggest-what').textContent === w, what, { timeout: 8000 });
+  await page.keyboard.type('y');
   await arrive('쓰는 사이 온 추천');
+  await page.keyboard.type('y');
   await page.waitForTimeout(1500);
   assert.deepStrictEqual(await whats(), ['전화를 끊은 뒤', '평상의 이웃들']);
   await drawn('쓰는 사이 온 추천');
 
-  // 이 칸을 보고 있으면 바꿔 끼우지 않고, 떠나면 그린다
-  await page.hover('#suggest .suggest-text');
+  // 멈춘 뒤에 온 것은 보던 것을 바꿔 끼우지 않는다. 누르면 그리고, 앞의 것은 지난 추천으로
   await arrive('보는 사이 온 추천');
-  await page.waitForTimeout(1500);
+  await page.waitForSelector('#suggest-new:not([hidden])');
+  assert.match(await status(), /보던 것은 그대로 두었습니다/);
   assert.deepStrictEqual(await whats(), ['쓰는 사이 온 추천']);
-  await page.hover('.cm-content');
+  await page.click('#suggest-new');
   await drawn('보는 사이 온 추천');
+  assert.strictEqual(await page.isVisible('#suggest-new'), false);
+  assert.match(await status(), /^AI\(echo\)가 썼습니다/);
+  assert.match(await page.textContent('#suggest-past .suggest-what'), /쓰는 사이 온 추천/);
 
   // 실패: 알리고 지난 추천을 둔다. 다시 누를 수 있다
   await page.evaluate(() => { window.__t.fail = '두뇌를 쓸 수 없습니다: 연결 실패'; });

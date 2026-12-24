@@ -19,34 +19,56 @@ function fake({ TEXT, HERE, SHADE, CALL }) {
     ...more,
   });
   const t = (window.__t = {
-    doc: TEXT, done: null, items: [], past: [], short: null, running: false, resting: null,
+    doc: TEXT, short: null, running: false, resting: null,
+    /** 받은 추천의 묶음, 오래된 것부터: { event, at, items } */
+    batches: [],
     /** 두뇌가 답하는 데 걸리는 시간 */
     ms: 150,
     /** 다음 부름은 이 까닭으로 실패한다 */
     fail: '',
     version,
+    /** 묶음 하나가 왔다(앱이 기록한 것). 화면에 알리는 것은 arrive */
+    put: (items) => t.batches.push({ event: 7 + t.batches.length, at: Date.now(), items: items.map((s) => ({ versions: [...s.versions] })) }),
+    /** 저절로 온 추천 */
+    arrive(what) {
+      t.running = false;
+      t.put([{ versions: [version('새 추천 글이다.', 300 + t.batches.length, { what })] }]);
+      window.__emit('suggested', { added: 1, error: null });
+    },
+    /** 다음에 누르면 오는 추천 */
     next: [
-      { event: 7, index: 0, versions: [version(SHADE, 100)] },
-      { event: 7, index: 1, versions: [version(CALL, 101, { what: '전화를 끊은 뒤', why: '그다음이 없습니다', after: '구청에 전화를 걸었다.', basis: [{ kind: 'purpose', title: '한 문장으로', text: '나무는 시설이다' }] })] },
-      { event: 7, index: 2, versions: [version('', null, { what: '평상의 이웃들', why: '이웃 이야기가 없습니다', after: null })] },
+      { versions: [version(SHADE, 100)] },
+      { versions: [version(CALL, 101, { what: '전화를 끊은 뒤', why: '그다음이 없습니다', after: '구청에 전화를 걸었다.', basis: [{ kind: 'purpose', title: '한 문장으로', text: '나무는 시설이다' }] })] },
+      { versions: [version('', null, { what: '평상의 이웃들', why: '이웃 이야기가 없습니다', after: null })] },
     ],
   });
   const range = (text) => {
     const at = text ? t.doc.indexOf(text) : -1;
     return at < 0 ? null : [at, at + text.length];
   };
-  const item = (s) => ({
-    event: s.event, index: s.index,
+  const items = (b) => b.items.map((s, index) => ({
+    event: b.event, index,
     placed: s.versions.some((v) => v.text && t.doc.includes(v.text)),
+    off: !!s.off,
     versions: s.versions.map((v) => ({
-      ...v, after: range(v.after),
+      ...v, after: range(v.after), tail: range(v.after) ? v.after : '',
       basis: v.basis.map((b) => ({ card: null, ...b, range: b.kind === 'here' || b.kind === 'paragraph' ? range(b.text) : null })),
     })),
-  });
-  const view = () =>
-    JSON.parse(JSON.stringify(suggested({
-      done: t.done, items: t.items.map(item), past: t.past.map(item), short: t.short, running: t.running, resting: t.resting,
+  }));
+  const view = (shown) => {
+    const all = t.batches;
+    const found = all.findIndex((b) => b.event === shown);
+    const at = found < 0 ? all.length - 1 : found;
+    const now = all[at];
+    return JSON.parse(JSON.stringify(suggested({
+      done: now ? { event: now.event, at: now.at, model: 'echo' } : null,
+      newer: at < all.length - 1 ? all.at(-1).at : null,
+      items: now ? items(now) : [],
+      past: all.slice(0, Math.max(at, 0)).reverse().flatMap(items).filter((s) => !s.placed),
+      short: t.short, running: t.running, resting: t.resting,
     })));
+  };
+  const spot = ({ event, index }) => t.batches.find((b) => b.event === event).items[index];
   const answer = async () => {
     await wait(t.ms);
     if (t.fail) throw t.fail;
@@ -56,26 +78,17 @@ function fake({ TEXT, HERE, SHADE, CALL }) {
     sources: [{ title: '가로수와 기온', locator: 'https://a.example/1', quote: '그늘은 2.3도 낮았다' }],
   };
   window.__fake.install(async (cmd, args) => {
-    if (cmd === 'suggest_view') return view();
+    if (cmd === 'suggest_view') return view(args.shown);
     if (cmd === 'suggest_now') {
       await answer();
-      t.past = [...t.items, ...t.past];
-      t.items = t.next;
-      t.done = { at: Date.UTC(2026, 11, 24), model: 'echo' };
-      return view();
+      return void t.put(t.next);
     }
     if (cmd === 'rewrite_suggestion') {
       await answer();
-      const s = [...t.items, ...t.past].find((s) => s.event === args.event && s.index === args.index);
-      s.versions.push({ ...s.versions[args.version], text: `다시 쓴 글이다(${args.ask || '다르게'}).`, make: 200 + s.versions.length });
-      return view();
+      const s = spot(args);
+      return void s.versions.push({ ...s.versions[args.version], text: `다시 쓴 글이다(${args.ask || '다르게'}).`, make: 200 + s.versions.length });
     }
-    if (cmd === 'dismiss_suggestion') {
-      const keep = (s) => s.event !== args.event || s.index !== args.index;
-      t.items = t.items.filter(keep);
-      t.past = t.past.filter(keep);
-      return view();
-    }
+    if (cmd === 'dismiss_suggestion') return void (spot(args).off = args.off);
     if (cmd === 'record_edits') {
       for (const e of args.edits) t.doc = t.doc.slice(0, e.pos) + e.inserted + t.doc.slice(e.pos + e.deleted.length);
       return { weight: 1, signals: 0, out_of_sync: false, now: args.idle ? now : null, cards: args.idle ? [card] : null, review: null };

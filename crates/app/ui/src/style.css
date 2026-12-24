@@ -355,7 +355,7 @@ ul.predictions { list-style: none; padding: 0; margin: 0; }
 @media (max-height: 559px) { #question { height: 32px; min-height: 0; } }
 /* 함께 보낼 맥락은 물음 칸에 들어왔을 때만. 보내려면 들어와야 하므로 늘 보고 보낸다 */
 #suggest-panel .ask:not(:focus-within) .context { display: none; }
-#suggest-status { margin: 0 0 8px !important; }
+#suggest-line { margin: 0 0 8px !important; }
 ul.suggestions, ul.suggest-basis { list-style: none; padding: 0; margin: 0; }
 .suggestion { border-top: 1px solid var(--rule); overflow-wrap: anywhere; }
 #suggest > .suggestion:first-child { border-top: 0; }
@@ -376,8 +376,9 @@ button.suggest-tail:hover, .suggest-basis button:hover { text-decoration: underl
 .suggest-actions > div + div { gap: 6px; }
 .suggest-actions button:not(.link, .chip) { padding: 3px 10px; border: 1px solid var(--ink); border-radius: 4px; background: #fff; cursor: pointer; }
 .suggest-actions [data-act="off"] { margin-left: auto; }
-.suggest-ask { flex: 1 1 100px; min-width: 0; padding: 3px 8px; font: inherit; border: 1px solid var(--rule); border-radius: 4px; resize: vertical; }
+.suggest-ask { flex: 1 1 100%; min-width: 0; padding: 3px 8px; font: inherit; border: 1px solid var(--rule); border-radius: 4px; resize: vertical; }
 .suggest-note, .suggest-turns { color: var(--muted); font-size: 12px; }
+.suggestion > .suggest-note { padding: 8px 0; }
 ul.suggest-basis { margin-top: 10px; }
 .suggest-basis li { margin: 4px 0; }
 .suggest-basis button { display: block; padding: 0; border: 0; background: none; text-align: left; }

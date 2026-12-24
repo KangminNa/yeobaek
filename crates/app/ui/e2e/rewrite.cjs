@@ -86,7 +86,7 @@ const { openSuggest, TEXT, HERE, SHADE } = require('./lib/suggest.cjs');
   await page.evaluate(() => { window.__t.ms = 1200; });
   await expand(1);
   await page.click(act(1, 'other'));
-  await page.evaluate(() => { window.__t.items = window.__t.items.map((s) => ({ ...s, event: 20 })); });
+  await page.evaluate(() => { window.__t.batches[0].event = 20; });
   await page.evaluate(() => { window.__t.doc = ''; });
   await open('/서재/글/둘째 글/본문.txt');
   await page.waitForSelector('#suggest .suggestion');

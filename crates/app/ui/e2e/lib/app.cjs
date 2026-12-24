@@ -44,7 +44,7 @@ function fake() {
       ...differs,
     }),
     /** 추천 칸의 답(suggest.rs SuggestView). 아직 추천이 없는 것에서 다른 것만 적는다 */
-    suggested: (differs) => ({ done: null, items: [], past: [], short: null, running: false, resting: null, ...differs }),
+    suggested: (differs) => ({ done: null, newer: null, items: [], past: [], short: null, running: false, resting: null, ...differs }),
     install(answer) {
       window.__TAURI_INTERNALS__ = {
         transformCallback: (cb) => ((callbacks[++id] = cb), id),

@@ -2,7 +2,7 @@ import { Text } from "@codemirror/state";
 import { describe, expect, it } from "vitest";
 
 import type { Range } from "./backend";
-import { placeText, tailOf } from "./place";
+import { placeText } from "./place";
 
 const T = "추천 글이다.";
 const text = (s: string) => Text.of(s.split("\n"));
@@ -54,12 +54,19 @@ describe("place", () => {
     expect(put("가", "가", 0, none)).toBe("가\n\n낮았다[1].<>\n\n[1] [PDF] 숲, https://a.example/1");
   });
 
-  it("앞 문단의 끝을 낱말 사이에서 자른다", () => {
-    expect(tailOf(text("짧은\n문단이다."), [0, 8])).toBe("짧은 문단이다.");
-    const long = `${"아주 긴 문단이다. ".repeat(20)}서 있을 이유가 없는 길이 되었다.`;
-    const tail = tailOf(text(long), [0, long.length]);
-    expect(tail).toMatch(/^… \S/);
-    expect(tail).toMatch(/서 있을 이유가 없는 길이 되었다\.$/);
-    expect(tail.length).toBeLessThanOrEqual(46);
+  it("출처가 달린 글은 앞 글과 그 출처 목록 사이에 끼우지 않는다", () => {
+    const [a, b] = ["낮았다[1].", "비싸다[1].\n\n[1] 값, https://b.example/1"];
+    const list = "[1] 숲, https://a.example/1\n[2] 길, https://a.example/2";
+    const b2 = b.replace("[1].", "[1].<>");
+    expect(put(`${a}\n\n${list}\n\n나`, a, 0, b)).toBe(`${a}\n\n${list}\n\n${b2}\n\n나`);
+    expect(put(`${a}\n\n${list}`, null, 3, b), "커서가 있는 문단").toBe(`${a}\n\n${list}\n\n${b2}`);
+    expect(put(`${a}\n\n\n${list}`, null, a.length + 1, b), "커서가 있는 빈 줄").toBe(`${a}\n\n\n${list}\n\n${b2}`);
+    // 넣은 글에 이어 쓴 내 문단은 목록 앞에 쌓인다. 두 번 넣으면 차례로 놓인다
+    const twice = `${a}\n\n${list}\n\n${b}`;
+    expect(put(twice, a, 0, b)).toBe(`${a}\n\n${list}\n\n${b2}\n\n${b}`);
+    expect(put(`${a}\n\n내 문단\n\n${list}`, "내 문단", 0, b)).toBe(`${a}\n\n내 문단\n\n${list}\n\n${b2}`);
+    // 출처가 없는 글과, 손으로 단 목록은 문단 바로 뒤
+    expect(put(`${a}\n\n${list}`, a, 0)).toBe(`${a}\n\n${T}<>\n\n${list}`);
+    expect(put(`${a}\n\n[1] 홍길동, 2020`, a, 0, b)).toBe(`${a}\n\n${b2}\n\n[1] 홍길동, 2020`);
   });
 });

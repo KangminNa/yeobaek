@@ -1,6 +1,6 @@
 //! 글을 조각([`Out`])으로 읽는다: 문단, 목록, 출처 번호, 블록. 형식마다 다르게 그리는 일은 하지 않는다.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use yeobaek_brain::block::{BlockKind, picture_ext, picture_mime};
 use yeobaek_core::doc::{self, Part, Span};
@@ -45,6 +45,10 @@ pub(super) fn top_number(parts: &[Part]) -> usize {
 
 /// 흩어진 출처 목록과 번호를 하나로 잇는다. 번호는 본문에서 처음 부른 차례
 pub(super) struct Refs<'a> {
+    parts: &'a [Part],
+    /// 덩이마다 그 글을 넣은 요청. 목록이 달린 요청만 있다(손으로 쓴 글과 출처 없는 글은 없음)
+    owner: Vec<Option<i64>>,
+    /// 목록이 있는 덩이의 차례와 줄
     lists: Vec<(usize, &'a [(usize, String)])>,
     top: usize,
     /// 새 목록. 줄이 통째로 같을 때만([`same_ref`]) 하나로 합친다(주소가 같아도 쪽수가 다를 수 있다)
@@ -56,15 +60,27 @@ pub(super) struct Refs<'a> {
 }
 
 impl Refs<'_> {
-    /// `at`번째 덩이에서 부른 `n`: 그 뒤 첫 목록(써줘가 글 끝에 목록을 붙인다), 없으면 바로 앞 목록
+    /// `at`번째 덩이에서 부른 `n`. 앱이 넣은 글이면 함께 넣은 목록, 아니면 바로 아래의 목록, 그다음은 손으로 단 목록이다
+    /// (앱이 넣은 글과 그 목록이 내 글과 내 참고 문헌 사이에 있어도 섞이지 않는다). 모두 없으면 아무 목록이나.
+    /// 같은 조건이면 그 뒤 첫 목록, 없으면 바로 앞 목록
     pub(super) fn find(&self, at: usize, n: usize) -> Option<&str> {
-        let has = |l: &&(usize, &[(usize, String)])| l.1.iter().any(|(k, _)| *k == n);
-        let next = self.lists.iter().filter(|l| l.0 > at).find(has);
-        let list = next.or_else(|| self.lists.iter().rev().filter(|l| l.0 < at).find(has))?;
-        list.1
+        let nearest = |want: &dyn Fn(usize) -> bool| {
+            let has =
+                |l: &&(usize, &[(usize, String)])| want(l.0) && l.1.iter().any(|(k, _)| *k == n);
+            let next = self.lists.iter().filter(|l| l.0 > at).find(has);
+            next.or_else(|| self.lists.iter().rev().filter(|l| l.0 < at).find(has))
+        };
+        let mine = self.owner[at];
+        let blocks = self.parts[at + 1..]
             .iter()
-            .find(|(k, _)| *k == n)
-            .map(|(_, t)| t.as_str())
+            .take_while(|p| matches!(p, Part::Block(_)))
+            .count();
+        let list = nearest(&|l| mine.is_some() && self.owner[l] == mine)
+            .or_else(|| nearest(&|l| l == at + 1 + blocks))
+            .or_else(|| nearest(&|l| mine.is_none() && self.owner[l].is_none()))
+            .or_else(|| nearest(&|_| true))?;
+        let (_, text) = list.1.iter().find(|(k, _)| *k == n)?;
+        Some(text)
     }
 
     pub(super) fn number(&mut self, text: &str) -> usize {
@@ -125,9 +141,42 @@ pub(super) fn half_known(p: &Part, top: usize) -> bool {
     })
 }
 
-pub(super) fn build(text: &str, blocks: &HashMap<i64, BlockIn>, format: Format) -> Built {
-    let parts = doc::parse(text);
+/// 덩이마다 그 글을 넣은 요청(글자가 많은 쪽). 출처 목록을 함께 넣은 요청만 남긴다
+fn owners(lines: &[(usize, Part)], made: &[(usize, i64, usize)]) -> Vec<Option<i64>> {
+    let of = |i: usize| {
+        let end = lines.get(i + 1).map_or(usize::MAX, |l| l.0);
+        let mut chars: BTreeMap<i64, usize> = BTreeMap::new();
+        for (line, make, n) in made {
+            if (lines[i].0..end).contains(line) {
+                *chars.entry(*make).or_default() += n;
+            }
+        }
+        chars.into_iter().max_by_key(|c| c.1).map(|c| c.0)
+    };
+    let all: Vec<Option<i64>> = (0..lines.len()).map(of).collect();
+    let is_list = |i: &usize| matches!(lines[*i].1, Part::Refs { .. });
+    let listed: BTreeSet<i64> = (0..lines.len())
+        .filter(is_list)
+        .filter_map(|i| all[i])
+        .collect();
+    all.into_iter()
+        .map(|o| o.filter(|m| listed.contains(m)))
+        .collect()
+}
+
+/// `made`는 앱이 넣은 글이 있는 줄과 요청 번호([`yeobaek_core::provenance::Provenance::makes_by_line`])
+pub(super) fn build(
+    text: &str,
+    blocks: &HashMap<i64, BlockIn>,
+    made: &[(usize, i64, usize)],
+    format: Format,
+) -> Built {
+    let lines = doc::parse_lines(text);
+    let owner = owners(&lines, made);
+    let parts: Vec<Part> = lines.into_iter().map(|(_, p)| p).collect();
     let mut refs = Refs {
+        parts: &parts,
+        owner,
         lists: parts
             .iter()
             .enumerate()

@@ -262,6 +262,7 @@ pub(crate) mod tests {
                 title: "한 문장으로".into(),
                 text: "나무 그늘 이야기".into(),
                 card: None,
+                at: None,
             }],
             ..Default::default()
         }

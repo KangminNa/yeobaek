@@ -48,7 +48,7 @@ export function createColumns(d: Desk) {
     if ($(side).contains(document.activeElement)) return set(side, false);
     show(side);
     const first = (s: string) => $(side).querySelector<HTMLElement>(s);
-    (first('details[open] [data-act="insert"]') ?? first("#suggest-go:not([hidden])") ?? $(side)).focus();
+    (first('#suggest > li > details[open] [data-act="insert"]') ?? first("#suggest-go:not([hidden])") ?? $(side)).focus();
   }
 
   for (const [i, s] of SIDES.entries()) {

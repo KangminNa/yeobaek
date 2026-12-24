@@ -7,6 +7,7 @@ mod commands;
 pub mod convert;
 pub mod feeds;
 mod library;
+mod place;
 pub mod predict;
 pub mod reading;
 pub mod review;

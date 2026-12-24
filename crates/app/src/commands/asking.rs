@@ -3,12 +3,11 @@
 
 use tauri::{AppHandle, State};
 
-use crate::commands::auto::with_rest;
 use crate::commands::library::refresh_library;
 use crate::reading;
 use crate::session::{Session, now_ms};
 use crate::state::{AppState, aside, clock, today, with_same, with_session};
-use crate::suggest::{PendingSuggest, SuggestView};
+use crate::suggest::PendingSuggest;
 use crate::talk::{ChatView, ContextItem, Turn};
 use crate::write::{MakeAsk, Preview};
 
@@ -116,10 +115,7 @@ pub(crate) fn reading_view(state: State<'_, AppState>) -> Result<reading::Readin
 
 /// 쓸거리 추천과 그 글을 받는다. 사용자가 눌렀을 때. 써줘 두뇌로 부르고 하루 한도에 걸지 않는다
 #[tauri::command]
-pub(crate) async fn suggest_now(
-    cursor: Option<usize>,
-    app: AppHandle,
-) -> Result<SuggestView, String> {
+pub(crate) async fn suggest_now(cursor: Option<usize>, app: AppHandle) -> Result<(), String> {
     suggest_with(app, cursor, move |s| {
         s.begin_suggest(cursor, clock(), false)
     })
@@ -135,7 +131,7 @@ pub(crate) async fn rewrite_suggestion(
     ask: String,
     cursor: Option<usize>,
     app: AppHandle,
-) -> Result<SuggestView, String> {
+) -> Result<(), String> {
     suggest_with(app, cursor, move |s| {
         s.begin_rewrite((event, index, version), &ask, cursor, clock())
     })
@@ -146,15 +142,18 @@ async fn suggest_with(
     app: AppHandle,
     cursor: Option<usize>,
     begin: impl FnOnce(&mut Session) -> Result<PendingSuggest, String> + Send + 'static,
-) -> Result<SuggestView, String> {
+) -> Result<(), String> {
     aside(app, move |state| {
         refresh_library(&state, cursor);
         let pending = with_session(&state, begin)?;
         let result = state.suggester.suggest(&pending.req);
-        let view = with_same(&state, &pending.path, "추천을", |s| {
+        let count = with_same(&state, &pending.path, "추천을", |s| {
             s.finish_suggest(&pending, &result, Some(&today()), now_ms())
         })?;
-        Ok(with_rest(&state, view))
+        match count {
+            0 => Err("이번에는 쓸 만한 추천이 나오지 않았습니다".into()),
+            _ => Ok(()),
+        }
     })
     .await
 }

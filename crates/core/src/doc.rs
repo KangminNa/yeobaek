@@ -125,23 +125,31 @@ fn refs(lines: &[&str]) -> Option<Vec<(usize, String)>> {
 }
 
 pub fn parse(doc: &str) -> Vec<Part> {
+    parse_lines(doc).into_iter().map(|(_, p)| p).collect()
+}
+
+/// 덩이마다 시작한 줄(0부터)과 함께
+pub fn parse_lines(doc: &str) -> Vec<(usize, Part)> {
     let mut out = Vec::new();
     let mut chunk: Vec<&str> = Vec::new();
+    let mut n = 0;
     for line in doc.lines() {
         let line = line.trim_end();
         let block = marker_id(line);
         if block.is_some() || line.trim().is_empty() {
-            flush(&mut chunk, &mut out);
-            out.extend(block.map(Part::Block));
+            flush(&mut chunk, n, &mut out);
+            out.extend(block.map(|b| (n, Part::Block(b))));
         } else {
             chunk.push(line);
         }
+        n += 1;
     }
-    flush(&mut chunk, &mut out);
+    flush(&mut chunk, n, &mut out);
     out
 }
 
-fn flush(chunk: &mut Vec<&str>, out: &mut Vec<Part>) {
+/// `end`는 덩이 바로 다음 줄
+fn flush(chunk: &mut Vec<&str>, end: usize, out: &mut Vec<(usize, Part)>) {
     let mut lines = std::mem::take(chunk);
     // 목록 제목이 같은 덩이의 첫 줄에 있을 수도, 바로 앞 문단일 수도 있다
     let named = |l: &str| {
@@ -152,16 +160,14 @@ fn flush(chunk: &mut Vec<&str>, out: &mut Vec<Part>) {
         && let Some(title) = named(lines[0])
         && let Some(items) = refs(&lines[1..])
     {
-        out.push(Part::Refs {
-            title: Some(title),
-            items,
-        });
+        let title = Some(title);
+        out.push((end - lines.len(), Part::Refs { title, items }));
         return;
     }
     if !lines.is_empty()
         && let Some(items) = refs(&lines)
     {
-        let title = match out.last() {
+        let title = match out.last().map(|(_, p)| p) {
             Some(Part::Heading(_, t)) => named(t),
             Some(Part::Para(p)) if p.len() == 1 => named(&p[0]),
             _ => None,
@@ -169,12 +175,13 @@ fn flush(chunk: &mut Vec<&str>, out: &mut Vec<Part>) {
         if title.is_some() {
             out.pop();
         }
-        out.push(Part::Refs { title, items });
+        out.push((end - lines.len(), Part::Refs { title, items }));
         return;
     }
     while !lines.is_empty() {
+        let at = end - lines.len();
         if let Some((level, text)) = heading(lines[0]) {
-            out.push(Part::Heading(level, text.to_string()));
+            out.push((at, Part::Heading(level, text.to_string())));
             lines.remove(0);
             continue;
         }
@@ -184,7 +191,7 @@ fn flush(chunk: &mut Vec<&str>, out: &mut Vec<Part>) {
             .take_while(|l| heading(l).is_none() && list_item(l).is_some() == listed)
             .count();
         let part: Vec<&str> = lines.drain(..n).collect();
-        out.push(if listed {
+        let part = if listed {
             Part::List(
                 part.iter()
                     .filter_map(|l| list_item(l))
@@ -193,7 +200,8 @@ fn flush(chunk: &mut Vec<&str>, out: &mut Vec<Part>) {
             )
         } else {
             Part::Para(part.iter().map(|l| l.trim().to_string()).collect())
-        });
+        };
+        out.push((at, part));
     }
 }
 
@@ -293,6 +301,8 @@ mod tests {
                 Part::Para(s(&["#### 넷은 제목 아님"])),
             ]
         );
+        let lines: Vec<usize> = parse_lines(doc).iter().map(|p| p.0).collect();
+        assert_eq!(lines, [0, 1, 4, 6, 8, 9, 10, 12]);
     }
 
     #[test]

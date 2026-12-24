@@ -64,11 +64,13 @@ pub mod kind {
     pub const READ_DONE: &str = "read_done";
     /// 쓸거리 추천을 부름(저절로인지, 재료 수)
     pub const SUGGEST: &str = "suggest";
-    /// 추천 답(확인을 지난 것, 버린 것) 또는 실패(오류 종류 이름). `suggest`에 요청 번호
+    /// 추천 답(확인을 지난 것, 버린 것). `suggest`에 요청 번호
     pub const SUGGESTED: &str = "suggested";
-    /// 추천 하나의 글을 다시 쓴 답 또는 실패. `suggest`에 요청 번호, `event`·`index`에 그 추천(`suggested` 번호와 차례)
+    /// 추천 하나의 글을 다시 쓴 답. `suggest`에 요청 번호, `event`·`index`에 그 추천(`suggested` 번호와 차례)
     pub const SUGGEST_TEXT: &str = "suggest_text";
-    /// 추천을 치움(`suggested` 번호와 차례)
+    /// 추천이나 다시 쓰기의 실패(오류 종류 이름). `suggest`에 요청 번호
+    pub const SUGGEST_FAILED: &str = "suggest_failed";
+    /// 추천을 치움(`suggested` 번호와 차례). `back`이면 치운 것을 되돌림
     pub const SUGGEST_OFF: &str = "suggest_off";
     /// 변환해 파일로 저장함(형식, 문장 수, 폴더)
     pub const CONVERTED: &str = "converted";
@@ -81,6 +83,7 @@ CREATE TABLE IF NOT EXISTS events (
     kind TEXT    NOT NULL,
     data TEXT    NOT NULL DEFAULT '{}'
 );
+CREATE INDEX IF NOT EXISTS events_kind ON events (kind);
 CREATE TRIGGER IF NOT EXISTS events_no_update BEFORE UPDATE ON events
 BEGIN SELECT RAISE(ABORT, 'events are append-only'); END;
 CREATE TRIGGER IF NOT EXISTS events_no_delete BEFORE DELETE ON events

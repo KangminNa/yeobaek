@@ -354,6 +354,8 @@ export interface SuggestVersion {
   make: number | null;
   /** 넣을 자리: 이 문단 바로 뒤. 모르면 null */
   after: Range | null;
+  /** 그 문단의 끝 */
+  tail: string;
   basis: SuggestBasis[];
 }
 export interface SuggestItem {
@@ -361,13 +363,18 @@ export interface SuggestItem {
   index: number;
   /** 이 추천의 글이 지금 본문에 있다(되돌리면 거짓) */
   placed: boolean;
+  /** 치웠다 */
+  off: boolean;
   /** 처음 쓴 것부터. 마지막이 지금 글이다 */
   versions: SuggestVersion[];
 }
 export interface SuggestView {
-  done: { at: number; model: string } | null;
+  /** 보여 주는 묶음. `event`로 같은 묶음을 다시 부른다 */
+  done: { event: number; at: number; model: string } | null;
+  /** 그 묶음 뒤에 새 추천이 온 때 */
+  newer: number | null;
   items: SuggestItem[];
-  /** 앞의 답에서 넣지도 치우지도 않은 추천, 새것부터 */
+  /** 앞의 묶음에서 넣지 않은 추천, 새것부터. 치운 것도 든다 */
   past: SuggestItem[];
   /** 추천할 수 없는 까닭 */
   short: string | null;
@@ -504,12 +511,14 @@ export const reviewView = () => invoke<ReviewView>("review_view");
 export const readDraft = () => invoke<ReadingView>("read_draft");
 export const readingView = () => invoke<ReadingView>("reading_view");
 /** 쓸거리와 추천 글을 받는다(사용자가 부를 때). `cursor`는 지금 쓰는 자리, 모르면 null */
-export const suggestNow = (cursor: number | null) => invoke<SuggestView>("suggest_now", { cursor });
+export const suggestNow = (cursor: number | null) => invoke<void>("suggest_now", { cursor });
 /** 추천 하나의 글을 다시 쓴다. `version`은 보고 있던 글, `ask`는 어떻게 고칠지(비었으면 다르게) */
 export const rewriteSuggestion = (event: number, index: number, version: number, ask: string, cursor: number | null) =>
-  invoke<SuggestView>("rewrite_suggestion", { event, index, version, ask, cursor });
-export const suggestView = () => invoke<SuggestView>("suggest_view");
-export const dismissSuggestion = (event: number, index: number) => invoke<SuggestView>("dismiss_suggestion", { event, index });
+  invoke<void>("rewrite_suggestion", { event, index, version, ask, cursor });
+/** `shown`은 보고 있는 묶음(SuggestView.done.event). null이면 마지막 묶음 */
+export const suggestView = (shown: number | null) => invoke<SuggestView>("suggest_view", { shown });
+/** 추천을 치우거나(`off`) 치운 것을 되돌린다 */
+export const dismissSuggestion = (event: number, index: number, off: boolean) => invoke<void>("dismiss_suggestion", { event, index, off });
 /** 멈추면 저절로 추천할지 */
 export const setSuggesting = (on: boolean) => invoke<void>("set_suggesting", { on });
 export const onSuggested = (f: (note: CollectedNote) => void) => listen<CollectedNote>("suggested", (e) => f(e.payload));

@@ -258,6 +258,8 @@ pub struct Job {
     format: Format,
     info: PaperInfo,
     blocks: HashMap<i64, BlockIn>,
+    /// 앱이 넣은 글이 있는 줄과 요청 번호
+    made: Vec<(usize, i64, usize)>,
     /// AI가 쓴 글에 남은 빈칸
     open: Vec<String>,
 }
@@ -277,6 +279,7 @@ impl Job {
             self.format,
             &self.info,
             &self.blocks,
+            &self.made,
         )?;
         let open = self.open.iter();
         view.blanks
@@ -299,11 +302,12 @@ fn convert(
     format: Format,
     info: &PaperInfo,
     blocks: &HashMap<i64, BlockIn>,
+    made: &[(usize, i64, usize)],
 ) -> Result<(ConvertView, Files), String> {
     let title = one_line(title);
     // 편집기는 홀로 있는 \r도 줄바꿈으로 본다
     let text = &text.replace("\r\n", "\n").replace('\r', "\n");
-    let mut b = build(text, blocks, format);
+    let mut b = build(text, blocks, made, format);
     if title.is_empty() {
         b.blanks.insert(0, "글 제목이 비었습니다".into());
     }
@@ -576,6 +580,7 @@ impl Session {
             );
         }
         Ok(Job {
+            made: self.prov.makes_by_line(&text),
             text,
             title: ask.title.clone(),
             format: ask.format,

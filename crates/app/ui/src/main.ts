@@ -67,16 +67,29 @@ function takeNotice(): string {
 const isIdle = () => queue.length === 0 && Date.now() - lastInput >= IDLE_MS;
 
 /** 쓰는 중에 온 옆 칸의 그림 */
-const waiting = new Map<string, { draw: () => void; hold?: () => boolean }>();
+const waiting = new Map<string, () => void>();
 /** 본문을 쓰는 중: 초점이 본문에 있고 친 지 얼마 안 됐다 */
 const writing = () => view.hasFocus && Date.now() - lastTyped < IDLE_MS;
+/** 마우스를 누르고 있다. 그사이 옆 칸을 다시 그리면 눌린 단추가 갈려서 누른 것이 없던 일이 된다 */
+let pressing = false;
+window.addEventListener("pointerdown", (e) => (pressing = e.button === 0), true);
+for (const type of ["pointerup", "pointercancel", "dragend", "pointermove"] as const) {
+  window.addEventListener(
+    type,
+    (e) => {
+      if (!pressing || (type === "pointermove" && e.buttons)) return;
+      pressing = false;
+      setTimeout(paintWaiting); // click이 먼저다
+    },
+    { capture: true, passive: true },
+  );
+}
 function paintWaiting() {
-  if (writing()) return;
-  for (const [key, w] of [...waiting]) {
-    if (w.hold?.()) continue;
+  if (writing() || pressing) return;
+  for (const [key, draw] of [...waiting]) {
     waiting.delete(key);
     try {
-      w.draw();
+      draw();
     } catch (e) {
       reportError(e); // 그림 하나가 넘어져도 나머지와 기록은 이어진다
     }
@@ -99,8 +112,8 @@ const desk: Desk = {
     await flush(null);
     return queue.length === 0 && !view.composing && !view.compositionStarted;
   },
-  paint(key, draw, hold) {
-    waiting.set(key, { draw, hold });
+  paint(key, draw) {
+    waiting.set(key, draw);
     paintWaiting();
   },
   show: (side) => columns.show(side),
@@ -336,6 +349,7 @@ function editPurpose() {
           if (saved.status.now) renderNow($("now"), saved.status.now);
           back();
           void reading.refresh(); // 목적 칸이 바뀌었다
+          void suggest.refresh(); // 목적이 생겼으면 이제 추천할 수 있다
         } catch (e) {
           notice(`목적을 저장하지 못했습니다: ${e}`);
         }

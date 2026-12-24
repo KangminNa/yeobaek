@@ -48,14 +48,13 @@ pub(crate) fn poll_feeds(app: &AppHandle) {
     }
 }
 
+/// 추천 칸에 보일 것. `shown`은 화면이 보고 있는 묶음. 저절로 하는 추천이 지금 도는지, 켜 두었는데 쉬면 왜인지도 붙인다
 #[tauri::command]
-pub(crate) fn suggest_view(state: State<'_, AppState>) -> Result<suggest::SuggestView, String> {
-    let view = with_session(&state, |s| s.suggest_view())?;
-    Ok(with_rest(&state, view))
-}
-
-/// 저절로 하는 추천이 지금 도는지, 켜 두었는데 쉬면 왜인지를 붙인다
-pub(crate) fn with_rest(state: &AppState, mut view: suggest::SuggestView) -> suggest::SuggestView {
+pub(crate) fn suggest_view(
+    shown: Option<i64>,
+    state: State<'_, AppState>,
+) -> Result<suggest::SuggestView, String> {
+    let mut view = with_session(&state, |s| s.suggest_view(shown))?;
     let on = state.suggesting.load(Ordering::SeqCst);
     match state.collector.hold(Job::Suggest, &today()) {
         Some(why) if why == "busy" => view.running = true,
@@ -65,17 +64,19 @@ pub(crate) fn with_rest(state: &AppState, mut view: suggest::SuggestView) -> sug
         Some(why) if on => view.resting = Some(why.trim_start_matches("stopped: ").to_string()),
         _ => {}
     }
-    view
+    Ok(view)
 }
 
 #[tauri::command]
 pub(crate) fn dismiss_suggestion(
     event: i64,
     index: usize,
+    off: bool,
     state: State<'_, AppState>,
-) -> Result<suggest::SuggestView, String> {
-    let view = with_session(&state, |s| s.dismiss_suggestion(event, index, now_ms()))?;
-    Ok(with_rest(&state, view))
+) -> Result<(), String> {
+    with_session(&state, |s| {
+        s.dismiss_suggestion((event, index), off, now_ms())
+    })
 }
 
 /// "멈추면 저절로"를 켜고 끈다. 켜도 바로 부르지 않고 다음 멈춤을 기다린다
@@ -94,7 +95,7 @@ pub(crate) fn spawn_suggest(app: AppHandle, p: suggest::PendingSuggest) {
         let added = with_same(state, &p.path, "추천을", |s| {
             s.finish_suggest(&p, &result, None, now_ms())
         });
-        (added.map_or(0, |v| v.items.len()), result.err())
+        (added.unwrap_or(0), result.err())
     });
 }
 

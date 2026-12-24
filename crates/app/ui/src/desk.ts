@@ -24,8 +24,8 @@ export interface Desk {
   flush(): Promise<void>;
   /** 쓴 것을 보내고, 앱이 지금 본문을 그대로 아는지 답한다(조합 중이거나 보내지 못했으면 거짓) */
   synced(): Promise<boolean>;
-  /** 옆 칸을 바꾼다. 본문을 쓰는 중이면 맡아 두었다가 멈추면 그린다(같은 `key`는 마지막 것만). `hold`가 참인 동안에도 기다린다 */
-  paint(key: string, draw: () => void, hold?: () => boolean): void;
+  /** 옆 칸을 바꾼다. 본문을 쓰는 중이면 맡아 두었다가 멈추면 그린다(같은 `key`는 마지막 것만) */
+  paint(key: string, draw: () => void): void;
   /** 닫혀 있는 옆 칸을 연다 */
   show(side: Side): void;
   notice(text: string): void;

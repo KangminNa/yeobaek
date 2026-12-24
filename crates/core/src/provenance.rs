@@ -11,21 +11,12 @@ use std::collections::VecDeque;
 
 use serde::{Deserialize, Serialize};
 
-use crate::text::{char_len, containment, similarity};
+use crate::text::similarity;
 
 /// AI 구간을 사람이 고쳐 써서 원래 글과의 유사도가 이 값 밑으로 내려가면 사람 구간이 된다(차단 함수와 같은 기준)
 pub const REWRITTEN_BELOW: f32 = 0.6;
-/// 지우기만 한 것은 고쳐 쓴 것이 아니다. 한 문장쯤은 남아야 그렇게 본다(낱말 몇 개만 남기고 새로 썼으면 고쳐 쓴 것이다)
+/// 많이 고쳐 썼어도 이만큼 손대지 않고 이어진 조각은 AI가 쓴 문장이다
 const SENTENCE_CHARS: usize = 25;
-
-/// 지금 글이 처음 넣은 글을 얼마나 지니고 있나
-fn kept(now: &str, original: &str) -> f32 {
-    let same = similarity(now, original);
-    if char_len(now) < SENTENCE_CHARS {
-        return same;
-    }
-    same.max(containment(now, original))
-}
 /// 되살리기에 쓰려고 기억하는 지운 구간 수
 const GRAVEYARD: usize = 32;
 
@@ -49,6 +40,10 @@ impl Origin {
     pub fn counts_as_human(self) -> bool {
         matches!(self, Origin::Human | Origin::Unknown)
     }
+
+    fn is_ai(self) -> bool {
+        matches!(self, Origin::AiWrite | Origin::AiEdit)
+    }
 }
 
 /// 넣는 글의 출처
@@ -65,7 +60,7 @@ pub struct Segment {
     /// UTF-16 길이
     pub len: usize,
     pub origin: Origin,
-    /// 써줘 요청 번호(make 이벤트). AI 구간에만
+    /// 써줘 요청 번호(make 이벤트). AI 구간과, 그것을 고쳐 써서 사람 글이 된 구간에
     pub make: Option<i64>,
 }
 
@@ -93,6 +88,25 @@ pub struct Provenance {
 
 fn utf16_len(s: &str) -> usize {
     s.encode_utf16().count()
+}
+
+const NEWLINE: u16 = b'\n' as u16;
+
+fn is_blank(unit: u16) -> bool {
+    char::from_u32(unit.into()).is_some_and(char::is_whitespace)
+}
+
+/// [a, b)에서 글자가 있는 줄 전부의 자리. 빈칸과 줄바꿈뿐이면 없다(앞 문단의 줄을 끌어오지 않는다)
+fn lines_around(units: &[u16], a: usize, b: usize) -> Option<(usize, usize)> {
+    let part = units.get(a..b)?;
+    let first = a + part.iter().position(|u| !is_blank(*u))?;
+    let last = a + part.iter().rposition(|u| !is_blank(*u))?;
+    let from = units[..first].iter().rposition(|u| *u == NEWLINE);
+    let to = units[last..].iter().position(|u| *u == NEWLINE);
+    Some((
+        from.map_or(0, |i| i + 1),
+        to.map_or(units.len(), |i| last + i),
+    ))
 }
 
 impl Provenance {
@@ -259,33 +273,82 @@ impl Provenance {
         out
     }
 
+    /// 요청 번호가 달린 글이 있는 줄(0부터)과 그 글자 수. 빈칸뿐인 곳은 뺀다
+    pub fn makes_by_line(&self, doc: &str) -> Vec<(usize, i64, usize)> {
+        let mut out: Vec<(usize, i64, usize)> = Vec::new();
+        let mut units = doc.encode_utf16();
+        let mut line = 0;
+        for s in &self.segs {
+            for u in units.by_ref().take(s.len) {
+                if u == NEWLINE {
+                    line += 1;
+                }
+                let Some(make) = s.make.filter(|_| !is_blank(u)) else {
+                    continue;
+                };
+                match out.last_mut() {
+                    Some(l) if (l.0, l.1) == (line, make) => l.2 += 1,
+                    _ => out.push((line, make, 1)),
+                }
+            }
+        }
+        out
+    }
+
+    /// 요청마다 AI 구간의 자리 [처음, 끝). 사이에 낀 다른 글도 든다
+    fn ai_extents(&self) -> Vec<(i64, usize, usize)> {
+        let mut out: Vec<(i64, usize, usize)> = Vec::new();
+        for s in self.spans().into_iter().filter(|s| s.origin.is_ai()) {
+            let Some(id) = s.make else { continue };
+            match out.iter_mut().find(|(m, _, _)| *m == id) {
+                Some(e) => e.2 = s.end,
+                None => out.push((id, s.start, s.end)),
+            }
+        }
+        out
+    }
+
     /// AI 구간을 고쳐 쓴 만큼 사람 구간으로 바꾼다. `original`은 요청 번호로 처음 넣은 글을 준다.
-    /// 처음 구간 시작부터 마지막 구간 끝까지(사이에 사람이 친 글 포함)를 원래 글과 비교한다. 바꾼 요청 번호를 돌려준다
+    /// 그 요청이 차지한 자리(사이에 사람이 친 글 포함)가 원래 글과 많이 달라졌으면 사람 글이다. 그래도 손대지 않은 문장
+    /// ([`SENTENCE_CHARS`] 넘게 이어진 조각)은 AI로 둔다: 뒤를 지우기만 한 글, 빈칸을 길게 채운 글.
+    /// 통째로 사람 글이 된 요청 번호를 돌려준다. 고쳐 쓴 글에도 번호는 남는다([`Self::makes_by_line`])
     pub fn settle(&mut self, doc: &str, original: impl Fn(i64) -> Option<String>) -> Vec<i64> {
         let units: Vec<u16> = doc.encode_utf16().collect();
-        let mut extents: Vec<(i64, usize, usize)> = Vec::new();
-        for s in self.spans() {
-            let Some(id) = s.make else { continue };
-            match extents.iter_mut().find(|(m, _, _)| *m == id) {
-                Some(e) => e.2 = s.end,
-                None => extents.push((id, s.start, s.end)),
-            }
-        }
         let mut changed = Vec::new();
-        for (id, a, b) in extents {
+        for (id, a, b) in self.ai_extents() {
             let Some(orig) = original(id) else { continue };
             let now = String::from_utf16_lossy(units.get(a..b).unwrap_or_default());
-            if kept(&now, &orig) < REWRITTEN_BELOW {
-                for s in self.segs.iter_mut().filter(|s| s.make == Some(id)) {
-                    s.origin = Origin::Human;
-                    s.make = None;
+            if similarity(&now, &orig) >= REWRITTEN_BELOW {
+                continue;
+            }
+            let mut left = false;
+            for s in &mut self.segs {
+                if s.make != Some(id) || !s.origin.is_ai() {
+                    continue;
                 }
-                changed.push(id);
+                if s.len >= SENTENCE_CHARS {
+                    left = true;
+                } else {
+                    s.origin = Origin::Human;
+                }
+            }
+            if left {
+                continue;
+            }
+            changed.push(id);
+            // 남은 조각까지 마저 고쳐도 그 글인 줄 알게, 고쳐 쓴 줄에 번호를 단다
+            if let Some((from, to)) = lines_around(&units, a, b) {
+                self.split_at(from);
+                self.split_at(to);
+                let (i, j) = (self.index_at(from), self.index_at(to));
+                for s in &mut self.segs[i..j] {
+                    if s.origin == Origin::Human {
+                        s.make = s.make.or(Some(id));
+                    }
+                }
             }
         }
-        if !changed.is_empty() {
-            self.merge();
-        }
+        self.merge();
         changed
     }
 
@@ -489,11 +552,60 @@ mod tests {
         let rewritten = "위치 인코딩 때문에 앞부분이 흐려진다고 본다.";
         p.apply(5, &deleted, rewritten, HUMAN).unwrap();
         doc = format!("{}{rewritten}", String::from_utf16(&units[..5]).unwrap());
-        assert_eq!(p.settle(&doc, original), [5]);
-        assert!(
-            p.spans()
-                .iter()
-                .all(|s| s.origin == Origin::Human && s.make.is_none())
+        let (before, after) = ("앞 문단이다.\n\n", "\n\n뒤 문단이다.");
+        p.apply(0, "", before, HUMAN).unwrap();
+        p.apply(p.len(), "", after, HUMAN).unwrap();
+        let whole = format!("{before}{doc}{after}");
+        assert_eq!(p.settle(&whole, original), [5]);
+        assert!(p.spans().iter().all(|s| s.origin == Origin::Human));
+        assert!(p.settle(&whole, original).is_empty(), "한 번만 알린다");
+        // 고쳐 쓴 문단에는 번호가 남아, 남은 AI 글자까지 고쳐도 그 글인 줄 안다. 다 지우면 없다
+        let from = utf16_len(before);
+        p.apply(from, "아주 긴 ", "", HUMAN).unwrap();
+        let rest: String = doc.chars().skip(5).collect();
+        let whole = format!("{before}{rest}{after}");
+        let written = rest.chars().filter(|c| !c.is_whitespace()).count();
+        assert_eq!(p.makes_by_line(&whole), [(2, 5, written)]);
+        p.apply(from, &rest, "", HUMAN).unwrap();
+        assert!(p.makes_by_line(&format!("{before}{after}")).is_empty());
+    }
+
+    #[test]
+    fn blank_lines_left_behind_are_not_the_writers_paragraph() {
+        let mut p = Provenance::unknown("");
+        p.apply(0, "", "앞 문단이다.", HUMAN).unwrap();
+        let ai = "그늘이 있던 자리에는 볕이 그대로 떨어졌다.";
+        let how = Insert::As(Origin::AiWrite, Some(5));
+        p.apply(7, "", &format!("\n\n{ai}"), how).unwrap();
+        // 넣은 글만 골라 지웠다. 앞의 빈 줄은 남았다
+        p.apply(9, ai, "", HUMAN).unwrap();
+        assert!(p.makes_by_line("앞 문단이다.\n\n").is_empty());
+        assert_eq!(p.settle("앞 문단이다.\n\n", |_| Some(ai.into())), [5]);
+        assert!(p.makes_by_line("앞 문단이다.\n\n").is_empty());
+    }
+
+    #[test]
+    fn filling_a_blank_leaves_the_sentences_around_it_ai() {
+        let blank = "[나무가 베이던 날 본 것]";
+        let head = "그늘이 있던 자리에는 볕이 그대로 떨어졌고 골목은 한여름 내내 비어 있었다. ";
+        let tail = " 베어 낸 자리를 덮은 것은 아스팔트였고, 골목은 그만큼 더 뜨거워졌다.";
+        let whole = format!("{head}{blank}{tail}");
+        let mine =
+            "아침 일곱 시에 트럭 두 대가 와서 길을 막았다. 인부 셋이 톱을 꺼냈다. ".repeat(4);
+        let mut p = Provenance::unknown("");
+        p.apply(0, "", &whole, Insert::As(Origin::AiWrite, Some(5)))
+            .unwrap();
+        p.apply(utf16_len(head), blank, &mine, HUMAN).unwrap();
+        let doc = format!("{head}{mine}{tail}");
+        assert!(p.settle(&doc, |_| Some(whole.clone())).is_empty());
+        let all: Vec<_> = p.spans().iter().map(|s| (s.origin, s.make)).collect();
+        assert_eq!(
+            all,
+            [
+                (Origin::AiWrite, Some(5)),
+                (Origin::Human, None),
+                (Origin::AiWrite, Some(5))
+            ]
         );
     }
 

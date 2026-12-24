@@ -95,6 +95,7 @@ fn both_formats_keep_every_sentence() {
             format,
             &PaperInfo::default(),
             &blocks(),
+            &[],
         )
         .unwrap();
         assert_eq!(
@@ -120,7 +121,15 @@ fn both_formats_keep_every_sentence() {
 
 #[test]
 fn scattered_lists_become_one_numbered_by_first_use() {
-    let (v, _) = convert(BODY, "제목", Format::Html, &PaperInfo::default(), &blocks()).unwrap();
+    let (v, _) = convert(
+        BODY,
+        "제목",
+        Format::Html,
+        &PaperInfo::default(),
+        &blocks(),
+        &[],
+    )
+    .unwrap();
     let s = &v.source;
     assert!(s.contains("시원하다[1]. 비용도 적다[2][1]."), "{s}");
     // 둘째 글: 새 연구는 3, 그늘 연구는 이미 1, 책은 4. 없는 번호는 그대로
@@ -230,6 +239,7 @@ fn literal(texts: Vec<String>, formats: &[Format]) {
                 format,
                 &PaperInfo::default(),
                 &HashMap::new(),
+                &[],
             )
             .unwrap();
             assert_eq!(
@@ -263,7 +273,7 @@ fn random_markup_stays_literal_in_pdf() {
 fn audit_catches_changes() {
     let text = "첫 문장이다. 둘째 문장이다.\n\n셋째 문단이다[1].\n\n넷째다.";
     let own = own_lines(text, &doc::parse(text));
-    let good = html(&build(text, &HashMap::new(), Format::Html).out, |_| {
+    let good = html(&build(text, &HashMap::new(), &[], Format::Html).out, |_| {
         String::new()
     });
     let run = |h: &str| audit(&own, 9, &[], &visible_lines(h));
@@ -348,6 +358,7 @@ fn paper_formats_keep_every_sentence() {
         Format::Pdf,
         &PaperInfo::default(),
         &blocks(),
+        &[],
     )
     .unwrap();
     assert_eq!(
@@ -367,6 +378,7 @@ fn paper_formats_keep_every_sentence() {
         Format::Docx,
         &PaperInfo::default(),
         &blocks(),
+        &[],
     )
     .unwrap();
     assert_eq!(v.audit.changed, 0, "{:?}", v.audit.examples);
@@ -418,6 +430,7 @@ fn a_letter_no_font_has_is_reported() {
         Format::Pdf,
         &PaperInfo::default(),
         &HashMap::new(),
+        &[],
     )
     .unwrap();
     assert!(v.audit.changed > 0);
@@ -434,16 +447,24 @@ fn webp_becomes_png_for_word() {
         Format::Docx,
         &PaperInfo::default(),
         &b,
+        &[],
     )
     .unwrap();
     let mut z = zip::ZipArchive::new(std::io::Cursor::new(&files[0].1)).unwrap();
     assert!(z.by_name("word/media/image-1.png").is_ok());
     assert_eq!(
-        convert("[[블록 2]]", "제목", Format::Pdf, &PaperInfo::default(), &b)
-            .unwrap()
-            .0
-            .audit
-            .changed,
+        convert(
+            "[[블록 2]]",
+            "제목",
+            Format::Pdf,
+            &PaperInfo::default(),
+            &b,
+            &[]
+        )
+        .unwrap()
+        .0
+        .audit
+        .changed,
         0
     );
 }
@@ -489,7 +510,8 @@ fn conference_formats_keep_every_sentence() {
     for f in PAPERS {
         for blind in [false, true] {
             let info = PaperInfo { blind, ..info() };
-            let (v, files) = convert(&paper_body(), "제목 *하나*", f, &info, &blocks()).unwrap();
+            let (v, files) =
+                convert(&paper_body(), "제목 *하나*", f, &info, &blocks(), &[]).unwrap();
             let read = pdf_text(&files);
             assert_eq!(v.audit.changed, 0, "{f:?} {:?}\n{read}", v.audit.examples);
             let solid: String = read.split_whitespace().collect();
@@ -511,7 +533,7 @@ fn hyphenated_english_is_the_same_sentence() {
     let body =
         format!("# Abstract\n\n{long}\n\n# Introduction\n\n{long}\n\n[1] A, https://a.example/1");
     for f in PAPERS {
-        let (v, files) = convert(&body, "T", f, &info(), &HashMap::new()).unwrap();
+        let (v, files) = convert(&body, "T", f, &info(), &HashMap::new(), &[]).unwrap();
         assert_eq!(
             v.audit.changed,
             0,
@@ -525,7 +547,7 @@ fn hyphenated_english_is_the_same_sentence() {
 #[test]
 fn section_numbers_follow_the_format_unless_written_by_hand() {
     let numbers = |text: &str, f: Format| -> Vec<(usize, String)> {
-        let mut b = build(text, &HashMap::new(), f);
+        let mut b = build(text, &HashMap::new(), &[], f);
         paper::number_headings(&mut b.out, f);
         b.out
             .iter()
@@ -564,6 +586,7 @@ fn missing_parts_are_listed() {
         Format::Kcc,
         &PaperInfo::default(),
         &HashMap::new(),
+        &[],
     )
     .unwrap();
     let all = v.blanks.join("\n");
@@ -590,6 +613,7 @@ fn missing_parts_are_listed() {
         Format::Kcc,
         &blind,
         &HashMap::new(),
+        &[],
     )
     .unwrap();
     assert!(
@@ -636,7 +660,7 @@ const EVERY: [Format; 7] = [
 ];
 
 fn made(text: &str, f: Format) -> ConvertView {
-    convert(text, "제목", f, &info(), &blocks()).unwrap().0
+    convert(text, "제목", f, &info(), &blocks(), &[]).unwrap().0
 }
 
 #[test]
@@ -724,7 +748,7 @@ fn ordinary_texts_are_not_blocked() {
         }
     }
     for t in ["C #", "##", "a\\#"] {
-        let (v, _) = convert("가", t, Format::Markdown, &info(), &blocks()).unwrap();
+        let (v, _) = convert("가", t, Format::Markdown, &info(), &blocks(), &[]).unwrap();
         assert_eq!(v.audit.changed, 0, "{t}");
     }
 }
@@ -772,6 +796,7 @@ fn blind_check_finds_marked_names_and_places() {
         Format::Kcc,
         &who,
         &blocks(),
+        &[],
     )
     .unwrap();
     for w in ["홍길동", "여백대학교"] {
@@ -781,4 +806,85 @@ fn blind_check_finds_marked_names_and_places() {
             v.before
         );
     }
+}
+
+/// 앱이 넣은 글의 번호는 함께 넣은 목록으로, 손으로 쓴 글의 번호는 손으로 단 목록으로 잇는다
+#[test]
+fn numbers_follow_the_list_that_came_with_the_text() {
+    // 줄과, 그 줄을 넣은 요청(0이면 손으로 썼다)
+    let read = |lines: &[(&str, i64)]| {
+        let text: Vec<&str> = lines.iter().map(|l| l.0).collect();
+        let made: Vec<_> = lines
+            .iter()
+            .enumerate()
+            .filter(|(_, l)| l.1 != 0)
+            .map(|(i, l)| (i, l.1, l.0.chars().count()))
+            .collect();
+        convert(
+            &text.join("\n"),
+            "제목",
+            Format::Markdown,
+            &PaperInfo::default(),
+            &HashMap::new(),
+            &made,
+        )
+        .unwrap()
+        .0
+        .source
+    };
+    let (shade, price) = ("[1] 숲, https://a.example/1", "[1] 값, https://b.example/1");
+    let list = |s: &str| s.split_once("## 참고 자료\n\n").unwrap().1.to_string();
+    // 둘째 글이 첫 글과 그 목록 사이에 끼었다
+    let s = read(&[
+        ("그늘은 시원하다[1].", 5),
+        ("", 0),
+        ("나무는 비싸다[1].", 6),
+        ("", 0),
+        (price, 6),
+        ("", 0),
+        (shade, 5),
+    ]);
+    assert!(
+        s.contains("시원하다\\[1\\]") && s.contains("비싸다\\[2\\]"),
+        "{s}"
+    );
+    let want = "1. 숲, <https://a.example/1>\n2. 값, <https://b.example/1>";
+    assert_eq!(list(&s).trim(), want);
+    // 내 글과 내 참고 문헌 사이에 앱이 넣은 글이 있다
+    let (one, two) = ("[1] 홍길동, 책 하나", "[2] 김철수, 책 둘");
+    let s = read(&[
+        ("내 주장이다[1].", 0),
+        ("", 0),
+        ("그늘은 시원하다[1].", 5),
+        ("", 0),
+        (shade, 5),
+        ("", 0),
+        ("둘째 주장이다[2].", 0),
+        ("", 0),
+        (one, 0),
+        (two, 0),
+    ]);
+    assert!(
+        s.contains("내 주장이다\\[1\\]") && s.contains("시원하다\\[2\\]"),
+        "{s}"
+    );
+    let want = "1. 홍길동, 책 하나\n2. 숲, <https://a.example/1>\n3. 김철수, 책 둘";
+    assert_eq!(list(&s).trim(), want);
+    // 앱이 넣은 글을 지우고 내 말로 다시 썼다. 바로 아래의 목록이다
+    let s = read(&[
+        ("내 말로 다시 썼다[1].", 0),
+        ("", 0),
+        (shade, 5),
+        ("", 0),
+        ("내 주장이다[1][2].", 0),
+        ("", 0),
+        (one, 0),
+        (two, 0),
+    ]);
+    assert!(
+        s.contains("다시 썼다\\[1\\]") && s.contains("주장이다\\[2\\]\\[3\\]"),
+        "{s}"
+    );
+    let want = "1. 숲, <https://a.example/1>\n2. 홍길동, 책 하나\n3. 김철수, 책 둘";
+    assert_eq!(list(&s).trim(), want);
 }
