@@ -19,10 +19,10 @@ use yeobaek_brain::reading::{MIN_DRAFT_CHARS, ReadRequest, Reading, Said, find_q
 use yeobaek_core::now::{PurposeFit, purpose_fit};
 use yeobaek_core::purpose::{self, PurposeKind};
 use yeobaek_core::text::char_len;
-use yeobaek_store::{UsageRow, kind};
+use yeobaek_store::kind;
 
 use crate::block::without_markers;
-use crate::session::Session;
+use crate::session::{Session, err};
 
 /// 목적 칸 ↔ 읽기 칸
 const COMMON_ROWS: &[(&str, Field)] = &[
@@ -112,10 +112,6 @@ pub struct PendingRead {
     pub req: ReadRequest,
 }
 
-fn err(e: yeobaek_store::Error) -> String {
-    format!("기록하지 못했습니다: {e}")
-}
-
 fn body_hash(body: &str) -> String {
     blake3::hash(body.trim().as_bytes()).to_hex().to_string()
 }
@@ -173,16 +169,7 @@ impl Session {
             }
             Ok(r) => r,
         };
-        let u = &r.answer.usage;
-        let row = UsageRow {
-            input: u.input,
-            output: u.output,
-            cache_read: u.cache_read,
-            searches: u.searches,
-        };
-        if let Err(e) = self.store.add_usage(day, &r.brain, &r.model, &row) {
-            eprintln!("사용량을 기록하지 못했습니다: {e}");
-        }
+        self.count_usage(day, r, &r.answer.usage);
         let data = json!({
             "read": p.id,
             "hash": p.hash,

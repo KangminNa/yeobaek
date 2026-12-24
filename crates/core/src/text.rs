@@ -10,6 +10,11 @@ pub fn char_len(s: &str) -> usize {
     s.chars().count()
 }
 
+/// 이어진 공백과 줄바꿈을 빈칸 하나로 줄여 한 줄로 만든다. 앞뒤 공백은 없앤다.
+pub fn one_line(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 /// 빈 줄로 문단을 나눈다. 문단 안의 줄바꿈은 그대로 둔다.
 pub fn paragraphs(text: &str) -> Vec<String> {
     let mut out = Vec::new();

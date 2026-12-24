@@ -449,17 +449,20 @@ async function sendQuestion() {
   if (canFocus()) box.focus();
 }
 
+/** 본문의 그 자리를 고르고 보인다. 그사이 글이 짧아졌으면 끝까지만 */
+function jump([from, to]: [number, number]) {
+  const end = view.state.doc.length;
+  view.dispatch({ selection: { anchor: Math.min(from, end), head: Math.min(to, end) }, scrollIntoView: true });
+  view.focus();
+}
+
 // 글만 읽으면(11-2)
 let readingBusy = false;
 
 function showReading(v: backend.ReadingView) {
   const go = $("reading-go") as HTMLButtonElement;
   renderReading($("reading"), $("reading-status"), go, v, {
-    jump: ([from, to]) => {
-      const end = view.state.doc.length;
-      view.dispatch({ selection: { anchor: Math.min(from, end), head: Math.min(to, end) }, scrollIntoView: true });
-      view.focus();
-    },
+    jump,
   });
   if (readingBusy) {
     go.disabled = true;
@@ -524,11 +527,7 @@ void sendSuggesting(); // 앱은 화면이 알려 줄 때까지 저절로 추천
 function showSuggest(v: backend.SuggestView) {
   const go = $("suggest-go") as HTMLButtonElement;
   renderSuggest($("suggest"), $("suggest-status"), go, v, {
-    jump: ([from, to]) => {
-      const end = view.state.doc.length;
-      view.dispatch({ selection: { anchor: Math.min(from, end), head: Math.min(to, end) }, scrollIntoView: true });
-      view.focus();
-    },
+    jump,
     dismiss: (event, index) => {
       const seq = openSeq;
       backend

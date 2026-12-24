@@ -20,6 +20,7 @@ use unicode_normalization::UnicodeNormalization;
 
 use super::{Figure, Inline, Out, Pic, cite_text};
 use yeobaek_core::doc::{self, Span};
+use yeobaek_core::text::one_line;
 
 /// 미리보기로 그리는 쪽 수의 끝
 pub const SHOWN: usize = 20;
@@ -264,7 +265,7 @@ const SMALLEST: f32 = 0.6;
 /// 그래서 칸마다 나눌 수 없는 가장 긴 낱말의 폭을 재어, 모자라면 글씨를 줄인다
 fn table(cols: &[String], rows: &[Vec<String>]) -> String {
     let n = super::width(cols, rows);
-    let cell = |r: &[String], i: usize| super::squash(r.get(i).map_or("", |c| c));
+    let cell = |r: &[String], i: usize| one_line(r.get(i).map_or("", |c| c));
     let all = |r: &[String], split: bool| -> String {
         (0..n)
             .map(|i| {

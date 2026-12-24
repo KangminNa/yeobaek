@@ -13,7 +13,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use yeobaek_core::guard::{self, BlockReason, GuardConfig, Item, ItemKind};
-use yeobaek_core::text::{char_len, sentences, similarity};
+use yeobaek_core::text::{char_len, one_line, sentences, similarity};
 
 use crate::{Brain, BrainError, Usage};
 
@@ -161,8 +161,7 @@ pub fn read_schema() -> Value {
 
 /// 형식 밖이면 전부 버린다
 pub fn parse_read(raw: &str) -> Result<ReadDraft, BrainError> {
-    serde_json::from_str(crate::wire::unfence(raw))
-        .map_err(|e| BrainError::Malformed(e.to_string()))
+    crate::wire::parse(raw)
 }
 
 /// `quote`가 `hay`의 어디에 있나(바이트 범위). 낱말 사이 공백의 모양과 수는 달라도 된다
@@ -242,7 +241,7 @@ pub fn check(draft: &str, made: ReadMade, cfg: &GuardConfig) -> Reading {
         if out.claims.len() >= MAX_CLAIMS {
             break;
         }
-        let quote = c.quote.split_whitespace().collect::<Vec<_>>().join(" ");
+        let quote = one_line(&c.quote);
         let Some((a, b)) = (char_len(&quote) >= MIN_QUOTE_CHARS)
             .then(|| find_quote(draft, &quote))
             .flatten()

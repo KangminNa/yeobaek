@@ -16,7 +16,7 @@ pub mod suggest;
 pub mod talk;
 pub mod write;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -37,7 +37,7 @@ use yeobaek_library::search::{Added, Hit, Reindexed};
 use yeobaek_library::{Imported, Index, Library, claude_code};
 
 use crate::block::BlockView;
-use crate::collect::Collector;
+use crate::collect::{Collector, Job};
 use crate::predict::PredictView;
 use crate::review::{PendingReview, ReviewView};
 use crate::session::{Clock, Pending, PurposeView, Session, Status, now_ms};
@@ -51,7 +51,7 @@ struct AppState {
     session: Mutex<Option<Session>>,
     /// 실행할 때 준 글 경로(`yeobaek-app 본문.txt`). 화면이 처음 뜰 때 연다
     initial: Option<PathBuf>,
-    collector: Arc<Collector>,
+    collector: Collector,
     feeds: feeds::Feeds,
     chat: Lane,
     writer: Lane,
@@ -82,6 +82,13 @@ impl AppState {
         self.chat.reconfigure(&config.models);
         self.writer.reconfigure(&config.models);
         self.collector.reconfigure(config.clone());
+    }
+
+    fn config(&self) -> Result<Config, String> {
+        self.config
+            .lock()
+            .map(|c| c.clone())
+            .map_err(|e| e.to_string())
     }
 
     fn set_config(&self, config: Config) {
@@ -190,6 +197,16 @@ struct CollectedNote {
     error: Option<String>,
 }
 
+/// 오래 걸리는 명령(두뇌, 서재, 조판)을 화면을 막지 않게 따로 돌린다
+async fn aside<T: Send + 'static>(
+    app: AppHandle,
+    f: impl FnOnce(State<'_, AppState>) -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    tauri::async_runtime::spawn_blocking(move || f(app.state()))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
 /// 처음 열 글: 실행할 때 준 경로, 없으면 서재에서 가장 최근에 고친 글
 #[tauri::command]
 fn initial_path(state: State<'_, AppState>) -> Option<String> {
@@ -227,7 +244,7 @@ fn with_index<T>(
 /// 첫 실행·설정 화면
 #[tauri::command]
 fn setup_view(state: State<'_, AppState>) -> Result<SetupView, String> {
-    let config = state.config.lock().map_err(|e| e.to_string())?.clone();
+    let config = state.config()?;
     let index = state.index.lock().map_err(|e| e.to_string())?;
     Ok(setup::view(&config, state.keys.as_ref(), index.as_ref()))
 }
@@ -235,14 +252,8 @@ fn setup_view(state: State<'_, AppState>) -> Result<SetupView, String> {
 /// 고를 수 있는 모델 전체(키가 있는 회사의 목록, Claude Code 명령). 회사에 물으므로 따로 돈다
 #[tauri::command]
 async fn model_choices(app: AppHandle) -> Result<setup::ChoicesView, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let state = app.state::<AppState>();
-        let models = state
-            .config
-            .lock()
-            .map_err(|e| e.to_string())?
-            .models
-            .clone();
+    aside(app, move |state| {
+        let models = state.config()?.models;
         let store = state.keys.as_ref();
         Ok(setup::choices(
             &models,
@@ -252,25 +263,22 @@ async fn model_choices(app: AppHandle) -> Result<setup::ChoicesView, String> {
         ))
     })
     .await
-    .map_err(|e| e.to_string())?
 }
 
 /// 키를 키체인에 넣는다. 넣기 전에 그 회사에 한 번 확인한다(몇 초 걸릴 수 있어 따로 돈다).
 /// 키는 여기서 키체인으로만 간다. 기록, 설정, 로그에 쓰지 않는다
 #[tauri::command]
 async fn save_key(provider: String, key: String, app: AppHandle) -> Result<KeySaved, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let state = app.state::<AppState>();
+    aside(app, move |state| {
         let saved = setup::save_key(state.keys.as_ref(), &provider, &key, |k| {
             setup::check_key(&provider, k)
         })?;
         drop(key);
-        let config = state.config.lock().map_err(|e| e.to_string())?.clone();
+        let config = state.config()?;
         state.reconnect(&config);
         Ok(saved)
     })
     .await
-    .map_err(|e| e.to_string())?
 }
 
 /// 키체인에서 키를 지운다
@@ -283,7 +291,7 @@ fn delete_key(provider: String, state: State<'_, AppState>) -> Result<SetupView,
         return Err("키를 넣을 수 없는 회사입니다".into());
     }
     state.keys.delete(&provider).map_err(|e| e.to_string())?;
-    let config = state.config.lock().map_err(|e| e.to_string())?.clone();
+    let config = state.config()?;
     state.reconnect(&config);
     setup_view(state)
 }
@@ -298,12 +306,7 @@ fn save_models(models: Models, state: State<'_, AppState>) -> Result<SetupView, 
 /// 쓰는 화면의 글씨. 화면이 처음 뜰 때 받는다
 #[tauri::command]
 fn editor_settings(state: State<'_, AppState>) -> Result<yeobaek_brain::config::Editor, String> {
-    Ok(state
-        .config
-        .lock()
-        .map_err(|e| e.to_string())?
-        .editor
-        .clone())
+    Ok(state.config()?.editor)
 }
 
 /// 글씨를 저장한다. 저장한 값(맞춘 값)을 돌려준다
@@ -337,24 +340,19 @@ fn source_views(state: &AppState) -> Result<Vec<sources::SourceView>, String> {
 /// 적용은 사용자가 누를 때 `save_source`, `add_source`, `remove_source`로만 한다
 #[tauri::command]
 async fn plan_sources(ask: String, app: AppHandle) -> Result<sources::PlanView, String> {
-    tauri::async_runtime::spawn_blocking(move || {
+    aside(app, move |state| {
         if yeobaek_library::redact::scrub(&ask).1 > 0 {
             return Err("키나 비밀번호처럼 보이는 글이 있어 보내지 않았습니다".into());
         }
         let known = sources::known(&yeobaek_brain::sources::shared())?;
         let req = yeobaek_brain::manage::ManageRequest::new(&ask, known)?;
-        let routed = app
-            .state::<AppState>()
-            .chat
-            .manage(&req)
-            .map_err(|e| e.to_string())?;
+        let routed = state.chat.manage(&req).map_err(|e| e.to_string())?;
         Ok(sources::PlanView {
             plan: routed.answer,
             model: routed.model,
         })
     })
     .await
-    .map_err(|e| e.to_string())?
 }
 
 /// 때가 된 자료원에서 새 글을 가져온다. 새 글이 있으면 지금 글과 견주어 카드로 만들고 화면에 알린다
@@ -460,7 +458,7 @@ fn keep_sources(state: &AppState, config: Config) -> Result<(), String> {
 /// 자료원에 한 번 물어 연결을 확인한다. 결과는 "마지막 결과"로 보인다
 #[tauri::command]
 async fn check_source(id: String, app: AppHandle) -> Result<Vec<sources::SourceView>, String> {
-    tauri::async_runtime::spawn_blocking(move || {
+    aside(app, move |state| {
         let shared = yeobaek_brain::sources::shared();
         shared.allow(&id, yeobaek_brain::sources::Call::Lookup)?;
         use yeobaek_brain::sources::{ARXIV, CROSSREF};
@@ -469,10 +467,9 @@ async fn check_source(id: String, app: AppHandle) -> Result<Vec<sources::SourceV
         } else {
             yeobaek_brain::reference::probe(&id)?;
         }
-        source_views(&app.state::<AppState>())
+        source_views(&state)
     })
     .await
-    .map_err(|e| e.to_string())?
 }
 
 /// 서재를 고른다. 동기화 폴더와 네트워크 드라이브는 까닭을 돌려준다
@@ -492,8 +489,7 @@ fn choose_library(
 /// Claude Code 지난 대화를 가져온다(가져오기를 켠다)
 #[tauri::command]
 async fn import_sessions(app: AppHandle) -> Result<Imported, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let state = app.state::<AppState>();
+    aside(app, move |state| {
         let dir = claude_code::default_dir().ok_or("홈 폴더를 찾지 못했습니다")?;
         // 가져오기는 오래 걸릴 수 있다. 서재 잠금은 바로 놓는다(서재는 경로뿐)
         let lib = current_library(&state).ok_or("서재를 먼저 골라 주세요")?;
@@ -504,7 +500,6 @@ async fn import_sessions(app: AppHandle) -> Result<Imported, String> {
         Ok(r)
     })
     .await
-    .map_err(|e| e.to_string())?
 }
 
 fn current_library(state: &AppState) -> Option<Library> {
@@ -591,8 +586,7 @@ struct MaterialsAdded {
 /// 밖의 파일을 서재 `자료/`로 복사해 들이고 색인한다. 원본은 건드리지 않는다
 #[tauri::command]
 async fn add_materials(paths: Vec<PathBuf>, app: AppHandle) -> Result<MaterialsAdded, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let state = app.state::<AppState>();
+    aside(app, move |state| {
         let lib = current_library(&state).ok_or("서재를 먼저 골라 주세요")?;
         let (added, failed) = with_index(&state, |idx| {
             let mut added = Vec::new();
@@ -613,20 +607,17 @@ async fn add_materials(paths: Vec<PathBuf>, app: AppHandle) -> Result<MaterialsA
         })
     })
     .await
-    .map_err(|e| e.to_string())?
 }
 
 /// 패널의 서재 찾기. 지금 쓰는 글은 뺀다
 #[tauri::command]
 async fn search_library(query: String, app: AppHandle) -> Result<Vec<Hit>, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let state = app.state::<AppState>();
+    aside(app, move |state| {
         let lib = current_library(&state).ok_or("서재를 먼저 골라 주세요")?;
         let exclude = current_locator(&lib, &state);
         with_index(&state, |idx| Ok(idx.search(&query, 20, exclude.as_deref())))
     })
     .await
-    .map_err(|e| e.to_string())?
 }
 
 /// 서재에 새 글을 만든다. 경로를 돌려주면 화면이 연다
@@ -725,8 +716,7 @@ async fn ask(
     exclude: Vec<String>,
     app: AppHandle,
 ) -> Result<Turn, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let state = app.state::<AppState>();
+    aside(app, move |state| {
         refresh_library(&state, cursor);
         let (asking, path) = with_session(&state, |s| {
             Ok((
@@ -735,15 +725,11 @@ async fn ask(
             ))
         })?;
         let result = state.chat.ask(&asking.req);
-        with_session(&state, |s| {
-            if s.path() != path {
-                return Err("그사이 다른 글을 열어 답을 버렸습니다".into());
-            }
+        with_same(&state, &path, "답을", |s| {
             s.finish_ask(&asking, &result, &today(), now_ms())
         })
     })
     .await
-    .map_err(|e| e.to_string())?
 }
 
 /// 써줘 칸 아래 맥락 항목. `selection`은 고칠 글(편집기 위치 [from, to))
@@ -768,8 +754,7 @@ async fn make(
     research: bool,
     app: AppHandle,
 ) -> Result<Preview, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let state = app.state::<AppState>();
+    aside(app, move |state| {
         refresh_library(&state, cursor);
         let (making, path) = with_session(&state, |s| {
             Ok((
@@ -788,15 +773,11 @@ async fn make(
             ))
         })?;
         let result = state.writer.make(&making.req);
-        with_session(&state, |s| {
-            if s.path() != path {
-                return Err("그사이 다른 글을 열어 미리보기를 버렸습니다".into());
-            }
+        with_same(&state, &path, "미리보기를", |s| {
             s.finish_make(&making, &result, &today(), now_ms())
         })
     })
     .await
-    .map_err(|e| e.to_string())?
 }
 
 /// 빈 블록을 만든다(`chart`, `table`, `quote`). 화면은 받은 번호로 그 자리에 자리 줄을 넣고 [`make_block`]을 부른다
@@ -834,8 +815,7 @@ async fn make_block(
     app: AppHandle,
 ) -> Result<BlockView, String> {
     let compare = compare.unwrap_or(false);
-    tauri::async_runtime::spawn_blocking(move || {
-        let state = app.state::<AppState>();
+    aside(app, move |state| {
         refresh_library(&state, cursor);
         let (blocking, path) = with_session(&state, |s| {
             Ok((
@@ -862,23 +842,18 @@ async fn make_block(
             Ok(None) => state.writer.block(&blocking.req),
             Err(e) => Err(e),
         };
-        with_session(&state, |s| {
-            if s.path() != path {
-                return Err("그사이 다른 글을 열어 블록을 버렸습니다".into());
-            }
+        with_same(&state, &path, "블록을", |s| {
             s.finish_block(&blocking, &result, &today(), now_ms(), compare)
         })
     })
     .await
-    .map_err(|e| e.to_string())?
 }
 
 /// 카드를 끌어다 놓은 블록(11-3). 인용은 모델 없이 카드의 구절 그대로, 표·도표는 그 카드의 구절만 근거로
 /// 블록 모델이 숫자를 옮기고 제목은 비운다(캡션은 사용자가 쓴다)
 #[tauri::command]
 async fn card_block(id: i64, card: String, app: AppHandle) -> Result<BlockView, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let state = app.state::<AppState>();
+    aside(app, move |state| {
         let (blocking, path) = with_session(&state, |s| {
             Ok((
                 s.begin_card_block(id, &card, clock())?,
@@ -886,41 +861,32 @@ async fn card_block(id: i64, card: String, app: AppHandle) -> Result<BlockView, 
             ))
         })?;
         if blocking.req.kind == yeobaek_brain::block::BlockKind::Quote {
-            return with_session(&state, |s| {
+            return with_same(&state, &path, "블록을", |s| {
                 s.finish_card_quote(&blocking, &today(), now_ms())
             });
         }
         let mut result = state.writer.block(&blocking.req);
         block::without_title(&mut result);
-        with_session(&state, |s| {
-            if s.path() != path {
-                return Err("그사이 다른 글을 열어 블록을 버렸습니다".into());
-            }
+        with_same(&state, &path, "블록을", |s| {
             s.finish_block(&blocking, &result, &today(), now_ms(), false)
         })
     })
     .await
-    .map_err(|e| e.to_string())?
 }
 
 /// 글만 읽기(11-2): 맥락 없는 모델이 본문만 읽는다. 사용자가 부를 때만
 #[tauri::command]
 async fn read_draft(app: AppHandle) -> Result<reading::ReadingView, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let state = app.state::<AppState>();
+    aside(app, move |state| {
         let (pending, path) = with_session(&state, |s| {
             Ok((s.begin_reading(now_ms())?, s.path().to_path_buf()))
         })?;
         let result = state.chat.read(&pending.req);
-        with_session(&state, |s| {
-            if s.path() != path {
-                return Err("그사이 다른 글을 열어 읽기를 버렸습니다".into());
-            }
+        with_same(&state, &path, "읽기를", |s| {
             s.finish_reading(&pending, &result, &today(), now_ms())
         })
     })
     .await
-    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -966,7 +932,7 @@ fn record_edits(
     let (mut status, pending, due, review, suggest) = with_doc(&state, &path, |s| {
         let mut status = s.record(&edits, idle.then_some(c))?;
         let pending = if idle {
-            s.take_collect(c, state.collector.hold(&today()))?
+            s.take_collect(c, state.collector.hold(Job::Collect, &today()))?
         } else {
             None
         };
@@ -976,63 +942,38 @@ fn record_edits(
             status.now = Some(s.now(c)?);
         }
         let review = if idle {
-            s.take_review(c, state.collector.review_hold(&today()), false)?
+            s.take_review(c, state.collector.hold(Job::Review, &today()), false)?
         } else {
             None
         };
         let suggest = if idle {
-            s.take_suggest(c, state.collector.suggest_hold(&today()))?
+            s.take_suggest(c, state.collector.hold(Job::Suggest, &today()))?
         } else {
             None
         };
         Ok((status, pending, s.take_library_due(), review, suggest))
     })?;
-    // 서재 카드는 모델 없이 바로 만든다(색인이 바쁘면 이번은 건너뛴다)
-    if let Some(ask) = &due
-        && let Some(lib) = current_library(&state)
-    {
-        let exclude = current_locator(&lib, &state);
-        if let Some(hits) = try_search(
-            &state,
-            &ask.terms.join(" "),
-            library::CARD_HITS,
-            exclude.as_deref(),
-        ) && !hits.is_empty()
-        {
-            let cards = with_session(&state, |s| {
-                if s.add_library_cards(ask, &hits, now_ms())? > 0 {
-                    s.cards().map(Some)
-                } else {
-                    Ok(None)
-                }
-            })?;
-            if cards.is_some() {
-                status.cards = cards;
-            }
-        }
-    }
-    // 모아 둔 새 글도 모델 없이 견준다
+    // 서재와 모아 둔 새 글에서는 모델 없이 바로 카드를 만든다
     if let Some(ask) = &due {
+        let mut added = add_from_library(&state, Path::new(&path), ask)?;
         let found = state
             .feeds
             .matching(&yeobaek_brain::sources::shared(), &ask.terms);
         if !found.is_empty() {
-            let cards = with_session(&state, |s| {
-                (s.add_feed_cards(ask, &found, now_ms())? > 0)
-                    .then(|| s.cards())
-                    .transpose()
-            })?;
-            status.cards = cards.or(status.cards);
+            added += with_doc(&state, &path, |s| s.add_feed_cards(ask, &found, now_ms()))?;
+        }
+        if added > 0 {
+            status.cards = Some(with_doc(&state, &path, |s| s.cards())?);
         }
     }
     if let Some(p) = pending {
-        spawn_collect(app.clone(), state.collector.clone(), p);
+        spawn_collect(app.clone(), p);
     }
     if let Some(p) = suggest {
-        spawn_suggest(app.clone(), state.collector.clone(), p);
+        spawn_suggest(app.clone(), p);
     }
     if let Some(r) = review {
-        spawn_review(app, state.collector.clone(), r);
+        spawn_review(app, r);
     }
     Ok(status)
 }
@@ -1040,19 +981,14 @@ fn record_edits(
 /// 쓸거리 추천을 받는다. 사용자가 눌렀을 때. 대화 두뇌로 부르고 하루 한도에 걸지 않는다
 #[tauri::command]
 async fn suggest_now(app: AppHandle) -> Result<suggest::SuggestView, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let state = app.state::<AppState>();
+    aside(app, move |state| {
         let pending = with_session(&state, |s| s.begin_suggest(clock(), false))?;
         let result = state.chat.suggest(&pending.req);
-        with_session(&state, |s| {
-            if s.path() != pending.path {
-                return Err("그사이 다른 글을 열어 추천을 버렸습니다".into());
-            }
+        with_same(&state, &pending.path, "추천을", |s| {
             s.finish_suggest(&pending, &result, Some(&today()), now_ms())
         })
     })
     .await
-    .map_err(|e| e.to_string())?
 }
 
 /// 변환(11-4): 형식만 바꾼다. 모델도 네트워크도 쓰지 않는다. `save`면 글 폴더 `변환/`에 쓴다.
@@ -1063,8 +999,7 @@ async fn convert_doc(
     path: String,
     app: AppHandle,
 ) -> Result<convert::ConvertView, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let state = app.state::<AppState>();
+    aside(app, move |state| {
         let job = with_doc(&state, &path, |s| s.convert_job(&ask))?;
         let made = job.run()?;
         if !ask.save {
@@ -1073,7 +1008,6 @@ async fn convert_doc(
         with_doc(&state, &path, |s| s.save_converted(made, now_ms()))
     })
     .await
-    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -1120,26 +1054,13 @@ fn set_suggesting(on: bool, state: State<'_, AppState>) -> Result<(), String> {
     Ok(())
 }
 
-/// 잠금 밖에서 추천을 부르고, 끝나면 세션을 다시 잠가 결과를 넣는다
-fn spawn_suggest(app: AppHandle, collector: Arc<Collector>, p: suggest::PendingSuggest) {
-    if !collector.start_suggest() {
-        return;
-    }
-    std::thread::spawn(move || {
-        let result = collector.suggest(&p.req, &today());
-        let state = app.state::<AppState>();
-        let added = state.session.lock().ok().and_then(|mut guard| {
-            let s = guard.as_mut().filter(|s| s.path() == p.path)?;
-            s.finish_suggest(&p, &result, None, now_ms()).ok()
+fn spawn_suggest(app: AppHandle, p: suggest::PendingSuggest) {
+    spawn_job(app, Job::Suggest, move |state| {
+        let result = state.collector.suggest(&p.req, &today());
+        let added = with_same(state, &p.path, "추천을", |s| {
+            s.finish_suggest(&p, &result, None, now_ms())
         });
-        collector.finish_suggest();
-        let _ = app.emit(
-            "suggested",
-            CollectedNote {
-                added: added.map_or(0, |v| v.items.len()),
-                error: result.err().map(|e| format!("쓸거리 추천: {e}")),
-            },
-        );
+        (added.map_or(0, |v| v.items.len()), result.err())
     });
 }
 
@@ -1156,11 +1077,11 @@ fn set_review(on: bool, app: AppHandle, state: State<'_, AppState>) -> Result<Re
         });
     };
     s.set_reviewing(on);
-    let pending = s.take_review(clock(), state.collector.review_hold(&today()), true)?;
+    let pending = s.take_review(clock(), state.collector.hold(Job::Review, &today()), true)?;
     let view = s.review_view()?;
     drop(guard);
     if let Some(r) = pending {
-        spawn_review(app, state.collector.clone(), r);
+        spawn_review(app, r);
     }
     Ok(view)
 }
@@ -1170,89 +1091,75 @@ fn review_view(state: State<'_, AppState>) -> Result<ReviewView, String> {
     with_session(&state, |s| s.review_view())
 }
 
-/// 잠금 밖에서 검토를 부르고, 끝나면 세션을 다시 잠가 결과를 넣는다
-fn spawn_review(app: AppHandle, collector: Arc<Collector>, p: PendingReview) {
-    if !collector.start_review() {
-        return;
-    }
-    std::thread::spawn(move || {
-        let result = collector.review(&p.req, &today());
-        let state = app.state::<AppState>();
-        let added = state.session.lock().ok().and_then(|mut guard| {
-            let s = guard.as_mut().filter(|s| s.path() == p.path)?;
+fn spawn_review(app: AppHandle, p: PendingReview) {
+    spawn_job(app, Job::Review, move |state| {
+        let result = state.collector.review(&p.req, &today());
+        let added = with_same(state, &p.path, "검토를", |s| {
             s.add_review(&p, &result, now_ms())
-                .inspect_err(|e| eprintln!("{e}"))
-                .ok()
-        });
-        collector.finish_review();
-        let error = match &result {
-            Err(e) => Some(format!("검토: {e}")),
-            Ok(_) => None,
-        };
-        let _ = app.emit(
-            "reviewed",
-            CollectedNote {
-                added: added.unwrap_or(0),
-                error,
-            },
-        );
+        })
+        .inspect_err(|e| eprintln!("{e}"));
+        (added.unwrap_or(0), result.err())
     });
 }
 
-/// 잠금 밖에서 두뇌를 부르고, 끝나면 세션을 다시 잠가 카드를 쌓는다
-fn spawn_collect(app: AppHandle, collector: Arc<Collector>, p: Pending) {
-    if !collector.start() {
+fn spawn_collect(app: AppHandle, p: Pending) {
+    spawn_job(app, Job::Collect, move |state| {
+        let result = state.collector.run(&p, &today());
+        let (mut added, due) = with_same(state, &p.path, "카드를", |s| {
+            let added = s.add_gathered(&p, &result, now_ms())?;
+            Ok((added, s.take_predicted_due()))
+        })
+        .inspect_err(|e| eprintln!("{e}"))
+        .unwrap_or_default();
+        // 새로 예측한 주제는 서재에서도 모델 없이 찾아 그 예측에 묶는다(색인이 바쁘면 건너뛴다)
+        for ask in &due {
+            added += add_from_library(state, &p.path, ask).unwrap_or(0);
+        }
+        (added, result.err())
+    });
+}
+
+/// 저절로 하는 일 하나를 잠금 밖에서 돌리고 끝나면 화면에 알린다. 같은 일이 이미 돌고 있으면 하지 않는다.
+/// `f`는 두뇌를 부른 뒤 세션을 다시 잠가 결과를 넣고, 더해진 수와 실패를 돌려준다
+fn spawn_job(
+    app: AppHandle,
+    job: Job,
+    f: impl FnOnce(&AppState) -> (usize, Option<BrainError>) + Send + 'static,
+) {
+    if !app.state::<AppState>().collector.start(job) {
         return;
     }
     std::thread::spawn(move || {
-        let result = collector.run(&p, &today());
         let state = app.state::<AppState>();
-        let (added, due) = state
-            .session
-            .lock()
-            .ok()
-            .and_then(|mut guard| {
-                let s = guard.as_mut().filter(|s| s.path() == p.path)?;
-                let added = s
-                    .add_gathered(&p, &result, now_ms())
-                    .inspect_err(|e| eprintln!("{e}"))
-                    .ok()?;
-                Some((added, s.take_predicted_due()))
-            })
-            .unwrap_or_default();
-        collector.finish();
-        // 새로 예측한 주제는 서재에서도 모델 없이 찾아 그 예측에 묶는다(색인이 바쁘면 건너뛴다)
-        let mut added = added;
-        if !due.is_empty()
-            && let Some(lib) = current_library(&state)
-        {
-            let exclude = current_locator(&lib, &state);
-            for ask in due {
-                let Some(hits) = try_search(
-                    &state,
-                    &ask.terms.join(" "),
-                    library::CARD_HITS,
-                    exclude.as_deref(),
-                ) else {
-                    continue;
-                };
-                added += state
-                    .session
-                    .lock()
-                    .ok()
-                    .and_then(|mut g| {
-                        let s = g.as_mut().filter(|s| s.path() == p.path)?;
-                        s.add_library_cards(&ask, &hits, now_ms()).ok()
-                    })
-                    .unwrap_or(0);
-            }
-        }
-        let error = match &result {
-            Err(e) => Some(format!("자동 수집: {e}")),
-            Ok(_) => None,
+        let (added, error) = f(&state);
+        state.collector.finish(job);
+        let (event, name) = match job {
+            Job::Collect => ("collected", "자동 수집"),
+            Job::Review => ("reviewed", "검토"),
+            Job::Suggest => ("suggested", "쓸거리 추천"),
         };
-        let _ = app.emit("collected", CollectedNote { added, error });
+        let error = error.map(|e| format!("{name}: {e}"));
+        let _ = app.emit(event, CollectedNote { added, error });
     });
+}
+
+/// 서재에서 모델 없이 찾아 카드로 만든다. 만든 수를 돌려준다. 색인이 바쁘면(훑는 중) 이번은 건너뛴다
+fn add_from_library(
+    state: &AppState,
+    path: &Path,
+    ask: &library::LibraryAsk,
+) -> Result<usize, String> {
+    let Some(lib) = current_library(state) else {
+        return Ok(0);
+    };
+    let exclude = lib.locator(path);
+    let words = ask.terms.join(" ");
+    match try_search(state, &words, library::CARD_HITS, exclude.as_deref()) {
+        Some(hits) if !hits.is_empty() => with_same(state, path, "서재 카드를", |s| {
+            s.add_library_cards(ask, &hits, now_ms())
+        }),
+        _ => Ok(0),
+    }
 }
 
 /// 패널 "곧 필요할 것"
@@ -1295,7 +1202,7 @@ fn save_doc(text: String, path: String, state: State<'_, AppState>) -> Result<St
 
 /// 화면이 본 글이 아직 열려 있을 때만. 글을 바꾸는 사이에 온 늦은 부탁이 다른 글에 쓰지 않게 한다
 fn with_doc<T>(
-    state: &State<'_, AppState>,
+    state: &AppState,
     path: &str,
     f: impl FnOnce(&mut Session) -> Result<T, String>,
 ) -> Result<T, String> {
@@ -1307,8 +1214,23 @@ fn with_doc<T>(
     })
 }
 
+/// 부탁을 만들 때의 글이 아직 열려 있을 때만. 두뇌를 기다리는 사이에 글을 바꿨으면 받은 것(`what`)을 버린다
+fn with_same<T>(
+    state: &AppState,
+    path: &Path,
+    what: &str,
+    f: impl FnOnce(&mut Session) -> Result<T, String>,
+) -> Result<T, String> {
+    with_session(state, |s| {
+        if s.path() != path {
+            return Err(format!("그사이 다른 글을 열어 {what} 버렸습니다"));
+        }
+        f(s)
+    })
+}
+
 fn with_session<T>(
-    state: &State<'_, AppState>,
+    state: &AppState,
     f: impl FnOnce(&mut Session) -> Result<T, String>,
 ) -> Result<T, String> {
     let mut guard = state.session.lock().map_err(|e| e.to_string())?;
@@ -1422,7 +1344,7 @@ pub fn run() {
                     .map(|d| d.join("sources.db"))
                     .as_deref(),
             ),
-            collector: Arc::new(Collector::new(config.clone(), usage_db.as_deref())),
+            collector: Collector::new(config.clone(), usage_db.as_deref()),
             chat,
             writer,
             config: Mutex::new(config),

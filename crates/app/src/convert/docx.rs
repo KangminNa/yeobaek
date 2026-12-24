@@ -7,6 +7,7 @@ use std::io::{Cursor, Read, Write};
 
 use super::{Figure, Inline, Out, Pic, cite_text};
 use yeobaek_core::doc::{self, Span};
+use yeobaek_core::text::one_line;
 
 const HEAD: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n";
 const W: &str = "xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"";
@@ -147,7 +148,7 @@ impl Body {
                 for c in 0..n {
                     t.push_str(&format!(
                         "<w:tc><w:tcPr><w:tcW w:w=\"0\" w:type=\"auto\"/></w:tcPr><w:p><w:pPr><w:pStyle w:val=\"TableText\"/>{next}</w:pPr>{}</w:p></w:tc>",
-                        run(&super::squash(r.get(c).map_or("", |c| c)))
+                        run(&one_line(r.get(c).map_or("", |c| c)))
                     ));
                 }
                 t.push_str("</w:tr>");

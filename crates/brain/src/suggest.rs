@@ -9,9 +9,8 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use yeobaek_core::guard::{self, GuardConfig, Item, ItemKind};
-use yeobaek_core::text::{char_len, similarity};
+use yeobaek_core::text::{char_len, one_line, similarity};
 
-use crate::reference::one_line;
 use crate::{Brain, BrainError, Usage};
 
 pub const MAX_ITEMS: usize = 3;
@@ -177,8 +176,7 @@ pub fn suggest_schema() -> Value {
 }
 
 pub fn parse_suggest(raw: &str) -> Result<SuggestDraft, BrainError> {
-    serde_json::from_str(crate::wire::unfence(raw))
-        .map_err(|e| BrainError::Malformed(e.to_string()))
+    crate::wire::parse(raw)
 }
 
 pub fn suggest(

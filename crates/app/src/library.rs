@@ -2,13 +2,13 @@
 //! 색인은 앱(lib.rs)이 잠그고 찾는다. 여기는 무엇을 찾을지 정하고, 찾은 것을 세션에 담는다.
 
 use serde_json::{Value, json};
-use yeobaek_core::card::{CardKind, CardStatus, Source};
+use yeobaek_core::card::{CardKind, Source};
 use yeobaek_core::keyword;
 use yeobaek_library::claude_code::Speaker;
 use yeobaek_library::search::{Hit, HitKind};
-use yeobaek_store::{CardRow, kind};
+use yeobaek_store::kind;
 
-use crate::session::{Session, enum_name};
+use crate::session::{NewCard, Session, err};
 
 /// 맥락에 넣는 서재 조각 수
 pub const CONTEXT_HITS: usize = 4;
@@ -106,7 +106,6 @@ impl Session {
         hits: &[Hit],
         at_ms: u64,
     ) -> Result<usize, String> {
-        let err = |e: yeobaek_store::Error| format!("기록하지 못했습니다: {e}");
         let mut known = self.store.card_locators().map_err(err)?;
         let mut reason = ask.reason.clone();
         if let Some(o) = reason.as_object_mut() {
@@ -119,27 +118,25 @@ impl Session {
                 continue;
             }
             known.push(locator.clone());
-            let id =
-                blake3::hash(format!("{at_ms}:{locator}").as_bytes()).to_hex()[..16].to_string();
+            let seed = format!("{at_ms}:{locator}");
             let sources = vec![Source {
                 title: h.title.clone(),
                 locator,
                 quote: Some(quote(h)),
             }];
-            self.store
-                .add_card(&CardRow {
-                    id: id.clone(),
-                    kind: enum_name(&CardKind::Related),
+            let id = self.add_card(
+                NewCard {
+                    seed,
+                    kind: CardKind::Related,
                     about: source_label(h),
                     summary: summary(&ask.terms),
-                    sources: serde_json::to_string(&sources).unwrap_or_else(|_| "[]".into()),
-                    keywords: serde_json::to_string(&ask.terms).unwrap_or_else(|_| "[]".into()),
-                    anchor_text: ask.anchor.clone(),
-                    status: enum_name(&CardStatus::New),
-                    trigger_reason: reason.to_string(),
-                    created_at: at_ms,
-                })
-                .map_err(err)?;
+                    sources: &sources,
+                    keywords: &ask.terms,
+                    anchor: &ask.anchor,
+                    reason: &reason,
+                },
+                at_ms,
+            )?;
             rows.push((
                 at_ms,
                 kind::CARD_ADDED,

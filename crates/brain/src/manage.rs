@@ -8,6 +8,7 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use yeobaek_core::text::one_line;
 
 use crate::sources::{MAX_EVERY_HOURS, PER_DAY};
 use crate::{Brain, BrainError, Usage};
@@ -206,8 +207,7 @@ pub fn manage_schema() -> Value {
 }
 
 pub fn parse_manage(raw: &str) -> Result<ManageDraft, BrainError> {
-    serde_json::from_str(crate::wire::unfence(raw))
-        .map_err(|e| BrainError::Malformed(e.to_string()))
+    crate::wire::parse(raw)
 }
 
 pub fn manage(brain: &mut dyn Brain, req: &ManageRequest) -> Result<Plan, BrainError> {
@@ -217,7 +217,7 @@ pub fn manage(brain: &mut dyn Brain, req: &ManageRequest) -> Result<Plan, BrainE
 /// 두뇌의 제안을 거른다: 있는 자료원인가, 할 수 있는 일인가, 바뀌는 것이 있는가
 pub fn check(req: &ManageRequest, made: ManageMade) -> Plan {
     let mut out = Plan {
-        note: crate::reference::one_line(&made.draft.note)
+        note: one_line(&made.draft.note)
             .chars()
             .take(NOTE_CHARS)
             .collect(),
@@ -264,10 +264,7 @@ fn one(req: &ManageRequest, c: &RawChange) -> Result<Change, String> {
         return Ok(Change {
             action: Action::Add,
             id: String::new(),
-            name: crate::reference::one_line(&c.name)
-                .chars()
-                .take(40)
-                .collect(),
+            name: one_line(&c.name).chars().take(40).collect(),
             value: 0,
             url: url.clone(),
         });

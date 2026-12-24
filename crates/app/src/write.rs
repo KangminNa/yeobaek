@@ -14,10 +14,10 @@ use serde::Serialize;
 use serde_json::json;
 use yeobaek_brain::proxy::Routed;
 use yeobaek_brain::{BrainError, Made, MakeRequest, Previous};
-use yeobaek_core::card::{CardKind, CardStatus, Source};
-use yeobaek_store::{CardRow, UsageRow, kind};
+use yeobaek_core::card::{CardKind, Source};
+use yeobaek_store::kind;
 
-use crate::session::{Clock, Session};
+use crate::session::{Clock, NewCard, Session, err};
 use crate::talk::{ContextItem, byte_of_utf16};
 
 /// 화면이 보낸 써줘 요청 하나
@@ -57,17 +57,6 @@ pub struct Preview {
     pub sources: Vec<Source>,
     /// 확인하지 못해 뺀 출처 수. 그 번호는 본문에서 `[확인 필요]`가 된다
     pub dropped: usize,
-}
-
-fn card_name<T: Serialize>(v: T) -> String {
-    serde_json::to_value(v)
-        .ok()
-        .and_then(|v| v.as_str().map(String::from))
-        .unwrap_or_default()
-}
-
-fn err(e: yeobaek_store::Error) -> String {
-    format!("기록하지 못했습니다: {e}")
 }
 
 /// 편집기 위치(UTF-16) [a, b)의 글. 범위가 틀리면 `None`
@@ -225,16 +214,7 @@ impl Session {
                     })
                     .collect();
                 self.add_found(m, &who, &sources, at_ms)?;
-                let u = &r.answer.usage;
-                let row = UsageRow {
-                    input: u.input,
-                    output: u.output,
-                    cache_read: u.cache_read,
-                    searches: u.searches,
-                };
-                if let Err(e) = self.store.add_usage(day, &r.brain, &r.model, &row) {
-                    eprintln!("사용량을 기록하지 못했습니다: {e}");
-                }
+                self.count_usage(day, r, &r.answer.usage);
                 self.previews.insert(m.id, text.clone());
                 Ok(Preview {
                     id: m.id,
@@ -263,21 +243,19 @@ impl Session {
                 continue;
             }
             known.push(s.locator.clone());
-            let id = blake3::hash(format!("make:{}:{}", m.id, s.locator).as_bytes()).to_hex()[..16]
-                .to_string();
-            let row = CardRow {
-                id: id.clone(),
-                kind: card_name(CardKind::Evidence),
-                about: s.title.clone(),
-                summary: format!("\"{}\"를 찾아 쓰며 확인한 자료입니다.", m.req.instruction),
-                sources: serde_json::to_string(&[s]).unwrap_or_else(|_| "[]".into()),
-                keywords: "[]".into(),
-                anchor_text: String::new(),
-                status: card_name(CardStatus::New),
-                trigger_reason: json!({ "via": "make", "make": m.id }).to_string(),
-                created_at: at_ms,
-            };
-            self.store.add_card(&row).map_err(err)?;
+            let id = self.add_card(
+                NewCard {
+                    seed: format!("make:{}:{}", m.id, s.locator),
+                    kind: CardKind::Evidence,
+                    about: s.title.clone(),
+                    summary: format!("\"{}\"를 찾아 쓰며 확인한 자료입니다.", m.req.instruction),
+                    sources: std::slice::from_ref(s),
+                    keywords: &[],
+                    anchor: "",
+                    reason: &json!({ "via": "make", "make": m.id }),
+                },
+                at_ms,
+            )?;
             rows.push((
                 at_ms,
                 kind::CARD_ADDED,

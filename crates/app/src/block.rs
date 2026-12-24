@@ -19,9 +19,9 @@ use yeobaek_brain::block::{BlockData, BlockKind, BlockRequest, Checked, Evidence
 use yeobaek_brain::proxy::Routed;
 use yeobaek_brain::{BrainError, ContextPart};
 use yeobaek_core::card::CardStatus;
-use yeobaek_store::{BlockRow, BlockVersionRow, UsageRow, kind};
+use yeobaek_store::{BlockRow, BlockVersionRow, kind};
 
-use crate::session::{Clock, Session};
+use crate::session::{Clock, Session, err};
 
 /// 카드 인용 블록 버전의 "모델" 칸(모델을 부르지 않았다)
 pub const CARD_MODEL: &str = "카드 그대로";
@@ -113,10 +113,6 @@ pub struct Blocking {
     pub id: i64,
     pub at: u64,
     pub req: BlockRequest,
-}
-
-fn err(e: yeobaek_store::Error) -> String {
-    format!("기록하지 못했습니다: {e}")
 }
 
 fn kind_of(row: &BlockRow) -> BlockKind {
@@ -477,18 +473,9 @@ impl Session {
         let (why, dropped) = match result {
             Err(e) => (e.to_string(), vec![]),
             Ok(r) => {
-                let u = &r.answer.usage;
-                let row = UsageRow {
-                    input: u.input,
-                    output: u.output,
-                    cache_read: u.cache_read,
-                    searches: u.searches,
-                };
                 // 모델을 부르지 않은 블록(카드 인용)은 사용량이 없다
-                if *u != Default::default()
-                    && let Err(e) = self.store.add_usage(day, &r.brain, &r.model, &row)
-                {
-                    eprintln!("사용량을 기록하지 못했습니다: {e}");
+                if r.answer.usage != Default::default() {
+                    self.count_usage(day, r, &r.answer.usage);
                 }
                 match &r.answer.data {
                     Some(data) => return self.add_version(b, r, data, at_ms, compare),

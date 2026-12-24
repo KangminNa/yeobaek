@@ -12,6 +12,7 @@ use std::time::Duration;
 
 use reqwest::Url;
 use serde_json::Value;
+use yeobaek_core::text::one_line;
 
 use crate::fetch::Fetch;
 use crate::scholar::search_terms;
@@ -415,10 +416,6 @@ fn figure(n: &serde_json::Number) -> String {
         }
         _ => n.to_string(),
     }
-}
-
-pub(crate) fn one_line(s: &str) -> String {
-    s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// 두뇌에게 돌려줄 찾은 결과(JSON 글)

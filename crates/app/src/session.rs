@@ -10,8 +10,8 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 use serde_json::{Value, json};
 use yeobaek_brain::proxy::Routed;
-use yeobaek_brain::{BrainError, CollectPacket, Gathered};
-use yeobaek_core::card::{Card, CardStatus, Source};
+use yeobaek_brain::{BrainError, CollectPacket, Gathered, Usage};
+use yeobaek_core::card::{Card, CardKind, CardStatus, Source};
 use yeobaek_core::claim::Mark;
 use yeobaek_core::edit::{Edit, Tracker, Via};
 use yeobaek_core::keyword;
@@ -21,7 +21,7 @@ use yeobaek_core::purpose::{self, Purpose, PurposeKind};
 use yeobaek_core::signal::{Signal, Weights};
 use yeobaek_core::text::{char_len, paragraphs};
 use yeobaek_core::trigger::{self, Decision, TriggerConfig, TriggerState};
-use yeobaek_store::{CardRow, SpanRow, Store, kind};
+use yeobaek_store::{CardRow, SpanRow, Store, UsageRow, kind};
 
 /// 멈출 때마다 "새 키워드" 신호는 이만큼까지만 낸다. 붙여 넣은 글 하나로 무게가 넘치지 않게
 pub const MAX_NEW_KEYWORDS: usize = 3;
@@ -140,7 +140,7 @@ impl Session {
         if !purpose_raw.is_empty() {
             store
                 .add_purpose_version(now_ms(), &purpose_raw)
-                .map_err(|e| format!("기록하지 못했습니다: {e}"))?;
+                .map_err(err)?;
         }
         let mut s = Self::with_store(path, store, &text, &purpose_raw);
         s.load_provenance(&text)?;
@@ -150,7 +150,6 @@ impl Session {
 
     /// 세션을 연다. 지난번에 닫지 못한 세션(앱이 갑자기 꺼짐)이 있으면 마지막 기록 시각으로 먼저 닫는다
     pub fn begin_session(&mut self, at_ms: u64) -> Result<(), String> {
-        let err = |e: yeobaek_store::Error| format!("기록하지 못했습니다: {e}");
         let last = self.store.last_event_at().map_err(err)?;
         for (id, started) in self.store.unfinished_sessions().map_err(err)? {
             let ended = last.unwrap_or(started).max(started);
@@ -301,7 +300,7 @@ impl Session {
         let changed = self
             .store
             .add_purpose_version(clock.now_ms, &raw)
-            .map_err(|e| format!("기록하지 못했습니다: {e}"))?
+            .map_err(err)?
             .is_some();
         self.purpose = Purpose::parse(&raw);
         let mut signals = 0;
@@ -315,7 +314,7 @@ impl Session {
                     kind::SIGNAL,
                     &json!({ "signal": s, "weight": w }).to_string(),
                 )
-                .map_err(|e| format!("기록하지 못했습니다: {e}"))?;
+                .map_err(err)?;
             signals = 1;
         }
         let mut status = self.status(signals);
@@ -405,9 +404,7 @@ impl Session {
             }
             rows.push((at, k, data.to_string()));
         }
-        self.store
-            .append_events(rows)
-            .map_err(|e| format!("기록하지 못했습니다: {e}"))?;
+        self.store.append_events(rows).map_err(err)?;
         let mut status = self.status(count);
         if let Some(c) = idle {
             status.now = Some(self.now(c)?);
@@ -503,7 +500,7 @@ impl Session {
         let reason = self.reason(&d, hold.as_deref());
         self.store
             .append_event(clock.now_ms, kind::TRIGGER, &reason.to_string())
-            .map_err(|e| format!("기록하지 못했습니다: {e}"))?;
+            .map_err(err)?;
         // 서재는 컴퓨터 안이라 두뇌 한도와 상관없이 찾는다
         let now = self.now(clock)?;
         let anchor = self.anchor(&now);
@@ -585,7 +582,6 @@ impl Session {
         result: &Result<Routed<Gathered>, BrainError>,
         at_ms: u64,
     ) -> Result<usize, String> {
-        let err = |e: yeobaek_store::Error| format!("기록하지 못했습니다: {e}");
         let routed = match result {
             Ok(r) => r,
             Err(e) => {
@@ -621,31 +617,25 @@ impl Session {
                     quote: Some(s.quote.clone()),
                 })
                 .collect();
-            let id = blake3::hash(format!("{at_ms}:{i}:{}", c.sources[0].url).as_bytes()).to_hex()
-                [..16]
-                .to_string();
-            let row = CardRow {
-                id: id.clone(),
-                kind: enum_name(&c.kind),
-                about: c.about.clone(),
-                summary: c.summary.clone(),
-                sources: serde_json::to_string(&sources).unwrap_or_else(|_| "[]".into()),
-                keywords: serde_json::to_string(&p.packet.search_terms)
-                    .unwrap_or_else(|_| "[]".into()),
-                anchor_text: p.anchor.clone(),
-                status: enum_name(&CardStatus::New),
-                trigger_reason: {
-                    let mut r = p.reason.clone();
-                    if let Some(id) = c.next.and_then(|k| predicted.get(k - 1).copied().flatten())
-                        && let Some(o) = r.as_object_mut()
-                    {
-                        o.insert("predict".into(), json!(id));
-                    }
-                    r.to_string()
+            let mut reason = p.reason.clone();
+            if let Some(id) = c.next.and_then(|k| predicted.get(k - 1).copied().flatten())
+                && let Some(o) = reason.as_object_mut()
+            {
+                o.insert("predict".into(), json!(id));
+            }
+            let id = self.add_card(
+                NewCard {
+                    seed: format!("{at_ms}:{i}:{}", c.sources[0].url),
+                    kind: c.kind,
+                    about: c.about.clone(),
+                    summary: c.summary.clone(),
+                    sources: &sources,
+                    keywords: &p.packet.search_terms,
+                    anchor: &p.anchor,
+                    reason: &reason,
                 },
-                created_at: at_ms,
-            };
-            self.store.add_card(&row).map_err(err)?;
+                at_ms,
+            )?;
             rows.push((
                 at_ms,
                 kind::CARD_ADDED,
@@ -723,7 +713,7 @@ impl Session {
         });
         self.store
             .append_event(at_ms, kind::SAVE, &data.to_string())
-            .map_err(|e| format!("기록하지 못했습니다: {e}"))?;
+            .map_err(err)?;
         let rows: Vec<SpanRow> = self
             .prov
             .spans()
@@ -801,6 +791,63 @@ fn signal_name(s: &Signal) -> &'static str {
 }
 
 /// 값 하나짜리 enum의 serde 이름("evidence", "new")
+/// 새 카드 하나. 상태는 늘 "새것"이다([`Session::add_card`])
+pub(crate) struct NewCard<'a> {
+    /// 번호를 만드는 글. 같은 글이면 같은 번호다
+    pub seed: String,
+    pub kind: CardKind,
+    pub about: String,
+    pub summary: String,
+    pub sources: &'a [Source],
+    pub keywords: &'a [String],
+    pub anchor: &'a str,
+    pub reason: &'a Value,
+}
+
+/// 답과 함께 온 사용량, 찾은 카드를 남기는 일. 역할마다(대화, 써줘, 블록, 읽기…) 같다
+impl Session {
+    /// 이 글에서 부른 만큼을 센다. 세지 못해도 받은 답은 버리지 않는다
+    pub(crate) fn count_usage<T>(&self, day: &str, r: &Routed<T>, u: &Usage) {
+        if let Err(e) = self.store.add_usage(day, &r.brain, &r.model, &usage_row(u)) {
+            eprintln!("사용량을 기록하지 못했습니다: {e}");
+        }
+    }
+
+    /// 카드를 쌓고 번호를 돌려준다. `card_added` 기록은 부르는 쪽이 남긴다(어디서 왔는지가 다르다)
+    pub(crate) fn add_card(&self, c: NewCard, at_ms: u64) -> Result<String, String> {
+        let id = blake3::hash(c.seed.as_bytes()).to_hex()[..16].to_string();
+        let list = |v: serde_json::Result<String>| v.unwrap_or_else(|_| "[]".into());
+        self.store
+            .add_card(&CardRow {
+                id: id.clone(),
+                kind: enum_name(&c.kind),
+                about: c.about,
+                summary: c.summary,
+                sources: list(serde_json::to_string(c.sources)),
+                keywords: list(serde_json::to_string(c.keywords)),
+                anchor_text: c.anchor.to_string(),
+                status: enum_name(&CardStatus::New),
+                trigger_reason: c.reason.to_string(),
+                created_at: at_ms,
+            })
+            .map_err(err)?;
+        Ok(id)
+    }
+}
+
+pub(crate) fn usage_row(u: &Usage) -> UsageRow {
+    UsageRow {
+        input: u.input,
+        output: u.output,
+        cache_read: u.cache_read,
+        searches: u.searches,
+    }
+}
+
+pub(crate) fn err(e: yeobaek_store::Error) -> String {
+    format!("기록하지 못했습니다: {e}")
+}
+
 pub(crate) fn enum_name<T: Serialize>(v: &T) -> String {
     serde_json::to_value(v)
         .ok()
@@ -1263,31 +1310,49 @@ pub(crate) mod tests {
         assert!(result.is_err());
         assert_eq!(s.add_gathered(&p, &result, 11_000).unwrap(), 0);
         assert_eq!(s.store().event_count(kind::COLLECT_FAILED).unwrap(), 1);
-        assert!(collector.hold("2026-12-19").unwrap().starts_with("stopped"));
+        assert!(
+            collector
+                .hold(crate::collect::Job::Collect, "2026-12-19")
+                .unwrap()
+                .starts_with("stopped")
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
     fn collector_holds_when_busy_or_over_budget() {
+        use crate::collect::Job;
         let base = serve_page(format!("<p>{}.</p>", yeobaek_brain::mock::MOCK_QUOTE));
         let dir = temp_dir("budget");
         let mut config = mock_config(&format!("mock/{base}"));
         config.budget.auto_searches_per_day = 1;
         let collector = crate::collect::Collector::new(config, Some(&dir.join("u.db")));
         let day = "2026-12-19";
-        assert_eq!(collector.hold(day), None);
-        assert!(collector.start());
-        assert_eq!(collector.hold(day).as_deref(), Some("busy"));
-        assert!(!collector.start());
-        collector.finish();
+        assert_eq!(collector.hold(Job::Collect, day), None);
+        assert!(collector.start(Job::Collect));
+        assert_eq!(collector.hold(Job::Collect, day).as_deref(), Some("busy"));
+        assert!(!collector.start(Job::Collect));
+        collector.finish(Job::Collect);
 
         let mut s = ready_session();
         s.record(&[], Some(clock(10_000))).unwrap();
         let p = s.take_collect(clock(10_000), None).unwrap().unwrap();
+        // 하나가 돈다고 다른 일이 막히지는 않는다
+        assert!(collector.start(Job::Collect));
+        assert_eq!(collector.hold(Job::Review, day), None);
+        assert_eq!(collector.hold(Job::Suggest, day), None);
         collector.run(&p, day).unwrap();
-        assert_eq!(collector.hold(day).as_deref(), Some("over_budget"));
+        // 하지만 수집이 도는 동안에도 하루 한도는 모두에게 걸린다
+        for job in [Job::Review, Job::Suggest] {
+            assert_eq!(collector.hold(job, day).as_deref(), Some("over_budget"));
+        }
+        collector.finish(Job::Collect);
         assert_eq!(
-            collector.hold("2026-12-20"),
+            collector.hold(Job::Collect, day).as_deref(),
+            Some("over_budget")
+        );
+        assert_eq!(
+            collector.hold(Job::Collect, "2026-12-20"),
             None,
             "다음 날에는 다시 보낸다"
         );

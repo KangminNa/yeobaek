@@ -5,12 +5,13 @@
 //! 회사 연결(anthropic 등)은 이 모듈의 프롬프트와 스키마를 그대로 보내고, 받은 글을 [`parse_items`]에 넘긴다.
 
 use serde::Deserialize;
+use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use yeobaek_core::guard::Item;
 
 use crate::{
-    AskRequest, BrainError, CardDraft, CollectPacket, Critique, MakeRequest, NextDraft,
-    ReviewRequest, SourceDraft,
+    AskRequest, BrainError, CardDraft, CollectPacket, ContextPart, Critique, MakeRequest,
+    NextDraft, ReviewRequest, SourceDraft,
 };
 
 /// 모든 회사에 같은 지시를 보낸다. 바뀌지 않는 앞부분이라 프롬프트 캐시에 걸린다
@@ -60,10 +61,7 @@ struct Written {
 
 /// 찾아 쓰기의 답을 읽는다. 형식 밖이면 버린다(봐주는 것은 앞뒤 공백과 ```json 울타리뿐)
 pub fn parse_made(raw: &str) -> Result<(String, Vec<SourceDraft>), BrainError> {
-    let t = unfence(raw);
-    serde_json::from_str::<Written>(t)
-        .map(|w| (w.text, w.sources))
-        .map_err(|e| BrainError::Malformed(e.to_string()))
+    parse::<Written>(raw).map(|w| (w.text, w.sources))
 }
 
 fn source_schema() -> Value {
@@ -131,7 +129,12 @@ pub fn cards_schema() -> Value {
     })
 }
 
-pub(crate) fn unfence(raw: &str) -> &str {
+/// 두뇌의 답(JSON)을 읽는다. 형식 밖이면 전부 버린다. 봐주는 것은 앞뒤 공백과 ```json 울타리뿐이다
+pub(crate) fn parse<T: DeserializeOwned>(raw: &str) -> Result<T, BrainError> {
+    serde_json::from_str(unfence(raw)).map_err(|e| BrainError::Malformed(e.to_string()))
+}
+
+fn unfence(raw: &str) -> &str {
     let t = raw.trim();
     t.strip_prefix("```json")
         .or_else(|| t.strip_prefix("```"))
@@ -240,19 +243,12 @@ struct Critiques {
 
 /// 검토의 답을 읽는다. 형식 밖이면 전부 버린다
 pub fn parse_review(raw: &str) -> Result<Vec<Critique>, BrainError> {
-    serde_json::from_str::<Critiques>(unfence(raw))
-        .map(|c| c.critiques)
-        .map_err(|e| BrainError::Malformed(e.to_string()))
+    parse::<Critiques>(raw).map(|c| c.critiques)
 }
 
 /// 검토의 사용자 메시지. 주장에는 번호를 단다
 pub fn review_message(req: &ReviewRequest) -> String {
-    let mut out = String::new();
-    section(&mut out, "purpose", &req.purpose);
-    section(&mut out, "pins", &req.pins.join("\n"));
-    for part in &req.context {
-        section(&mut out, &part.tag, &part.body);
-    }
+    let mut out = opening(&req.purpose, &req.pins, &req.context);
     let claims: Vec<String> = req
         .claims
         .iter()
@@ -313,32 +309,20 @@ struct Cards {
 /// 차면 보내기의 답을 카드 초안과 다음 주제 예측으로 읽는다. 형식 밖이면 전부 버린다.
 /// 봐주는 것은 앞뒤 공백과 ```json 울타리뿐이다
 pub fn parse_cards(raw: &str) -> Result<(Vec<CardDraft>, Vec<NextDraft>), BrainError> {
-    serde_json::from_str::<Cards>(unfence(raw))
-        .map(|c| (c.cards, c.next))
-        .map_err(|e| BrainError::Malformed(e.to_string()))
+    parse::<Cards>(raw).map(|c| (c.cards, c.next))
 }
 
 /// 그냥 물어보기의 사용자 메시지. 목적과 고정한 결정은 원문 그대로 넣는다.
 /// 초안 전체(`req.draft`)는 넣지 않는다. 화면에 보인 맥락 항목만 넣는다
 pub fn ask_message(req: &AskRequest) -> String {
-    let mut out = String::new();
-    section(&mut out, "purpose", &req.purpose);
-    section(&mut out, "pins", &req.pins.join("\n"));
-    for part in &req.context {
-        section(&mut out, &part.tag, &part.body);
-    }
+    let mut out = opening(&req.purpose, &req.pins, &req.context);
     section(&mut out, "question", &req.question);
     out
 }
 
 /// 써줘의 사용자 메시지
 pub fn make_message(req: &MakeRequest) -> String {
-    let mut out = String::new();
-    section(&mut out, "purpose", &req.purpose);
-    section(&mut out, "pins", &req.pins.join("\n"));
-    for part in &req.context {
-        section(&mut out, &part.tag, &part.body);
-    }
+    let mut out = opening(&req.purpose, &req.pins, &req.context);
     if let Some(t) = &req.target {
         section(&mut out, "target", t);
     }
@@ -364,6 +348,17 @@ pub fn collect_message(p: &CollectPacket) -> String {
         "focus의 문장과 search_terms를 먼저 보고, 그 주장에 쓸 근거·반론·정의 자료를 찾아라."
     };
     section(&mut out, "task", task);
+    out
+}
+
+/// 사용자 메시지의 앞부분: 목적과 고정한 결정(원문 그대로), 화면에 보인 맥락 항목. 부탁은 부르는 쪽이 뒤에 붙인다
+pub(crate) fn opening(purpose: &str, pins: &[String], context: &[ContextPart]) -> String {
+    let mut out = String::new();
+    section(&mut out, "purpose", purpose);
+    section(&mut out, "pins", &pins.join("\n"));
+    for part in context {
+        section(&mut out, &part.tag, &part.body);
+    }
     out
 }
 

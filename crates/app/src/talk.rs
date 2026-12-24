@@ -18,9 +18,9 @@ use yeobaek_core::card::{CardKind, CardStatus};
 use yeobaek_core::guard::{Item, ItemKind};
 use yeobaek_core::keyword;
 use yeobaek_core::text::{char_len, paragraphs};
-use yeobaek_store::{SessionRow, UsageRow, kind};
+use yeobaek_store::{SessionRow, kind};
 
-use crate::session::{Clock, Session};
+use crate::session::{Clock, Session, err};
 
 /// 맥락에 넣는 지난 대화 수
 pub const HISTORY_TURNS: usize = 6;
@@ -85,10 +85,6 @@ pub struct Asking {
     pub id: i64,
     pub at: u64,
     pub req: AskRequest,
-}
-
-fn err(e: yeobaek_store::Error) -> String {
-    format!("기록하지 못했습니다: {e}")
 }
 
 impl Session {
@@ -190,16 +186,7 @@ impl Session {
                     rows.push((at_ms, kind::BLOCKED, data.to_string()));
                 }
                 self.store.append_events(rows).map_err(err)?;
-                let u = &r.answer.usage;
-                let row = UsageRow {
-                    input: u.input,
-                    output: u.output,
-                    cache_read: u.cache_read,
-                    searches: u.searches,
-                };
-                if let Err(e) = self.store.add_usage(day, &r.brain, &r.model, &row) {
-                    eprintln!("사용량을 기록하지 못했습니다: {e}");
-                }
+                self.count_usage(day, r, &r.answer.usage);
                 turn.items = v.kept.clone();
                 turn.blocked = v.blocked.len();
                 turn.model = Some(who);

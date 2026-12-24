@@ -14,9 +14,10 @@ use std::collections::HashSet;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use yeobaek_core::text::one_line;
 
 use crate::scholar::numbers;
-use crate::wire::{section, unfence};
+use crate::wire::{opening, parse, section};
 use crate::{BrainError, ContextPart, Usage};
 
 /// 표의 칸 수 한도
@@ -342,10 +343,6 @@ pub fn value_of(cell: &str) -> Option<f64> {
     }
 }
 
-fn squash(s: &str) -> String {
-    s.split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
 fn declined(why: impl Into<String>, dropped: Vec<String>) -> Checked {
     Checked {
         declined: Some(why.into()),
@@ -404,7 +401,7 @@ pub fn check(kind: BlockKind, draft: &BlockDraft, evidence: &[Evidence]) -> Chec
         if !valid(q.source) {
             return declined("인용의 근거 번호가 없습니다", vec![]);
         }
-        if !squash(&evidence[q.source - 1].text).contains(&squash(text)) {
+        if !one_line(&evidence[q.source - 1].text).contains(&one_line(text)) {
             return declined("구절이 근거 원문에 없어 인용으로 만들지 않았습니다", vec![]);
         }
         let source = cite(q.source);
@@ -577,18 +574,12 @@ pub fn block_schema() -> Value {
 
 /// 답을 읽는다. 형식 밖이면 버린다
 pub fn parse_block(raw: &str) -> Result<BlockDraft, BrainError> {
-    serde_json::from_str::<BlockDraft>(unfence(raw))
-        .map_err(|e| BrainError::Malformed(e.to_string()))
+    parse(raw)
 }
 
 /// 블록의 사용자 메시지. 근거에는 번호를 단다
 pub fn block_message(req: &BlockRequest) -> String {
-    let mut out = String::new();
-    section(&mut out, "purpose", &req.purpose);
-    section(&mut out, "pins", &req.pins.join("\n"));
-    for part in &req.context {
-        section(&mut out, &part.tag, &part.body);
-    }
+    let mut out = opening(&req.purpose, &req.pins, &req.context);
     let evidence: Vec<String> = req
         .evidence
         .iter()

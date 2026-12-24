@@ -18,7 +18,7 @@ use yeobaek_core::predict::{self, Outcome};
 use yeobaek_store::{PredictionRow, kind};
 
 use crate::library::LibraryAsk;
-use crate::session::Session;
+use crate::session::{Session, err};
 
 /// 열어 둘 수 있는 예측 수. 넘으면 새 예측을 받지 않는다(맞을지 모르는 것을 쌓아 두지 않는다)
 pub const MAX_OPEN: usize = 4;
@@ -51,10 +51,6 @@ pub struct Resolved {
     pub topic: String,
     pub hit: bool,
     pub at: u64,
-}
-
-fn err(e: yeobaek_store::Error) -> String {
-    format!("기록하지 못했습니다: {e}")
 }
 
 /// 카드가 묶인 예측 번호(계기의 `predict`)

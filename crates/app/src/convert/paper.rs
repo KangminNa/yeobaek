@@ -11,7 +11,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::pdf::{self, Look};
-use super::{Format, Inline, Out, squash};
+use super::{Format, Inline, Out, one_line};
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -38,20 +38,20 @@ impl PaperInfo {
     /// 공백을 고르고 빈 저자를 뺀다
     pub fn tidy(&self) -> Self {
         let authors = self.authors.iter().map(|a| Author {
-            name: squash(&a.name),
-            name_en: squash(&a.name_en),
-            org: squash(&a.org),
-            org_en: squash(&a.org_en),
-            email: squash(&a.email),
+            name: one_line(&a.name),
+            name_en: one_line(&a.name_en),
+            org: one_line(&a.org),
+            org_en: one_line(&a.org_en),
+            email: one_line(&a.email),
         });
         Self {
             blind: self.blind,
-            title_en: squash(&self.title_en),
+            title_en: one_line(&self.title_en),
             authors: authors.filter(|a| *a != Author::default()).collect(),
             keywords: self
                 .keywords
                 .split(',')
-                .map(squash)
+                .map(one_line)
                 .filter(|k| !k.is_empty())
                 .collect::<Vec<_>>()
                 .join(", "),

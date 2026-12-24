@@ -536,7 +536,7 @@ fn score(text: &str, terms: &[String]) -> Option<u32> {
 
 /// 처음 맞은 곳 앞 60자, 뒤 160자
 fn snippet(text: &str, terms: &[String]) -> String {
-    let flat: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let flat = yeobaek_core::text::one_line(text);
     let lower = flat.to_lowercase();
     let at = terms
         .iter()

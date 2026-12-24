@@ -13,14 +13,14 @@ use serde_json::json;
 use yeobaek_brain::reference::Entry;
 use yeobaek_brain::seen_key;
 use yeobaek_brain::sources::Registry;
-use yeobaek_core::card::{CardKind, CardStatus, Source};
+use yeobaek_core::card::{CardKind, Source};
 use yeobaek_core::claim::sentence_spans;
 use yeobaek_core::keyword;
 use yeobaek_core::predict::HIT_WORDS;
-use yeobaek_store::{CardRow, FeedItem, Store, kind};
+use yeobaek_store::{FeedItem, Store, kind};
 
 use crate::library::LibraryAsk;
-use crate::session::{Clock, Session, enum_name};
+use crate::session::{Clock, NewCard, Session, err};
 
 const HOUR_MS: u64 = 3_600_000;
 /// 한 번에 만드는 카드 수
@@ -208,7 +208,6 @@ impl Session {
         if found.is_empty() {
             return Ok(0);
         }
-        let err = |e: yeobaek_store::Error| format!("기록하지 못했습니다: {e}");
         let same = |url: &str, quote: &str, whole: bool| {
             // 값을 담은 줄은 여러 항목이 한 주소를 쓴다
             let tail = if whole { quote } else { "" };
@@ -234,8 +233,7 @@ impl Session {
             if quote.is_empty() || !known.insert(key) {
                 continue;
             }
-            let id = blake3::hash(format!("{at_ms}:{}", f.item.key).as_bytes()).to_hex()[..16]
-                .to_string();
+            let seed = format!("{at_ms}:{}", f.item.key);
             let tail = format!(" ({})", f.from);
             let title = f.item.title.strip_suffix(&tail).unwrap_or(&f.item.title);
             let sources = vec![Source {
@@ -243,20 +241,19 @@ impl Session {
                 locator: f.item.url.clone(),
                 quote: Some(quote),
             }];
-            self.store
-                .add_card(&CardRow {
-                    id: id.clone(),
-                    kind: enum_name(&CardKind::Related),
+            let id = self.add_card(
+                NewCard {
+                    seed,
+                    kind: CardKind::Related,
                     about: title.to_string(),
                     summary: format!("{}의 새 글 · {}", f.from, f.words.join("·")),
-                    sources: serde_json::to_string(&sources).unwrap_or_else(|_| "[]".into()),
-                    keywords: serde_json::to_string(&f.words).unwrap_or_else(|_| "[]".into()),
-                    anchor_text: ask.anchor.clone(),
-                    status: enum_name(&CardStatus::New),
-                    trigger_reason: reason.to_string(),
-                    created_at: at_ms,
-                })
-                .map_err(err)?;
+                    sources: &sources,
+                    keywords: &f.words,
+                    anchor: &ask.anchor,
+                    reason: &reason,
+                },
+                at_ms,
+            )?;
             rows.push((
                 at_ms,
                 kind::CARD_ADDED,

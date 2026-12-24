@@ -14,7 +14,7 @@ use std::time::Duration;
 use reqwest::Url;
 use reqwest::blocking::Client;
 use reqwest::redirect::Policy;
-use yeobaek_core::text::char_len;
+use yeobaek_core::text::{char_len, one_line};
 
 use crate::{BrainError, SourceCheck};
 
@@ -199,7 +199,7 @@ pub fn page_title(html: &str) -> Option<String> {
     let start = open + lower[open..].find('>')? + 1;
     let end = start + lower[start..].find("</title")?;
     let t = decode_entities(&html[start..end]);
-    let t: String = t.split_whitespace().collect::<Vec<_>>().join(" ");
+    let t = one_line(&t);
     let t: String = t.chars().take(200).collect();
     (!t.is_empty()).then_some(t)
 }

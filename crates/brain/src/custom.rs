@@ -14,10 +14,11 @@ use std::time::Duration;
 use reqwest::Url;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use yeobaek_core::text::one_line;
 
 use crate::fetch::Fetch;
 use crate::keys::Secret;
-use crate::reference::{Entry, one_line};
+use crate::reference::Entry;
 use crate::verify::{allowed, html_text, is_local};
 
 /// 등록할 수 있는 수

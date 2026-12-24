@@ -20,10 +20,10 @@ use yeobaek_brain::proxy::Routed;
 use yeobaek_brain::{BrainError, ContextPart, Judged, Point, ReviewRequest};
 use yeobaek_core::card::CardStatus;
 use yeobaek_core::claim::{self, Claim};
-use yeobaek_core::text::{paragraphs, sentence_hash};
+use yeobaek_core::text::{one_line, paragraphs, sentence_hash};
 use yeobaek_store::{ClaimRow, kind};
 
-use crate::session::{Clock, Session, enum_name};
+use crate::session::{Clock, Session, enum_name, err};
 use crate::talk::ContextItem;
 
 /// 점수 위에서 이만큼 안에서 고른다
@@ -85,10 +85,6 @@ struct Stored {
     points: Vec<Point>,
     #[serde(default)]
     conditions: Vec<String>,
-}
-
-fn err(e: yeobaek_store::Error) -> String {
-    format!("기록하지 못했습니다: {e}")
 }
 
 impl Session {
@@ -222,7 +218,7 @@ impl Session {
         let mut out = Vec::new();
         let mut paras: Vec<String> = Vec::new();
         for p in paragraphs(self.tracker.doc()) {
-            let flat = p.split_whitespace().collect::<Vec<_>>().join(" ");
+            let flat = one_line(&p);
             if picked.iter().any(|c| flat.contains(&c.sentence)) && !paras.contains(&p) {
                 paras.push(p);
             }

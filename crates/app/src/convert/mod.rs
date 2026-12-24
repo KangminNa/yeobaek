@@ -22,7 +22,7 @@ use serde_json::json;
 use unicode_normalization::UnicodeNormalization;
 use yeobaek_brain::block::{BlockData, BlockKind, picture_ext, picture_mime};
 use yeobaek_core::doc::{self, Part, Span};
-use yeobaek_core::text::sentences;
+use yeobaek_core::text::{one_line, sentences};
 use yeobaek_store::kind;
 
 pub use paper::PaperInfo;
@@ -233,17 +233,13 @@ fn ref_title(format: Format) -> &'static str {
     }
 }
 
-fn squash(s: &str) -> String {
-    s.split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
 /// 낱말 가운데서도 줄을 바꿀 수 있는 글자(한중일)
 fn is_wide(c: char) -> bool {
     matches!(c as u32, 0x1100..=0x11ff | 0x2e80..=0xd7ff | 0xf900..=0xfaff | 0xff00..=0xffef | 0x20000..=0x3ffff)
 }
 
 fn short(s: &str) -> String {
-    let s = squash(s);
+    let s = one_line(s);
     if s.chars().count() <= 40 {
         s
     } else {
@@ -305,7 +301,7 @@ impl Refs<'_> {
     }
 
     fn number(&mut self, text: &str) -> usize {
-        let text = squash(text);
+        let text = one_line(text);
         if let Some(i) = self.order.iter().position(|t| same_ref(t, &text)) {
             return i + 1;
         }
@@ -384,7 +380,7 @@ fn build(text: &str, blocks: &HashMap<i64, BlockIn>, format: Format) -> Built {
     if let [(_, items)] = refs.lists[..]
         && parts.iter().any(|p| half_known(p, refs.top))
     {
-        refs.order = items.iter().map(|(_, t)| squash(t)).collect();
+        refs.order = items.iter().map(|(_, t)| one_line(t)).collect();
     }
     let mut b = Built {
         out: vec![],
@@ -422,7 +418,7 @@ fn build(text: &str, blocks: &HashMap<i64, BlockIn>, format: Format) -> Built {
                     b.blanks.push(format!("블록 {id}: 아직 비어 있어 뺐습니다"));
                     continue;
                 };
-                let caption = squash(&block.caption);
+                let caption = one_line(&block.caption);
                 let mut f = Figure {
                     alt: caption.clone(),
                     ..Default::default()
@@ -456,7 +452,7 @@ fn build(text: &str, blocks: &HashMap<i64, BlockIn>, format: Format) -> Built {
                     }
                     BlockKind::Quote => {
                         quotes += 1;
-                        f.quote = data.quote.as_ref().map(|q| squash(&q.text));
+                        f.quote = data.quote.as_ref().map(|q| one_line(&q.text));
                         (String::new(), caption.clone())
                     }
                 };
@@ -472,7 +468,7 @@ fn build(text: &str, blocks: &HashMap<i64, BlockIn>, format: Format) -> Built {
                     .iter()
                     .filter(|s| s.locator != "본문")
                     .map(|s| {
-                        let title = squash(&s.title);
+                        let title = one_line(&s.title);
                         if !is_web(&s.locator) {
                             own_sources = true;
                             title
@@ -563,7 +559,7 @@ fn build(text: &str, blocks: &HashMap<i64, BlockIn>, format: Format) -> Built {
     for p in &parts {
         if let Part::Refs { items, .. } = p {
             for (_, t) in items {
-                if !refs.order.iter().any(|o| same_ref(o, &squash(t))) {
+                if !refs.order.iter().any(|o| same_ref(o, &one_line(t))) {
                     b.wrong.push(short(t));
                 }
             }
@@ -689,7 +685,7 @@ fn html(out: &[Out], src: impl Fn(usize) -> String) -> String {
                     let row = |tag: &str, cells: &[String]| {
                         let cells: String = cells
                             .iter()
-                            .map(|c| format!("<{tag}>{}</{tag}>", esc(&squash(c))))
+                            .map(|c| format!("<{tag}>{}</{tag}>", esc(&one_line(c))))
                             .collect();
                         format!("<tr>{cells}</tr>\n")
                     };
@@ -823,7 +819,8 @@ fn markdown(title: &str, out: &[Out], src: impl Fn(usize) -> String) -> String {
                 }
                 if let Some((cols, rows)) = &f.table {
                     let row = |r: &[String]| {
-                        let cells: Vec<String> = r.iter().map(|c| md(&squash(c), false)).collect();
+                        let cells: Vec<String> =
+                            r.iter().map(|c| md(&one_line(c), false)).collect();
                         format!("| {} |", cells.join(" | "))
                     };
                     let mut t = vec![row(cols), format!("|{}", " --- |".repeat(cols.len()))];
@@ -909,7 +906,7 @@ fn text_lines(body: &str, breaks: impl Fn(&str) -> bool) -> Vec<String> {
                 .replace("&quot;", "\"")
                 .replace("&#39;", "'")
                 .replace("&amp;", "&");
-            squash(&l)
+            one_line(&l)
         })
         .filter(|l| !l.is_empty())
         .collect()
@@ -927,14 +924,14 @@ fn is_hidden(c: char) -> bool {
 fn own_lines(text: &str, parts: &[Part]) -> Vec<String> {
     // `[01]`과 `[1]`은 같은 번호다
     let plain = |l: &str| match doc::numbered(l) {
-        Some((n, t)) => format!("[{n}] {}", squash(&t)),
-        None => squash(l),
+        Some((n, t)) => format!("[{n}] {}", one_line(&t)),
+        None => one_line(l),
     };
     let mut listed: Vec<String> = Vec::new();
     for p in parts {
         if let Part::Refs { title, items } = p {
-            listed.extend(title.iter().map(|t| squash(t)));
-            listed.extend(items.iter().map(|(n, t)| format!("[{n}] {}", squash(t))));
+            listed.extend(title.iter().map(|t| one_line(t)));
+            listed.extend(items.iter().map(|(n, t)| format!("[{n}] {}", one_line(t))));
         }
     }
     let mut listed = listed.into_iter().peekable();
@@ -948,7 +945,7 @@ fn own_lines(text: &str, parts: &[Part]) -> Vec<String> {
             if listed.next_if(|x| *x == plain(bare)).is_some() {
                 return None;
             }
-            Some(squash(bare))
+            Some(one_line(bare))
         })
         .collect()
 }
@@ -989,7 +986,7 @@ fn added_lines(title: &str, out: &[Out], numbered: bool, bullets: bool) -> Vec<S
         }
     }
     v.iter()
-        .map(|s| squash(s))
+        .map(|s| one_line(s))
         .filter(|s| !seen(s).is_empty())
         .collect()
 }
@@ -1000,7 +997,7 @@ fn count(line: &str) -> usize {
 
 /// 보이지 않는 글자를 빼고 빈칸을 하나로 한 줄
 fn seen(line: &str) -> String {
-    squash(&line.replace(is_hidden, ""))
+    one_line(&line.replace(is_hidden, ""))
 }
 
 /// 빈 곳과 보이지 않는 글자를 뺀 글자들. 풀어쓴 한글은 모아쓴 것과, 이어 붙은 `ﬁ`는 `fi`와 같게 본다
@@ -1281,7 +1278,7 @@ fn convert(
     info: &PaperInfo,
     blocks: &HashMap<i64, BlockIn>,
 ) -> Result<(ConvertView, Files), String> {
-    let title = squash(title);
+    let title = one_line(title);
     // 편집기는 홀로 있는 \r도 줄바꿈으로 본다
     let text = &text.replace("\r\n", "\n").replace('\r', "\n");
     let mut b = build(text, blocks, format);
@@ -1419,12 +1416,12 @@ fn lay_out(
     let abs = paper::take_abstract(&mut b.out);
     if let Some(a) = &abs {
         // 절 제목은 형식의 이름으로 바뀐다. 요약의 글은 그대로 견준다
-        if let Some(i) = own.iter().position(|l| *l == squash(&a.heading)) {
+        if let Some(i) = own.iter().position(|l| *l == one_line(&a.heading)) {
             own.remove(i);
         }
         b.changes.push(format!(
             "맨 앞의 \"{}\" 절을 이 형식의 요약 자리로",
-            squash(&a.heading)
+            one_line(&a.heading)
         ));
     }
     let numbered = paper::number_headings(&mut b.out, format);

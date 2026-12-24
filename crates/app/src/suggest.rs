@@ -18,11 +18,11 @@ use yeobaek_brain::reading::find_quote;
 use yeobaek_brain::suggest::{Material, MaterialKind, SuggestRequest, Suggestion, Suggestions};
 use yeobaek_core::card::CardStatus;
 use yeobaek_core::now::purpose_fit;
-use yeobaek_core::text::{char_len, paragraphs};
-use yeobaek_store::{UsageRow, kind};
+use yeobaek_core::text::{char_len, one_line, paragraphs};
+use yeobaek_store::kind;
 
 use crate::block::without_markers;
-use crate::session::{Clock, Session};
+use crate::session::{Clock, Session, err};
 
 /// 저절로 추천한 뒤 이만큼은 다시 보내지 않는다
 pub const SUGGEST_GAP_MS: u64 = 10 * 60_000;
@@ -102,12 +102,8 @@ struct Off {
     index: usize,
 }
 
-fn err(e: yeobaek_store::Error) -> String {
-    format!("기록하지 못했습니다: {e}")
-}
-
 fn cut(s: &str, n: usize) -> String {
-    let s = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    let s = one_line(s);
     if char_len(&s) <= n {
         return s;
     }
@@ -282,16 +278,7 @@ impl Session {
             Err(e) => json!({ "suggest": p.id, "why": e.to_string() }).to_string(),
             Ok(r) => {
                 if let Some(day) = day {
-                    let u = &r.answer.usage;
-                    let row = UsageRow {
-                        input: u.input,
-                        output: u.output,
-                        cache_read: u.cache_read,
-                        searches: u.searches,
-                    };
-                    if let Err(e) = self.store.add_usage(day, &r.brain, &r.model, &row) {
-                        eprintln!("사용량을 기록하지 못했습니다: {e}");
-                    }
+                    self.count_usage(day, r, &r.answer.usage);
                 }
                 let mut items = r.answer.items.clone();
                 for b in items.iter_mut().flat_map(|i| &mut i.basis) {
