@@ -328,7 +328,8 @@ async function beforeClose() {
   await backend.closeAck().catch(() => undefined);
   await convert.keep();
   await flush(null);
-  const saved = !dirty || (await save());
+  let saved = true;
+  while (dirty && saved) saved = await save(); // 저장하는 사이에 더 친 글도 저장한다
   if (saved || confirm("글을 저장하지 못했습니다. 저장하지 않고 닫을까요?")) await backend.closeNow();
   else await backend.closeCancel().catch(() => undefined);
 }

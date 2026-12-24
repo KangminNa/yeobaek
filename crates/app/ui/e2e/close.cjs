@@ -9,6 +9,7 @@ const { start } = require('./lib/app.cjs');
   const { browser, page } = await start({ height: 800 });
   await page.addInitScript(() => {
     window.__saveFails = false;
+    window.__whileSaving = null;
     const { opened } = window.__fake;
     window.__close = () => window.__emit('close-requested', null);
     const status = { weight: 0, signals: 0, out_of_sync: false, now: null, cards: null };
@@ -17,6 +18,8 @@ const { start } = require('./lib/app.cjs');
       if (cmd === 'open_doc') return opened(args, { text: '서론.' });
       if (cmd === 'save_doc') {
         if (window.__saveFails) throw '디스크가 가득 찼습니다';
+        window.__whileSaving?.();
+        window.__whileSaving = null;
         return status;
       }
       if (cmd === 'close_ack' || cmd === 'close_now' || cmd === 'close_cancel') return null;
@@ -70,6 +73,18 @@ const { start } = require('./lib/app.cjs');
   await page.evaluate(() => window.__close());
   const forced = await after('close_now');
   assert.deepStrictEqual(forced.filter((c) => c.startsWith('close')), ['close_ack', 'close_now']);
+
+  // 5) 저장하는 사이에 더 친 글도 저장한 뒤에 닫는다
+  await page.evaluate(() => {
+    window.__saveFails = false;
+    const { view } = window.yeobaek;
+    window.__whileSaving = () => view.dispatch({ changes: { from: view.state.doc.length, insert: ' 늦게 친 글.' }, userEvent: 'input.type' });
+  });
+  await reset();
+  await page.evaluate(() => window.__close());
+  await after('close_now');
+  const last = await page.evaluate(() => window.__calls.filter((c) => c.cmd === 'save_doc').at(-1).args.text);
+  assert.ok(last.endsWith(' 늦게 친 글.'), last);
 
   console.log('ALL OK');
   await browser.close();
