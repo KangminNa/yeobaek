@@ -121,6 +121,8 @@ pub struct Session {
     pub(crate) suggesting: bool,
     /// 마지막으로 추천을 부른 때
     pub(crate) last_suggest: Option<u64>,
+    /// 마지막으로 고친 자리의 끝(UTF-16). 커서를 모를 때 글쓴이가 머무는 곳이다
+    pub(crate) last_edit: Option<usize>,
     /// 새로 예측한 주제: 서재에서 찾아 묶을 것. 앱이 가져간다([`Session::take_predicted_due`])
     pub(crate) predicted_due: Vec<crate::library::LibraryAsk>,
 }
@@ -186,6 +188,7 @@ impl Session {
             last_review: None,
             suggesting: false,
             last_suggest: None,
+            last_edit: None,
             predicted_due: Vec::new(),
             session: None,
             prov: Provenance::unknown(text),
@@ -346,6 +349,7 @@ impl Session {
             match self.tracker.apply_as(e, human) {
                 Ok(s) => {
                     signals.extend(s.into_iter().map(|s| (e.at_ms, s)));
+                    self.last_edit = Some(e.pos + e.inserted.encode_utf16().count());
                     if self
                         .prov
                         .apply(e.pos, &e.deleted, &e.inserted, how)

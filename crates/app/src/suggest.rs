@@ -5,7 +5,7 @@
 //! - 추천 글은 본문이 아니다. 써줘의 미리보기처럼 글마다 요청 번호(`make`·`made` 이벤트)를 받고, 사용자가 넣기를 누르면
 //!   화면이 그 번호로 넣는다. [`Session::record`]가 글자까지 같은지 확인하고 작성 출처에 AI로 남긴다.
 //! - 다시 쓰기([`Session::begin_rewrite`])는 추천 하나의 글만 바꾼다. 앞의 글도 기록에 남는다.
-//! - 재료는 앱이 고르고 번호를 붙인다. 사용자가 머무는 문단은 커서나 망설인 흔적으로 앱이 고르고, 두뇌에는 "지금 머무는 곳"이라고만
+//! - 재료는 앱이 고르고 번호를 붙인다. 사용자가 머무는 문단은 커서나 마지막으로 고친 자리로 앱이 고르고, 두뇌에는 "지금 머무는 곳"이라고만
 //!   알린다. 지운 글과 타이밍은 가지 않는다.
 //! - 요청은 `suggest`, 답은 `suggested`, 다시 쓴 답은 `suggest_text`, 실패는 `suggest_failed`, 치운 것은 `suggest_off` 이벤트에 남는다.
 //!   화면은 마지막 답(또는 보고 있던 답)과, 그 앞의 답에서 넣지도 치우지도 않은 것(지난 추천)을 보여준다.
@@ -288,7 +288,7 @@ impl Session {
     }
 
     /// 재료를 모아 요청을 만든다. 요청에는 무엇을 몇 개 보냈는지만 남긴다(본문은 이미 편집 이벤트에 있다).
-    /// `cursor`는 편집기 위치(UTF-16). 모르면 망설인 흔적으로 머무는 곳을 고른다
+    /// `cursor`는 편집기 위치(UTF-16). 모르면 마지막으로 고친 자리에 머무는 것으로 본다
     pub fn begin_suggest(
         &mut self,
         cursor: Option<usize>,
@@ -297,7 +297,7 @@ impl Session {
     ) -> Result<PendingSuggest, String> {
         self.can_suggest()?;
         let pieces = place::pieces(self.tracker.doc(), FULL_CHARS);
-        let materials = self.materials(&pieces, cursor, clock)?;
+        let materials = self.materials(&pieces, cursor)?;
         let already = {
             let mut a: Vec<String> = self
                 .suggested()?
@@ -340,7 +340,7 @@ impl Session {
             .s;
         let ask: String = ask.trim().chars().take(ASK_CHARS).collect();
         let pieces = place::pieces(self.tracker.doc(), FULL_CHARS);
-        let mut materials = self.materials(&pieces, cursor, clock)?;
+        let mut materials = self.materials(&pieces, cursor)?;
         let mut basis: Vec<usize> = Vec::new();
         for b in &old.basis {
             basis.extend(number(&mut materials, &pieces, b));
@@ -404,12 +404,7 @@ impl Session {
         })
     }
 
-    fn materials(
-        &self,
-        pieces: &[Piece],
-        cursor: Option<usize>,
-        clock: Clock,
-    ) -> Result<Vec<Material>, String> {
+    fn materials(&self, pieces: &[Piece], cursor: Option<usize>) -> Result<Vec<Material>, String> {
         let m = |kind, title: &str, text: String| Material {
             kind,
             title: title.into(),
@@ -432,23 +427,17 @@ impl Session {
         for p in self.store.pins().map_err(err)? {
             out.push(m(MaterialKind::Pin, "", cut(&p, FULL_CHARS)));
         }
-        // 머무는 문단: 커서가 있는 문단(빈 줄이나 블록 자리면 바로 위). 커서를 모르면 망설인 흔적으로 고르고, 같은 문장이 여러 곳이면 마지막 것
-        let under = cursor.and_then(|c| pieces.iter().rposition(|p| p.range[0] <= c));
-        let here = match under {
-            Some(i) => Some(i),
-            None => {
-                let anchor = one_line(&self.anchor(&self.now(clock)?));
-                let holds = |p: &Piece| !anchor.is_empty() && p.line.contains(&anchor);
-                pieces.iter().rposition(holds)
-            }
-        };
+        // 머무는 문단: 커서가 있는 문단. 빈 줄이나 블록 자리면 바로 위, 위에 없으면 첫 문단.
+        // 커서를 모르면 마지막으로 고친 자리, 아직 안 썼으면 마지막 문단
+        let at = cursor.or(self.last_edit).unwrap_or(usize::MAX);
+        let here = pieces.iter().rposition(|p| p.range[0] <= at).unwrap_or(0);
         for (i, p) in pieces.iter().enumerate() {
-            let near = here.is_some_and(|h| h.abs_diff(i) <= NEAR);
+            let near = here.abs_diff(i) <= NEAR;
             let left = pieces.len() - i;
             if left > PARAGRAPHS && !near {
                 continue;
             }
-            let (kind, max) = if here == Some(i) {
+            let (kind, max) = if here == i {
                 (MaterialKind::Here, HERE_CHARS)
             } else if left <= FULL_PARAGRAPHS || near {
                 (MaterialKind::Paragraph, FULL_CHARS)
@@ -1257,6 +1246,8 @@ mod tests {
             here(BODY, end).unwrap().starts_with("구청은"),
             "블록 자리와 빈 줄은 건너뛴다"
         );
+        let doc = format!("[[블록 1]]\n\n{BODY}");
+        assert!(here(&doc, 0).unwrap().starts_with("우리 동네"), "글 맨 위");
         // 소제목 아래 빈 줄이면 그 소제목이다. 뒤쪽 문단에 같은 낱말이 있어도
         let doc = "들어가며\n\n나무가 베인 뒤로 골목은 조용해졌다.\n\n배경\n\n\n\n구청은 이 일의 배경을 이렇게 말했다.";
         let under = doc[..doc.find("배경").unwrap()].encode_utf16().count() + 4;
@@ -1269,6 +1260,40 @@ mod tests {
         let doc = lines.join("\n");
         let at_12 = lines[..12].join("\n").encode_utf16().count() + 4;
         assert_eq!(here(&doc, at_12).unwrap(), lines[12]);
+    }
+
+    #[test]
+    fn without_a_cursor_the_writer_is_where_they_last_wrote() {
+        let mut s = open(BODY, PURPOSE);
+        let here = |s: &mut Session| {
+            let p = s.begin_suggest(None, at(1), true).unwrap();
+            let mut m = p.req.materials.into_iter();
+            m.find(|m| m.kind == MaterialKind::Here).unwrap().text
+        };
+        let end_of = |s: &Session, part: &str| {
+            let doc = s.tracker.doc();
+            let from = doc.find(part).unwrap();
+            let len = doc[from..].find("\n\n").unwrap();
+            doc[..from + len].encode_utf16().count()
+        };
+        assert!(here(&mut s).starts_with("구청은"), "아직 안 썼다");
+
+        // 첫 문단에서 길게 썼다 지운 다음 가운데 문단으로 갔다
+        let (tried, wrote) = (" 나는 그 나무를 오래 좋아했다.", " 나는 그늘이 그리웠다.");
+        let first = end_of(&s, "우리 동네");
+        let e = [
+            edit(10, first, "", tried, Via::Type),
+            edit(20, first, tried, "", Via::Delete),
+        ];
+        s.record(&e, Some(at(5_000))).unwrap();
+        assert!(here(&mut s).starts_with("우리 동네"));
+        let second = end_of(&s, "그해 여름");
+        s.record(
+            &[edit(9_000, second, "", wrote, Via::Type)],
+            Some(at(14_000)),
+        )
+        .unwrap();
+        assert!(here(&mut s).starts_with("그해 여름"));
     }
 
     #[test]
