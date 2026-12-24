@@ -1,0 +1,373 @@
+//! 글을 조각([`Out`])으로 읽는다: 문단, 목록, 출처 번호, 블록. 형식마다 다르게 그리는 일은 하지 않는다.
+
+use std::collections::{BTreeSet, HashMap};
+
+use yeobaek_brain::block::{BlockKind, picture_ext, picture_mime};
+use yeobaek_core::doc::{self, Part, Span};
+use yeobaek_core::text::one_line;
+
+use super::paper;
+use super::{BlockIn, Built, Figure, Format, Inline, Out, Pic, is_web, picture_size, short};
+
+/// 사용자가 적지 않았을 때 출처 목록의 제목
+pub(super) fn ref_title(format: Format) -> &'static str {
+    match format {
+        Format::Acm | Format::Ieee => "References",
+        Format::Kcc => "참고 문헌",
+        _ => "참고 자료",
+    }
+}
+
+/// 같은 출처 줄인가. 주소 끝의 `/`만 봐준다
+pub(super) fn same_ref(a: &str, b: &str) -> bool {
+    a.trim_end_matches('/') == b.trim_end_matches('/')
+}
+
+/// 줄을 읽되, 어느 목록에도 없는 번호(`top`보다 큰 것)가 든 대괄호는 출처 표시가 아니라 글자다(`[2019-2023]`)
+pub(super) fn cited_spans(line: &str, top: usize) -> Vec<Span> {
+    doc::spans(line)
+        .into_iter()
+        .map(|s| match s {
+            Span::Cite(raw, ns) if ns.iter().any(|n| *n > top) => Span::Text(raw),
+            s => s,
+        })
+        .collect()
+}
+
+/// 가장 긴 출처 목록의 줄 수. 목록의 번호는 1부터 이어진다
+pub(super) fn top_number(parts: &[Part]) -> usize {
+    let len = |p: &Part| match p {
+        Part::Refs { items, .. } => items.len(),
+        _ => 0,
+    };
+    parts.iter().map(len).max().unwrap_or(0)
+}
+
+/// 흩어진 출처 목록과 번호를 하나로 잇는다. 번호는 본문에서 처음 부른 차례
+pub(super) struct Refs<'a> {
+    lists: Vec<(usize, &'a [(usize, String)])>,
+    top: usize,
+    /// 새 목록. 줄이 통째로 같을 때만([`same_ref`]) 하나로 합친다(주소가 같아도 쪽수가 다를 수 있다)
+    order: Vec<String>,
+    cited: BTreeSet<usize>,
+    renumbered: usize,
+    /// 맞는 출처가 없는 표시: 적은 그대로, 번호, 그 줄
+    unknown: Vec<(String, Vec<usize>, String)>,
+}
+
+impl Refs<'_> {
+    /// `at`번째 덩이에서 부른 `n`: 그 뒤 첫 목록(써줘가 글 끝에 목록을 붙인다), 없으면 바로 앞 목록
+    pub(super) fn find(&self, at: usize, n: usize) -> Option<&str> {
+        let has = |l: &&(usize, &[(usize, String)])| l.1.iter().any(|(k, _)| *k == n);
+        let next = self.lists.iter().filter(|l| l.0 > at).find(has);
+        let list = next.or_else(|| self.lists.iter().rev().filter(|l| l.0 < at).find(has))?;
+        list.1
+            .iter()
+            .find(|(k, _)| *k == n)
+            .map(|(_, t)| t.as_str())
+    }
+
+    pub(super) fn number(&mut self, text: &str) -> usize {
+        let text = one_line(text);
+        if let Some(i) = self.order.iter().position(|t| same_ref(t, &text)) {
+            return i + 1;
+        }
+        self.order.push(text);
+        self.order.len()
+    }
+
+    pub(super) fn line(&mut self, at: usize, line: &str) -> Vec<Inline> {
+        for s in doc::spans(line) {
+            if let Span::Cite(raw, ns) = s
+                && ns.iter().any(|n| *n > self.top)
+            {
+                self.unknown.push((raw, ns, short(line)));
+            }
+        }
+        cited_spans(line, self.top)
+            .into_iter()
+            .map(|s| match s {
+                Span::Text(t) => Inline::Text(t),
+                Span::Url(u) => Inline::Url(u),
+                Span::Cite(raw, ns) => {
+                    let found: Option<Vec<String>> = ns
+                        .iter()
+                        .map(|n| self.find(at, *n).map(String::from))
+                        .collect();
+                    let Some(found) = found else {
+                        return Inline::Text(raw);
+                    };
+                    let mut new: Vec<usize> = Vec::new();
+                    for t in &found {
+                        let n = self.number(t);
+                        self.cited.insert(n);
+                        if !new.contains(&n) {
+                            new.push(n);
+                        }
+                    }
+                    self.renumbered += usize::from(new != ns);
+                    Inline::Cite(new)
+                }
+            })
+            .collect()
+    }
+}
+
+/// 목록에 있는 번호와 없는 번호를 한 대괄호에서 함께 부르는가
+pub(super) fn half_known(p: &Part, top: usize) -> bool {
+    let lines = match p {
+        Part::Heading(_, t) => std::slice::from_ref(t),
+        Part::Para(l) | Part::List(l) => l,
+        _ => return false,
+    };
+    lines.iter().flat_map(|l| doc::spans(l)).any(|s| {
+        matches!(s, Span::Cite(_, ns) if ns.iter().any(|n| *n > top) && ns.iter().any(|n| *n <= top))
+    })
+}
+
+pub(super) fn build(text: &str, blocks: &HashMap<i64, BlockIn>, format: Format) -> Built {
+    let parts = doc::parse(text);
+    let mut refs = Refs {
+        lists: parts
+            .iter()
+            .enumerate()
+            .filter_map(|(i, p)| match p {
+                Part::Refs { items, .. } => Some((i, items.as_slice())),
+                _ => None,
+            })
+            .collect(),
+        top: top_number(&parts),
+        order: vec![],
+        cited: BTreeSet::new(),
+        renumbered: 0,
+        unknown: vec![],
+    };
+    // 목록에 없는 번호와 있는 번호를 함께 부른 곳(`[1, 9]`)이 있으면 번호를 바꾸지 않는다. 그곳의 1이 다른 자료를 가리키게 된다
+    let total: usize = refs.lists.iter().map(|l| l.1.len()).sum();
+    if let [(_, items)] = refs.lists[..]
+        && parts.iter().any(|p| half_known(p, refs.top))
+    {
+        refs.order = items.iter().map(|(_, t)| one_line(t)).collect();
+    }
+    let mut b = Built {
+        out: vec![],
+        pictures: vec![],
+        changes: vec![],
+        blanks: vec![],
+        before: vec![],
+        wrong: vec![],
+    };
+    let (mut headings, mut lists, mut figures, mut tables, mut quotes) = (0, 0, 0, 0, 0);
+    let mut own_sources = false;
+    for (at, p) in parts.iter().enumerate() {
+        match p {
+            Part::Heading(level, t) => {
+                headings += 1;
+                b.out
+                    .push(Out::Heading(*level, String::new(), refs.line(at, t)));
+            }
+            Part::Para(lines) => b
+                .out
+                .push(Out::Para(lines.iter().map(|l| refs.line(at, l)).collect())),
+            Part::List(items) => {
+                lists += 1;
+                b.out
+                    .push(Out::List(items.iter().map(|l| refs.line(at, l)).collect()));
+            }
+            Part::Refs { .. } => {}
+            Part::Block(id) => {
+                let Some(block) = blocks.get(id) else {
+                    b.blanks
+                        .push(format!("블록 {id}: 이 글에 없는 블록이라 뺐습니다"));
+                    continue;
+                };
+                let Some(data) = &block.data else {
+                    b.blanks.push(format!("블록 {id}: 아직 비어 있어 뺐습니다"));
+                    continue;
+                };
+                let caption = one_line(&block.caption);
+                let mut f = Figure {
+                    alt: caption.clone(),
+                    ..Default::default()
+                };
+                let label = match block.kind {
+                    BlockKind::Chart | BlockKind::Photo => {
+                        let pic = block
+                            .picture
+                            .as_ref()
+                            .and_then(|p| Some((p, picture_mime(p)?)));
+                        let Some((bytes, mime)) = pic else {
+                            b.blanks
+                                .push(format!("블록 {id}: 그림을 만들지 못해 뺐습니다"));
+                            continue;
+                        };
+                        figures += 1;
+                        b.pictures.push(Pic {
+                            file: format!("image-{}.{}", b.pictures.len() + 1, picture_ext(mime)),
+                            mime,
+                            size: picture_size(bytes),
+                            bytes: bytes.clone(),
+                        });
+                        f.picture = Some(b.pictures.len() - 1);
+                        paper::caption(format, false, figures, &caption)
+                    }
+                    BlockKind::Table => {
+                        tables += 1;
+                        f.table = Some((data.columns.clone(), data.rows.clone()));
+                        f.caption_first = format.is_paper();
+                        paper::caption(format, true, tables, &caption)
+                    }
+                    BlockKind::Quote => {
+                        quotes += 1;
+                        f.quote = data.quote.as_ref().map(|q| one_line(&q.text));
+                        (String::new(), caption.clone())
+                    }
+                };
+                let (label, full) = label;
+                if caption.is_empty() && block.kind != BlockKind::Quote {
+                    b.blanks
+                        .push(format!("{label}(블록 {id}): 캡션이 비었습니다"));
+                }
+                f.caption = (!full.is_empty()).then_some(full);
+                // 본문에서 만든 것은 출처가 이 글 자신이다. 서재 자료는 이름만 나간다(이 컴퓨터의 경로는 내보내지 않는다)
+                let mut sources: Vec<String> = data
+                    .sources
+                    .iter()
+                    .filter(|s| s.locator != "본문")
+                    .map(|s| {
+                        let title = one_line(&s.title);
+                        if !is_web(&s.locator) {
+                            own_sources = true;
+                            title
+                        } else if title == s.locator || title.is_empty() {
+                            s.locator.clone()
+                        } else {
+                            format!("{title}, {}", s.locator)
+                        }
+                    })
+                    .collect();
+                if let Some(img) = &data.image {
+                    sources.push(if format.is_english() {
+                        format!("AI-generated image · {}", img.model)
+                    } else {
+                        format!("AI가 만든 그림 · {}", img.model)
+                    });
+                } else if !sources.is_empty() {
+                    let name = if format.is_english() {
+                        "Source"
+                    } else {
+                        "출처"
+                    };
+                    sources[0] = format!("{name}: {}", sources[0]);
+                }
+                f.source = (!sources.is_empty()).then(|| sources.join("; "));
+                b.out.push(Out::Figure(f));
+            }
+        }
+    }
+    let mut title = None;
+    for p in &parts {
+        if let Part::Refs { title: t, items } = p {
+            title = title.or(t.clone());
+            for (_, text) in items {
+                refs.number(text);
+            }
+        }
+    }
+    let count = |v: &mut Vec<String>, n: usize, s: String| {
+        if n > 0 {
+            v.push(s);
+        }
+    };
+    count(
+        &mut b.changes,
+        headings,
+        format!("\"# \"로 적은 제목 {headings}개를 소제목으로"),
+    );
+    count(
+        &mut b.changes,
+        lists,
+        format!("\"- \"로 적은 목록 {lists}개를 목록으로"),
+    );
+    let made = [(figures, "그림"), (tables, "표"), (quotes, "인용")]
+        .iter()
+        .filter(|(n, _)| *n > 0)
+        .map(|(n, k)| format!("{k} {n}개"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    count(
+        &mut b.changes,
+        made.len(),
+        format!("블록을 {made}로(블록 제목은 빼고 캡션만)"),
+    );
+    count(
+        &mut b.changes,
+        refs.lists.len(),
+        format!(
+            "출처 목록 {}개({total}줄)를 글 끝의 하나({}줄)로",
+            refs.lists.len(),
+            refs.order.len()
+        ),
+    );
+    count(
+        &mut b.changes,
+        refs.renumbered,
+        format!("출처 번호 {}곳을 새 차례로", refs.renumbered),
+    );
+    for (raw, ns, l) in &refs.unknown {
+        b.blanks.push(format!("번호에 맞는 출처가 없습니다: {l}"));
+        if refs.lists.len() > 1 && ns.iter().any(|n| *n <= refs.order.len()) {
+            b.wrong.push(format!(
+                "{raw}: 출처 목록이 여럿인데 이 번호는 어느 목록에도 다 있지 않아, 번호를 이으면 다른 자료를 가리킵니다. 번호를 고쳐 주세요"
+            ));
+        }
+    }
+    // 적은 출처 줄이 하나도 빠지지 않았는가
+    for p in &parts {
+        if let Part::Refs { items, .. } = p {
+            for (_, t) in items {
+                if !refs.order.iter().any(|o| same_ref(o, &one_line(t))) {
+                    b.wrong.push(short(t));
+                }
+            }
+        }
+    }
+    for l in text.lines() {
+        for (at, mark) in l.match_indices("[확인 필요]") {
+            // 앞말을 함께 보인다. 문장 끝 뒤에 붙는 일이 많아 문장만으로는 어디인지 알 수 없다
+            let before: Vec<char> = l[..at].chars().rev().take(30).collect();
+            let before: String = before.into_iter().rev().collect();
+            b.blanks
+                .push(format!("확인할 곳이 남아 있습니다: …{before}{mark}"));
+        }
+    }
+    if refs.lists.len() > 1 {
+        b.before
+            .push("출처 목록이 여럿이라 번호를 이었습니다. 번호마다 맞는 자료인지 보세요".into());
+    }
+    let uncited = refs.order.len() - refs.cited.len();
+    count(
+        &mut b.before,
+        uncited,
+        format!("본문에서 부르지 않은 출처가 {uncited}개 있습니다"),
+    );
+    if own_sources {
+        b.before
+            .push("서재 자료의 이름이 블록 출처로 나갑니다. 공개해도 되는 이름인지 보세요".into());
+    }
+    if !b.pictures.is_empty() && format.is_blog() {
+        b.before.push(
+            "붙여 넣을 때 그림을 받지 않는 블로그가 있습니다. 빠졌으면 저장한 폴더의 그림을 올리세요".into(),
+        );
+    }
+    if quotes > 0 {
+        b.before.push("인용한 구절의 이용 조건을 확인하세요".into());
+    }
+    if !refs.order.is_empty() {
+        b.out.push(Out::Refs(
+            title.unwrap_or_else(|| ref_title(format).into()),
+            refs.order,
+        ));
+    }
+    b
+}

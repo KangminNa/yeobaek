@@ -88,7 +88,7 @@ fn plain(l: &[Inline]) -> String {
     l.iter()
         .map(|i| match i {
             Inline::Text(t) | Inline::Url(t) => t.clone(),
-            Inline::Cite(n) => super::cite_text(n),
+            Inline::Cite(n) => super::html::cite_text(n),
         })
         .collect()
 }

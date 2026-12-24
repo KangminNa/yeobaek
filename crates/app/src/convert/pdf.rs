@@ -18,7 +18,8 @@ use typst_layout::PagedDocument;
 
 use unicode_normalization::UnicodeNormalization;
 
-use super::{Figure, Inline, Out, Pic, cite_text};
+use super::html::cite_text;
+use super::{Figure, Inline, Out, Pic};
 use yeobaek_core::doc::{self, Span};
 use yeobaek_core::text::one_line;
 
