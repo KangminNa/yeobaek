@@ -6,7 +6,7 @@
 //! - 시험 두뇌(`mock/...`)일 때만 사용자 컴퓨터 안쪽 주소의 출처를 연다.
 
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, RwLock};
 
 use yeobaek_brain::config::Config;
@@ -31,7 +31,10 @@ pub enum Job {
 pub struct Collector {
     /// 첫 실행·설정에서 모델을 바꾸면 갈아 끼운다([`Collector::reconfigure`])
     config: RwLock<Config>,
-    proxy: Mutex<Option<Proxy>>,
+    /// 몇 번째 설정인가(키만 바뀌어도 는다)
+    version: AtomicU64,
+    /// 연결과 그 연결을 만든 설정의 번호. 두뇌를 부르는 동안 잠겨 있다
+    proxy: Mutex<Option<(Proxy, u64)>>,
     usage: Mutex<Option<Store>>,
     /// 일마다 돌고 있는지([`Job`] 차례). 따로 센다(두뇌 연결은 함께 쓰므로 실제 호출은 하나씩 간다)
     running: [AtomicBool; 3],
@@ -53,6 +56,7 @@ impl Collector {
             .then(|| "사용량 기록을 열지 못해 자동 수집을 멈췄습니다".to_string());
         Self {
             config: RwLock::new(config),
+            version: AtomicU64::new(0),
             proxy: Mutex::new(None),
             usage: Mutex::new(usage),
             running: Default::default(),
@@ -114,15 +118,17 @@ impl Collector {
         day: &str,
         f: impl FnOnce(&mut Proxy, &mut dyn UsageSink) -> Result<T, BrainError>,
     ) -> Result<T, BrainError> {
-        let result = self.connected().and_then(|mut guard| {
-            let proxy = guard.as_mut().expect("연결했다");
-            let mut sink = DaySink {
-                usage: &self.usage,
-                day,
-            };
-            f(proxy, &mut sink)
-        });
-        if let Err(e @ BrainError::Unauthorized) = &result {
+        let mut guard = self.connected()?;
+        let (proxy, version) = guard.as_mut().expect("연결했다");
+        let mut sink = DaySink {
+            usage: &self.usage,
+            day,
+        };
+        let result = f(proxy, &mut sink);
+        // 부르는 사이에 키나 모델을 바꿨으면 앞 설정의 실패로 멈추지 않는다
+        if let Err(e @ BrainError::Unauthorized) = &result
+            && *version == self.version.load(Ordering::SeqCst)
+        {
             self.stop(e.to_string());
         }
         result
@@ -136,29 +142,29 @@ impl Collector {
     }
 
     /// 두뇌 연결(없으면 만든다). 잡고 있는 동안 다른 호출은 기다린다
-    fn connected(&self) -> Result<std::sync::MutexGuard<'_, Option<Proxy>>, BrainError> {
+    fn connected(&self) -> Result<std::sync::MutexGuard<'_, Option<(Proxy, u64)>>, BrainError> {
         let mut guard = self
             .proxy
             .lock()
             .map_err(|e| BrainError::Unavailable(e.to_string()))?;
-        if guard.is_none() {
+        let version = self.version.load(Ordering::SeqCst);
+        if guard.as_ref().is_none_or(|(_, v)| *v != version) {
+            *guard = None;
             let models = self.models()?;
             // 키가 없거나 모르는 회사면 고칠 때까지 다시 시도해도 같다
             let proxy = Proxy::connect(&models).inspect_err(|e| self.stop(e.to_string()))?;
-            *guard = Some(proxy);
+            *guard = Some((proxy, version));
         }
         Ok(guard)
     }
 
-    /// 설정(모델)이나 키가 바뀌었다. 연결을 버리고, 연결 문제로 멈췄던 자동 수집을 다시 연다
-    /// (사용량 기록을 못 열어 멈춘 것은 그대로)
+    /// 설정(모델)이나 키가 바뀌었다. 연결 문제로 멈췄던 자동 수집을 다시 연다(사용량 기록을 못 열어 멈춘 것은 그대로).
+    /// 연결은 다음 부를 때 새로 한다. 부르는 중인 두뇌를 여기서 기다리면 그동안 창이 멈춘다
     pub fn reconfigure(&self, config: Config) {
         if let Ok(mut c) = self.config.write() {
             *c = config;
         }
-        if let Ok(mut p) = self.proxy.lock() {
-            *p = None;
-        }
+        self.version.fetch_add(1, Ordering::SeqCst);
         let usage_ok = self.usage.lock().map(|u| u.is_some()).unwrap_or(false);
         if usage_ok && let Ok(mut s) = self.stopped.lock() {
             *s = None;
@@ -203,5 +209,40 @@ impl UsageSink for DaySink<'_> {
         store
             .add_usage(self.day, brain, model, &usage_row(u))
             .map_err(|e| e.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::tests::{changes_while_busy, models, request};
+
+    #[test]
+    fn new_settings_do_not_wait_and_an_old_failure_does_not_stop_the_new_one() {
+        let dir = std::env::temp_dir().join(format!("yeobaek-collect-{}", std::process::id()));
+        let config = |model: &str| Config {
+            models: models(model),
+            ..Default::default()
+        };
+        let c = Collector::new(config("mock/old"), Some(&dir.join("usage.db")));
+        let day = "2026-12-24";
+        assert_eq!(c.suggest(&request(), day).unwrap().model, "old");
+        changes_while_busy(
+            |busy| {
+                let r = c.call(day, |_, _| {
+                    busy();
+                    Err::<(), _>(BrainError::Unauthorized)
+                });
+                assert!(r.is_err());
+            },
+            || c.reconfigure(config("mock/new")),
+        );
+        assert_eq!(c.hold(Job::Suggest, day), None, "앞 키의 실패다");
+        assert_eq!(c.suggest(&request(), day).unwrap().model, "new");
+
+        let r = c.call(day, |_, _| Err::<(), _>(BrainError::Unauthorized));
+        assert!(r.is_err());
+        assert!(c.hold(Job::Suggest, day).unwrap().starts_with("stopped"));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

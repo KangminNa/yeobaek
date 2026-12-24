@@ -1,5 +1,5 @@
-// 패널의 "대화": 묻고 답을 그리고, 이번 물음에 함께 갈 맥락을 보여준다(보이는 것이 맥락이다).
-// 칸에 있는 동안 본문에 들어갈 문단을 옅게 표시한다.
+// 추천 칸 아래의 "대화": 묻고 답을 그리고, 이번 물음에 함께 갈 맥락을 보여준다(보이는 것이 맥락이다).
+// 물음 칸은 그 칸 맨 아래에 늘 있다. 칸에 있는 동안 본문에 들어갈 문단을 옅게 표시한다.
 
 import * as backend from "./backend";
 import { setContextMarks } from "./context-mark";
@@ -17,6 +17,14 @@ export function createChat(d: Desk, writerMarks: () => [number, number][] | null
   let inBox = false;
 
   const questionBox = () => $("question") as HTMLTextAreaElement;
+  /** 방금 물은 것 */
+  const lastTurn = () => $("turns").querySelector(".turn:last-child");
+  /** 그 물음을 보고 있나. 위의 추천을 읽는 중이면 답이 와도 내리지 않는다 */
+  function atLastTurn(): boolean {
+    const turn = lastTurn()?.getBoundingClientRect();
+    const seen = $("suggest-scroll").getBoundingClientRect();
+    return !!turn && turn.top < seen.bottom && turn.bottom > seen.top;
+  }
 
   function showChat(context: backend.ContextItem[]) {
     contextItems = context;
@@ -69,6 +77,7 @@ export function createChat(d: Desk, writerMarks: () => [number, number][] | null
       id: -1, at: Date.now(), question, items: [], blocked: 0, error: null, model: null, pending: true,
     };
     renderTurns($("turns"), [...turns, waiting]);
+    lastTurn()?.scrollIntoView({ block: "nearest" });
     await d.flush(); // 물음에 앞서 쓴 것까지 맥락에 들어가게
     let turn: backend.Turn;
     let ok = false;
@@ -81,13 +90,15 @@ export function createChat(d: Desk, writerMarks: () => [number, number][] | null
     if (seq !== d.seq()) return; // 그사이 다른 글을 열었다
     asking = false;
     turns = [...turns, turn];
-    if (ok) {
-      box.value = "";
-      excluded = new Set();
-    }
-    showChat(contextItems);
-    void refreshContext();
-    if (canFocus()) box.focus();
+    if (ok) excluded = new Set();
+    d.paint("chat", () => {
+      const follow = atLastTurn();
+      if (ok) box.value = "";
+      showChat(contextItems);
+      if (follow) lastTurn()?.scrollIntoView({ block: "nearest" });
+      void refreshContext();
+      if (canFocus()) box.focus();
+    });
   }
 
   questionBox().addEventListener("focus", () => void refreshContext());
@@ -122,7 +133,7 @@ export function createChat(d: Desk, writerMarks: () => [number, number][] | null
       excluded = new Set();
       showChat(chat.context);
       renderPrevious($("previous-section"), $("previous"), chat.previous);
-      $("ask").hidden = false;
+      $("chat-section").hidden = $("ask").hidden = false;
     },
     markContext,
   };

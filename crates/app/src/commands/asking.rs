@@ -1,14 +1,16 @@
-//! 사용자가 눌러서 두뇌를 부르는 명령: 묻기, 써줘, 글만 읽기, 추천받기. 하루 한도에 걸지 않는다.
+//! 사용자가 눌러서 두뇌를 부르는 명령: 묻기, 써줘, 글만 읽기, 추천받기와 추천 글 다시 쓰기. 하루 한도에 걸지 않는다.
 //! 세션 잠금 밖에서 부르고, 그사이 다른 글을 열었으면 답을 버린다.
 
 use tauri::{AppHandle, State};
 
+use crate::commands::auto::with_rest;
 use crate::commands::library::refresh_library;
-use crate::session::now_ms;
+use crate::reading;
+use crate::session::{Session, now_ms};
 use crate::state::{AppState, aside, clock, today, with_same, with_session};
+use crate::suggest::{PendingSuggest, SuggestView};
 use crate::talk::{ChatView, ContextItem, Turn};
 use crate::write::{MakeAsk, Preview};
-use crate::{reading, suggest};
 
 /// 대화창: 지난 대화, 지난 세션, 지금 들어갈 맥락 항목. `cursor`는 편집기 위치(UTF-16)
 #[tauri::command]
@@ -112,15 +114,47 @@ pub(crate) fn reading_view(state: State<'_, AppState>) -> Result<reading::Readin
     with_session(&state, |s| s.reading_view())
 }
 
-/// 쓸거리 추천을 받는다. 사용자가 눌렀을 때. 대화 두뇌로 부르고 하루 한도에 걸지 않는다
+/// 쓸거리 추천과 그 글을 받는다. 사용자가 눌렀을 때. 써줘 두뇌로 부르고 하루 한도에 걸지 않는다
 #[tauri::command]
-pub(crate) async fn suggest_now(app: AppHandle) -> Result<suggest::SuggestView, String> {
+pub(crate) async fn suggest_now(
+    cursor: Option<usize>,
+    app: AppHandle,
+) -> Result<SuggestView, String> {
+    suggest_with(app, cursor, move |s| {
+        s.begin_suggest(cursor, clock(), false)
+    })
+    .await
+}
+
+/// 추천 하나의 글을 다시 쓴다. `version`은 보고 있던 글, `ask`는 어떻게 고칠지 적은 말(비었으면 다르게)
+#[tauri::command]
+pub(crate) async fn rewrite_suggestion(
+    event: i64,
+    index: usize,
+    version: usize,
+    ask: String,
+    cursor: Option<usize>,
+    app: AppHandle,
+) -> Result<SuggestView, String> {
+    suggest_with(app, cursor, move |s| {
+        s.begin_rewrite((event, index, version), &ask, cursor, clock())
+    })
+    .await
+}
+
+async fn suggest_with(
+    app: AppHandle,
+    cursor: Option<usize>,
+    begin: impl FnOnce(&mut Session) -> Result<PendingSuggest, String> + Send + 'static,
+) -> Result<SuggestView, String> {
     aside(app, move |state| {
-        let pending = with_session(&state, |s| s.begin_suggest(clock(), false))?;
-        let result = state.chat.suggest(&pending.req);
-        with_same(&state, &pending.path, "추천을", |s| {
+        refresh_library(&state, cursor);
+        let pending = with_session(&state, begin)?;
+        let result = state.suggester.suggest(&pending.req);
+        let view = with_same(&state, &pending.path, "추천을", |s| {
             s.finish_suggest(&pending, &result, Some(&today()), now_ms())
-        })
+        })?;
+        Ok(with_rest(&state, view))
     })
     .await
 }

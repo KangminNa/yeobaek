@@ -224,7 +224,7 @@ impl Proxy {
         finish(self.chat.as_ref(), reading, &usage, sink)
     }
 
-    /// 쓸거리 추천. `auto`면 자동 수집 두뇌, 아니면(사용자가 눌렀으면) 대화 두뇌
+    /// 쓸거리 추천과 그 글. `auto`면 자동 수집 두뇌, 아니면(사용자가 눌렀으면) 써줘 두뇌
     pub fn suggest(
         &mut self,
         req: &crate::suggest::SuggestRequest,
@@ -234,7 +234,7 @@ impl Proxy {
         let brain = if auto {
             self.auto.as_mut()
         } else {
-            self.chat.as_mut()
+            self.make.as_mut()
         };
         let got = crate::suggest::suggest(brain, req, &self.guard)?;
         let usage = got.usage;

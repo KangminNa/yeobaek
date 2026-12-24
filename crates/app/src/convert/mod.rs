@@ -258,6 +258,8 @@ pub struct Job {
     format: Format,
     info: PaperInfo,
     blocks: HashMap<i64, BlockIn>,
+    /// AI가 쓴 글에 남은 빈칸
+    open: Vec<String>,
 }
 
 /// 변환한 결과. 아직 파일로 쓰지 않았다
@@ -269,13 +271,16 @@ pub struct Made {
 
 impl Job {
     pub fn run(&self) -> Result<Made, String> {
-        let (view, files) = convert(
+        let (mut view, files) = convert(
             &self.text,
             &self.title,
             self.format,
             &self.info,
             &self.blocks,
         )?;
+        let open = self.open.iter();
+        view.blanks
+            .extend(open.map(|b| format!("AI가 쓴 글의 빈칸이 남아 있습니다: {b}")));
         Ok(Made {
             view,
             format: self.format,
@@ -576,6 +581,7 @@ impl Session {
             format: ask.format,
             info: ask.paper.clone().unwrap_or_default(),
             blocks,
+            open: self.open_blanks()?,
         })
     }
 

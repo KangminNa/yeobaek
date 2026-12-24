@@ -111,6 +111,15 @@ pub fn similarity(a: &str, b: &str) -> f32 {
     2.0 * inter as f32 / (x.len() + y.len()) as f32
 }
 
+/// `part`의 글자 바이그램 가운데 `whole`에도 있는 몫(0.0~1.0). 일부만 남긴 글이 원래 글에서 왔는지 볼 때 쓴다
+pub fn containment(part: &str, whole: &str) -> f32 {
+    let (x, y) = (bigrams(part), bigrams(whole));
+    if x.is_empty() {
+        return 0.0;
+    }
+    x.intersection(&y).count() as f32 / x.len() as f32
+}
+
 /// 문장 해시(blake3). 공백 차이는 같은 문장으로 본다.
 pub fn sentence_hash(s: &str) -> String {
     let norm = s.split_whitespace().collect::<Vec<_>>().join(" ");

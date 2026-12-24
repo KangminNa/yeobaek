@@ -43,6 +43,8 @@ function fake() {
       predictions: { open: [], hits: 0, missed: 0, recent: [] },
       ...differs,
     }),
+    /** 추천 칸의 답(suggest.rs SuggestView). 아직 추천이 없는 것에서 다른 것만 적는다 */
+    suggested: (differs) => ({ done: null, items: [], past: [], short: null, running: false, resting: null, ...differs }),
     install(answer) {
       window.__TAURI_INTERNALS__ = {
         transformCallback: (cb) => ((callbacks[++id] = cb), id),
@@ -51,7 +53,11 @@ function fake() {
           window.__calls.push({ cmd, args });
           if (cmd === 'plugin:event|listen') return listeners.push(args);
           if (cmd === 'initial_path') return null;
-          return answer(cmd, args);
+          const out = await answer(cmd, args);
+          // 글을 열면 늘 읽는 두 칸은 시험이 정하지 않으면 빈 답
+          if (cmd === 'suggest_view' && !out?.items) return window.__fake.suggested({});
+          if (cmd === 'reading_view' && !out?.rows) return { done: null, rows: [], claims: [], unquoted: 0, fit: now.purpose, stale: false, chars: 0, min_chars: 200 };
+          return out;
         },
       };
     },

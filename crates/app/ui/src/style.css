@@ -12,6 +12,7 @@
 html, body { margin: 0; height: 100%; }
 body { display: flex; flex-direction: column; }
 button { font: inherit; color: inherit; }
+::placeholder { color: var(--muted); opacity: 1; } /* WebKit의 기본 색은 너무 옅다 */
 
 .bar {
   display: flex;
@@ -28,11 +29,35 @@ button { font: inherit; color: inherit; }
   background: #fff;
   cursor: pointer;
 }
-.title { flex: 1; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.notice { color: var(--ink); }
-.saved { color: var(--muted); }
+.bar button { white-space: nowrap; }
+/* 옆 칸을 여닫는 단추. 켜진 것은 앞에 ✓("웹에서 찾기"와 같다) */
+.bar .column { color: var(--muted); }
+.bar .column[aria-pressed="true"] { border-color: var(--ink); color: var(--ink); }
+.bar .column[aria-pressed="true"]::before { content: "✓ "; }
+.title { flex: 1; min-width: 0; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.notice { min-width: 0; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.saved { color: var(--muted); white-space: nowrap; }
 
-.layout { flex: 1; display: grid; grid-template-columns: 1fr 300px; min-height: 0; }
+/* 세 칸: 내 글 | AI 추천 글과 대화 | 정보. 옆 칸은 제 너비를 갖고, 닫으면 그 자리를 본문이 쓴다 */
+.layout { flex: 1; display: grid; grid-template-columns: minmax(0, 1fr) auto auto; min-height: 0; }
+#suggest-panel { width: 380px; }
+#panel { width: 300px; }
+@media (max-width: 1359px) {
+  #suggest-panel { width: 320px; }
+  #panel { width: 260px; }
+}
+/* 좁으면 옆 칸은 한 번에 하나만 보인다(columns.ts의 1080과 같다) */
+@media (max-width: 1079px) {
+  #suggest-panel, #panel { width: 340px; }
+  .editor .cm-content { padding-left: 20px; padding-right: 20px; }
+}
+@media (max-width: 799px) {
+  #suggest-panel, #panel { width: 280px; }
+  .bar { gap: 6px; padding-left: 10px; padding-right: 10px; }
+  .bar button { padding-left: 7px; padding-right: 7px; }
+  /* 새 글 제목을 적는 동안은 자리를 비켜 준다 */
+  .bar:has(#new-form:not([hidden])) > :is(#title, #saved, #review-toggle, #convert-open, #sources-open, #settings) { display: none; }
+}
 
 .editor { min-height: 0; overflow: auto; }
 .editor .cm-editor { height: 100%; }
@@ -44,6 +69,9 @@ button { font: inherit; color: inherit; }
 .editor .cm-content .cm-block, .editor .cm-content .write { font-family: system-ui, -apple-system, "Apple SD Gothic Neo", "Noto Sans KR", sans-serif; line-height: 1.6; }
 
 .panel { border-left: 1px solid var(--rule); padding: 16px 20px; font-size: 13px; line-height: 1.6; overflow: auto; }
+.panel[hidden] { display: none; }
+.panel:focus { outline: none; }
+.panel:focus-visible { outline: 2px solid var(--ink); outline-offset: -2px; }
 .panel section { margin-bottom: 28px; }
 .panel h2 { display: flex; justify-content: space-between; font-size: 12px; margin: 0 0 10px; color: var(--muted); font-weight: 600; }
 .panel dl { display: grid; grid-template-columns: max-content 1fr; gap: 6px 10px; margin: 0; }
@@ -56,6 +84,8 @@ button { font: inherit; color: inherit; }
 ul.plain { list-style: none; padding: 0; margin: 0; }
 ul.plain li + li { margin-top: 4px; }
 button.link { border: 0; background: none; padding: 0; cursor: pointer; font-size: 12px; text-decoration: underline; color: var(--ink); }
+/* 지금은 누를 수 없지만 초점은 남기는 단추 */
+.panel button[aria-disabled="true"] { color: var(--muted); cursor: default; text-decoration: none; }
 
 .purpose-form .kinds { display: flex; gap: 6px; margin-bottom: 12px; }
 .purpose-form .kinds .on { background: var(--ink); color: #fff; border-color: var(--ink); }
@@ -289,7 +319,8 @@ ul.predictions { list-style: none; padding: 0; margin: 0; }
 
 /* 11-3: 끌어다 놓기 */
 .card[draggable="true"] { cursor: grab; }
-.card .card-insert { float: right; font-size: 12px; }
+.card .card-insert { margin-top: 4px; }
+.card.picked { outline: 1px solid var(--ink); outline-offset: 4px; }
 .drop-line { position: fixed; height: 2px; background: var(--ink); pointer-events: none; z-index: 20; }
 .drop-menu { position: fixed; z-index: 30; display: flex; gap: 6px; align-items: center; padding: 6px 8px; background: #fff; border: 1px solid var(--ink); border-radius: 4px; font-size: 13px; }
 .drop-menu button { padding: 2px 10px; border: 1px solid var(--rule); border-radius: 4px; background: #fff; cursor: pointer; }
@@ -314,11 +345,49 @@ ul.predictions { list-style: none; padding: 0; margin: 0; }
 .source-plan { overflow-wrap: anywhere; }
 .source-plan ul { margin: 8px 0; padding-left: 18px; }
 .source-plan li { margin: 6px 0; }
+
+/* AI 추천 칸: 위는 추천 글과 대화, 맨 아래는 물음 칸(늘 보인다) */
+#suggest-panel { display: flex; flex-direction: column; padding: 0; overflow: hidden; }
+#suggest-panel[hidden] { display: none; }
+#suggest-scroll { flex: 1; min-height: 0; overflow: auto; padding: 16px 20px 0; }
+#suggest-panel .ask { padding: 10px 20px 12px; border-top: 1px solid var(--rule); }
+#suggest-panel .ask textarea { display: block; }
+@media (max-height: 559px) { #question { height: 32px; min-height: 0; } }
+/* 함께 보낼 맥락은 물음 칸에 들어왔을 때만. 보내려면 들어와야 하므로 늘 보고 보낸다 */
+#suggest-panel .ask:not(:focus-within) .context { display: none; }
+#suggest-status { margin: 0 0 8px !important; }
 ul.suggestions, ul.suggest-basis { list-style: none; padding: 0; margin: 0; }
-.suggestion { padding: 10px 0; border-top: 1px solid var(--rule); overflow-wrap: anywhere; }
-.suggestion:first-child { border-top: 0; }
-.suggestion p { margin: 0 0 4px; }
-.suggest-basis li { margin: 3px 0; font-size: 12px; line-height: 1.5; color: var(--muted); }
+.suggestion { border-top: 1px solid var(--rule); overflow-wrap: anywhere; }
+#suggest > .suggestion:first-child { border-top: 0; }
+.suggestion summary { padding: 9px 0; font-size: 14px; line-height: 1.5; cursor: pointer; }
+.suggestion details[open] { padding-bottom: 14px; }
+.suggestion details[open] > summary { padding-bottom: 4px; }
+.suggest-placed { display: block; color: var(--muted); font-size: 12px; }
+/* 점선은 써줘 미리보기와 같은 뜻이다: 아직 본문이 아니다 */
+.suggest-text { margin: 10px 0; padding: 8px 12px 10px; border: 1px dashed var(--muted); border-radius: 4px; font-size: 15px; line-height: 1.8; }
+.suggest-text > p { white-space: pre-wrap; user-select: text; }
+.suggest-text .suggest-sources { margin-top: 6px; font-size: 12px; line-height: 1.6; color: var(--muted); }
+.suggest-text .suggest-tail { display: block; margin: 0 0 4px; padding: 0; border: 0; background: none; font-size: 13px; line-height: 1.6; text-align: left; color: var(--muted); }
+button.suggest-tail, .suggest-basis button { cursor: pointer; }
+button.suggest-tail:hover, .suggest-basis button:hover { text-decoration: underline; text-underline-offset: 3px; }
+.tag { margin-right: 6px; padding: 0 5px; border: 1px solid var(--rule); border-radius: 3px; font-size: 11px; user-select: none; }
+.tag.ai { border-color: var(--ink); }
+.suggest-actions > div { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin-top: 8px; }
+.suggest-actions > div + div { gap: 6px; }
+.suggest-actions button:not(.link, .chip) { padding: 3px 10px; border: 1px solid var(--ink); border-radius: 4px; background: #fff; cursor: pointer; }
+.suggest-actions [data-act="off"] { margin-left: auto; }
+.suggest-ask { flex: 1 1 100px; min-width: 0; padding: 3px 8px; font: inherit; border: 1px solid var(--rule); border-radius: 4px; resize: vertical; }
+.suggest-note, .suggest-turns { color: var(--muted); font-size: 12px; }
+ul.suggest-basis { margin-top: 10px; }
+.suggest-basis li { margin: 4px 0; }
+.suggest-basis button { display: block; padding: 0; border: 0; background: none; text-align: left; }
+/* 단추가 아니라 안의 글에 건다. WebKit은 button의 줄 자르기를 듣지 않는다 */
+.two-lines { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; font-size: 12px; line-height: 1.5; color: var(--muted); }
+.suggest-basis .kind { color: var(--ink); }
+#suggest-past { border-top: 1px solid var(--rule); }
+#suggest-past > summary { padding: 9px 0; color: var(--muted); cursor: pointer; }
+#suggest-past .suggestions { padding-left: 12px; }
+#suggest-panel input[type="checkbox"] { accent-color: var(--ink); }
 
 /* 11-4: 변환 */
 .convert-page { max-width: 820px; }

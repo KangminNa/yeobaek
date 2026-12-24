@@ -1,11 +1,12 @@
-// 여백 화면: 가운데 편집기, 옆 패널.
+// 여백 화면: 왼쪽부터 내가 쓰는 칸(편집기), AI가 추천 글을 쓰는 칸(대화도 여기), 정보 칸. 여닫기는 columns.ts.
 // 편집은 모아서 1초마다 앱에 보낸다. 4초 동안 입력이 없으면 "멈춤"을 알리고(지우던 구간이 닫힌다), 고친 글이면 저장한다.
-// 패널은 타이핑 중에 바꾸지 않는다. 그리는 때는 셋뿐이다: 글을 열 때, 입력이 멈췄을 때, 목적을 저장할 때.
+// 옆 칸은 타이핑 중에 바꾸지 않는다. 그리는 때는 셋이다: 글을 열 때, 입력이 멈췄을 때, 사용자가 옆 칸에서 무엇을 눌렀을 때.
+// 누른 것의 답이 쓰는 중에 오면 맡아 두었다가 멈추면 그린다(Desk.paint).
 // 자동 수집은 뒤에서 끝난다. 끝났을 때 입력이 멈춰 있으면 "모은 것"만 다시 그리고, 쓰는 중이면 다음 멈춤에 그린다.
 // 새 카드를 알리는 소리, 깜빡임, 숫자 표시는 없다.
 // AI 쓰기(write.ts): 빈 줄에서 Space, Mod-J, 글을 선택하면 뜨는 "AI" 버튼(또는 선택하고 `/`)으로 부른다.
 // 칸이 열려 있는 동안은 그 칸의 맥락 문단을 표시한다.
-// 기능마다 파일이 따로 있다: 대화 chat.ts, 블록 blocks.ts, 검토 review.ts, 글만 읽기 reading.ts, 추천 suggest.ts.
+// 기능마다 파일이 따로 있다: 추천 글 suggest.ts, 대화 chat.ts, 블록 blocks.ts, 검토 review.ts, 글만 읽기 reading.ts.
 // 여기는 편집기, 열기, 기록, 저장, 닫기를 맡고, 그 기능들에게 desk.ts의 Desk를 빌려준다.
 
 import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
@@ -16,6 +17,7 @@ import * as backend from "./backend";
 import { createBlocks } from "./blocks";
 import { cardDrop } from "./card-drop";
 import { createChat } from "./chat";
+import { createColumns } from "./columns";
 import { contextMarks } from "./context-mark";
 import { createConvert } from "./convert";
 import { $, type Desk } from "./desk";
@@ -36,6 +38,10 @@ const IDLE_MS = 4_000;
 
 let queue: Edit[] = [];
 let lastInput = 0;
+/** 본문에 손으로 친 때. 넣은 AI 글은 치지 않는다. 본문을 떠나면 0 */
+let lastTyped = 0;
+/** 지금 선택은 사용자가 한 것이 아니라 추천 글을 넣으며 고른 빈칸이다 */
+let blankPicked = false;
 let idleSent = true;
 let dirty = false;
 let opened = false;
@@ -46,6 +52,8 @@ let opening = false;
 let purpose: backend.PurposeView | null = null;
 /** 글을 열 때마다 는다. 묻는 사이 다른 글을 열었으면 온 답을 그리지 않는다 */
 let openSeq = 0;
+/** 글을 연 뒤 커서를 옮기거나 썼다 */
+let moved = false;
 /** 쓰는 중에 온 알림. 다음 멈춤에 보인다 */
 let pendingNotice = "";
 
@@ -58,6 +66,23 @@ function takeNotice(): string {
 
 const isIdle = () => queue.length === 0 && Date.now() - lastInput >= IDLE_MS;
 
+/** 쓰는 중에 온 옆 칸의 그림 */
+const waiting = new Map<string, { draw: () => void; hold?: () => boolean }>();
+/** 본문을 쓰는 중: 초점이 본문에 있고 친 지 얼마 안 됐다 */
+const writing = () => view.hasFocus && Date.now() - lastTyped < IDLE_MS;
+function paintWaiting() {
+  if (writing()) return;
+  for (const [key, w] of [...waiting]) {
+    if (w.hold?.()) continue;
+    waiting.delete(key);
+    try {
+      w.draw();
+    } catch (e) {
+      reportError(e); // 그림 하나가 넘어져도 나머지와 기록은 이어진다
+    }
+  }
+}
+
 const desk: Desk = {
   get view() {
     return view;
@@ -66,9 +91,22 @@ const desk: Desk = {
   seq: () => openSeq,
   path: () => docPath,
   idle: isIdle,
+  typedAt: () => lastTyped,
+  moved: () => moved,
   flush: () => flush(null),
+  synced: async () => {
+    await new Promise((r) => setTimeout(r)); // 방금 끝난 조합을 recorder가 맺게
+    await flush(null);
+    return queue.length === 0 && !view.composing && !view.compositionStarted;
+  },
+  paint(key, draw, hold) {
+    waiting.set(key, { draw, hold });
+    paintWaiting();
+  },
+  show: (side) => columns.show(side),
   notice,
 };
+const columns = createColumns(desk);
 const blocks = createBlocks(desk);
 const review = createReview(desk);
 const reading = createReading(desk);
@@ -138,10 +176,17 @@ function newState(doc: string): EditorState {
       recorder((edits) => {
         queue.push(...edits);
         lastInput = Date.now();
+        if (edits.some((e) => e.make === undefined)) lastTyped = lastInput;
         idleSent = false;
         setDirty(true);
       }),
       EditorView.updateListener.of((u) => {
+        if (u.docChanged || u.selectionSet) moved = true;
+        if (u.docChanged || u.selectionSet) blankPicked = u.transactions.some((tr) => tr.isUserEvent("input.ai"));
+        if (u.focusChanged && !view.hasFocus) {
+          lastTyped = 0;
+          setTimeout(paintWaiting); // 다 쓰고 옆 칸으로 갔다: 기다리던 것을 그린다
+        }
         if (u.docChanged) writer?.map(u.changes);
         else if (u.geometryChanged || u.viewportChanged) writer?.place();
         if (u.selectionSet || u.docChanged || u.focusChanged || u.geometryChanged) placeAskButton();
@@ -154,7 +199,7 @@ function newState(doc: string): EditorState {
 function placeAskButton() {
   const btn = $("ask-ai");
   const r = view.state.selection.main;
-  const show = opened && !r.empty && view.hasFocus && !writer?.isOpen();
+  const show = opened && !r.empty && !blankPicked && view.hasFocus && !writer?.isOpen();
   const c = show ? view.coordsAtPos(r.from) : null;
   btn.hidden = !c;
   if (!c) return;
@@ -187,9 +232,9 @@ async function flush(idleAt: number | null) {
     // 읽힌 뒤로 글이 바뀌었는지, 주장 자리가 그대로인지 멈출 때 다시 본다(모델 호출 없음)
     if (idleAt !== null && !reading.busy()) void reading.refresh();
     if (idleAt !== null) void suggest.refresh();
-    const waiting = idleAt !== null ? takeNotice() : "";
+    const late = idleAt !== null ? takeNotice() : "";
     // 기록은 1초마다 돈다. 방금 뜬 다른 알림을 읽기 전에 지우지 않는다
-    if (waiting || recordFailed || Date.now() - noticedAt >= NOTICE_MS) notice(waiting);
+    if (late || recordFailed || Date.now() - noticedAt >= NOTICE_MS) notice(late);
     else noticeStale = true;
     recordFailed = false;
   } catch (e) {
@@ -204,6 +249,7 @@ setInterval(() => {
   if (opening) return;
   const now = Date.now();
   if (noticeStale && now - noticedAt >= NOTICE_MS) notice("");
+  paintWaiting();
   if (!idleSent && now - lastInput >= IDLE_MS) {
     idleSent = true;
     void flush(now).then(autosave);
@@ -234,7 +280,11 @@ async function openPath(path: string) {
     openSeq += 1;
     docPath = doc.path;
     queue = [];
+    waiting.clear(); // 앞 글의 답
+    lastInput = lastTyped = 0;
+    idleSent = true;
     view.setState(newState(doc.text));
+    moved = false;
     blocks.load(doc.blocks);
     $("title").textContent = doc.path;
     setDirty(false);
@@ -244,7 +294,7 @@ async function openPath(path: string) {
     showPurpose(doc.purpose);
     $("purpose-edit").hidden = false;
     $("reading-section").hidden = false;
-    $("suggest-section").hidden = false;
+    suggest.clear();
     opening = false;
     shield();
     await reading.refresh();
@@ -414,7 +464,7 @@ window.addEventListener("beforeunload", (e) => {
   if (dirty) e.preventDefault();
 });
 
-createLibrary($("library"), { notice });
+createLibrary($("library"), desk);
 
 /** 덮는 화면이 열려 있거나 글을 여는 동안 뒤의 화면에 글쇠와 초점이 가지 않게 막는다 */
 function shield() {

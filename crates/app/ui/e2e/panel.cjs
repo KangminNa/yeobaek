@@ -1,4 +1,4 @@
-// 패널 시험: 타이핑 중에는 패널 DOM이 한 번도 바뀌지 않고, 멈춘 뒤 한 번에 바뀌는지 본다.
+// 옆 칸 시험: 타이핑 중에는 옆의 두 칸(추천 글, 정보) DOM이 한 번도 바뀌지 않고, 멈춘 뒤 한 번에 바뀌는지 본다.
 // 목적 고치기(논문 ↔ 글 전환에도 쓴 칸 유지, 저장)도 본다. Tauri 백엔드는 가짜다.
 // 실행: ui에서 `npm run dev`를 띄운 뒤 `node e2e/panel.cjs [스크린샷 경로]`.
 const assert = require('assert');
@@ -41,16 +41,16 @@ const LAYOUTS = {
   // 1) 타이핑 중에는 패널이 한 번도 바뀌지 않는다(1초마다 편집은 앱으로 간다)
   await page.evaluate(() => {
     window.__mutations = 0;
-    new MutationObserver((m) => (window.__mutations += m.length)).observe(document.getElementById('panel'), {
-      subtree: true, childList: true, characterData: true, attributes: true,
-    });
+    const seen = new MutationObserver((m) => (window.__mutations += m.length));
+    for (const id of ['suggest-panel', 'panel'])
+      seen.observe(document.getElementById(id), { subtree: true, childList: true, characterData: true, attributes: true });
   });
   await page.click('.cm-content');
   await page.keyboard.press('Control+End');
   for (let i = 0; i < 4; i++) await page.keyboard.type(' 모델은 위치 인코딩을 쓴다.', { delay: 60 });
   const sentWhileTyping = await page.evaluate(() => window.__calls.filter((c) => c.cmd === 'record_edits').length);
   assert.ok(sentWhileTyping >= 2, `타이핑 중에도 편집은 보낸다 (${sentWhileTyping})`);
-  assert.strictEqual(await page.evaluate(() => window.__mutations), 0, '타이핑 중 패널이 바뀌었다');
+  assert.strictEqual(await page.evaluate(() => window.__mutations), 0, '타이핑 중 옆 칸이 바뀌었다');
   assert.ok(
     await page.evaluate(() => window.__calls.filter((c) => c.cmd === 'record_edits').every((c) => c.args.idle === false)),
     '타이핑 중에는 idle 요청이 없다',

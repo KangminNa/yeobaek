@@ -1,6 +1,6 @@
 [package]
 name = "yeobaek-app"
-description = "데스크톱 앱(Tauri 2): 편집기, 패널, 써줘 칸, 블록. 화면은 ui/(TypeScript)"
+description = "데스크톱 앱(Tauri 2): 편집기, 추천 칸, 정보 칸, 써줘 칸, 블록. 화면은 ui/(TypeScript)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

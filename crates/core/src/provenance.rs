@@ -11,10 +11,21 @@ use std::collections::VecDeque;
 
 use serde::{Deserialize, Serialize};
 
-use crate::text::similarity;
+use crate::text::{char_len, containment, similarity};
 
 /// AI 구간을 사람이 고쳐 써서 원래 글과의 유사도가 이 값 밑으로 내려가면 사람 구간이 된다(차단 함수와 같은 기준)
 pub const REWRITTEN_BELOW: f32 = 0.6;
+/// 지우기만 한 것은 고쳐 쓴 것이 아니다. 한 문장쯤은 남아야 그렇게 본다(낱말 몇 개만 남기고 새로 썼으면 고쳐 쓴 것이다)
+const SENTENCE_CHARS: usize = 25;
+
+/// 지금 글이 처음 넣은 글을 얼마나 지니고 있나
+fn kept(now: &str, original: &str) -> f32 {
+    let same = similarity(now, original);
+    if char_len(now) < SENTENCE_CHARS {
+        return same;
+    }
+    same.max(containment(now, original))
+}
 /// 되살리기에 쓰려고 기억하는 지운 구간 수
 const GRAVEYARD: usize = 32;
 
@@ -264,7 +275,7 @@ impl Provenance {
         for (id, a, b) in extents {
             let Some(orig) = original(id) else { continue };
             let now = String::from_utf16_lossy(units.get(a..b).unwrap_or_default());
-            if similarity(&now, &orig) < REWRITTEN_BELOW {
+            if kept(&now, &orig) < REWRITTEN_BELOW {
                 for s in self.segs.iter_mut().filter(|s| s.make == Some(id)) {
                     s.origin = Origin::Human;
                     s.make = None;
@@ -520,5 +531,36 @@ mod tests {
             make: None,
         }];
         assert!(Provenance::from_spans(&gap, "가나다").is_none());
+    }
+
+    #[test]
+    fn cutting_ai_text_down_is_not_rewriting_it() {
+        let one = "가로수 그늘 아래는 햇볕 드는 길보다 한낮에 평균 2.3도 낮았다고 한다.";
+        let whole = format!(
+            "그늘은 생각보다 큰 일을 하고 있었다. {one} 우리 골목이 잃은 것은 그 2.3도였는지도 모른다."
+        );
+        let original = |id| (id == 5).then(|| whole.clone());
+        let placed = || {
+            let mut p = Provenance::unknown("");
+            p.apply(0, "", &whole, Insert::As(Origin::AiWrite, Some(5)))
+                .unwrap();
+            p
+        };
+        let (head, tail) = whole.split_once(one).unwrap();
+
+        // 가운데 한 문장만 남기고 앞뒤를 지웠다: 그대로 AI 글
+        let mut p = placed();
+        p.apply(utf16_len(head) + utf16_len(one), tail, "", HUMAN)
+            .unwrap();
+        p.apply(0, head, "", HUMAN).unwrap();
+        assert!(p.settle(one, original).is_empty());
+        assert_eq!(p.spans()[0].origin, Origin::AiWrite);
+
+        // 낱말 하나만 남기고 새로 썼다: 사람 글
+        let mut p = placed();
+        let mine = " 결과로 보면 가운데 정보 손실은 줄어든다.";
+        p.apply(3, whole.strip_prefix("그늘은").unwrap(), mine, HUMAN)
+            .unwrap();
+        assert_eq!(p.settle(&format!("그늘은{mine}"), original), [5]);
     }
 }

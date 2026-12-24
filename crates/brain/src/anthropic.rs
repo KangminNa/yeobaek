@@ -864,14 +864,24 @@ mod tests {
     #[test]
     fn suggesting_sends_numbered_materials_without_tools() {
         use crate::suggest::{suggest, tests::request};
-        let text = r#"{"items":[{"what":"그늘과 기온 측정값","why":"원인을 짐작으로만 적었다","basis":[4]}]}"#;
+        let text = r#"{"items":[{"what":"그늘과 기온 측정값","why":"원인을 짐작으로만 적었다","basis":[4],"after":3,"text":"그늘 아래는 2.3도 낮았다[4]."}]}"#;
         let (url, server) = serve_once(200, message(text, "end_turn"));
         let got = suggest(&mut brain(&url), &request(), &Default::default()).unwrap();
         let sent = server.join().unwrap();
         assert_eq!(got.items.len(), 1, "{:?}", got.dropped);
+        assert!(
+            got.items[0]
+                .text
+                .starts_with("그늘 아래는 2.3도 낮았다[1].")
+        );
         assert!(got.usage.output > 0);
         assert!(sent.get("tools").is_none());
-        assert!(sent["messages"][0].to_string().contains("[4] (모은 자료)"));
+        let message = sent["messages"][0].to_string();
+        assert!(message.contains("[4] (모은 자료)"));
+        assert!(
+            !message.contains("https://forest.example"),
+            "주소는 보내지 않는다"
+        );
     }
 
     /// 자료원 관리: 도구 없이, 목록과 말만. 답은 제안으로 온다

@@ -618,7 +618,7 @@ mod tests {
         for turn in 1..=2 {
             let s = suggest(&mut b, &req, &Default::default()).unwrap();
             println!("{turn}: {:#?}\n버림 {:?}", s.items, s.dropped);
-            assert!(!s.items.is_empty());
+            assert!(s.items.iter().any(|i| !i.text.is_empty()));
             if turn == 1 {
                 assert!(
                     s.items

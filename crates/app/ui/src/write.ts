@@ -1,4 +1,4 @@
-// AI 쓰기 칸. 부르면 쓴다. 먼저 써주지 않는다.
+// AI 쓰기 칸. 부를 때만 쓴다(저절로 쓴 추천 글은 가운데 칸에만 온다: suggest.ts).
 //
 // 부르는 법(main.ts): 빈 줄에서 Space, Mod-J, 글을 선택하면 뜨는 "AI" 버튼(또는 선택하고 `/`).
 // 빈 줄 Space로 열었는데 아무것도 적지 않고 Space를 또 누르면 칸을 닫고 공백을 넣는다(들여쓰기).
@@ -10,6 +10,7 @@
 // 계속 쓰는 동안 채워진다. 블록에는 글이 아니라 데이터가 들어간다.
 // 글은 늘 textContent로 넣는다.
 
+import { isolateHistory } from "@codemirror/commands";
 import type { ChangeDesc } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 
@@ -203,6 +204,8 @@ export function createWriter(root: HTMLElement, d: WriterDeps) {
   function insert() {
     if (!preview?.text) return;
     const v = d.view;
+    // 바로 이어 친 글과 한 묶음이 되면 ⌘Z 한 번에 둘 다 사라진다
+    const once = [aiMake.of(preview.id), isolateHistory.of("full")];
     if (mode === "edit" && sel) {
       if (v.state.sliceDoc(sel[0], sel[1]) !== selText) {
         d.notice("선택한 글이 그사이 바뀌어 넣지 않았습니다. 다시 선택해 주세요");
@@ -212,7 +215,7 @@ export function createWriter(root: HTMLElement, d: WriterDeps) {
         changes: { from: sel[0], to: sel[1], insert: preview.text },
         selection: { anchor: sel[0] + preview.text.length },
         userEvent: "input.ai.edit",
-        annotations: aiMake.of(preview.id),
+        annotations: once,
       });
     } else {
       // 글자 바로 뒤면 띄어 쓴다(앞뒤 공백은 앱이 미리보기와 비교할 때 뺀다)
@@ -222,7 +225,7 @@ export function createWriter(root: HTMLElement, d: WriterDeps) {
         changes: { from: anchor, insert: text },
         selection: { anchor: anchor + text.length },
         userEvent: "input.ai",
-        annotations: aiMake.of(preview.id),
+        annotations: once,
       });
     }
     close();

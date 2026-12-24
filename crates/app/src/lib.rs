@@ -58,6 +58,7 @@ pub fn run() {
     );
     let chat = Lane::new(Role::Chat, &config.models);
     let writer = Lane::new(Role::Make, &config.models);
+    let suggester = Lane::new(Role::Make, &config.models);
     // 서재는 설정에 적힌 것을 다시 검사하지 않고 연다(고를 때 검사했다). 폴더가 사라졌으면 첫 실행으로 돌아간다
     let library = config
         .library
@@ -80,6 +81,7 @@ pub fn run() {
             collector: Collector::new(config.clone(), usage_db.as_deref()),
             chat,
             writer,
+            suggester,
             config: Mutex::new(config),
             keys: Arc::new(OsKeychain),
             library: Mutex::new(library),
@@ -181,6 +183,7 @@ pub fn run() {
             commands::doc::convert_start,
             commands::doc::save_paper_info,
             commands::asking::suggest_now,
+            commands::asking::rewrite_suggestion,
             commands::auto::suggest_view,
             commands::auto::dismiss_suggestion,
             commands::auto::set_suggesting,

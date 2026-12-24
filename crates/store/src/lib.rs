@@ -66,6 +66,8 @@ pub mod kind {
     pub const SUGGEST: &str = "suggest";
     /// 추천 답(확인을 지난 것, 버린 것) 또는 실패(오류 종류 이름). `suggest`에 요청 번호
     pub const SUGGESTED: &str = "suggested";
+    /// 추천 하나의 글을 다시 쓴 답 또는 실패. `suggest`에 요청 번호, `event`·`index`에 그 추천(`suggested` 번호와 차례)
+    pub const SUGGEST_TEXT: &str = "suggest_text";
     /// 추천을 치움(`suggested` 번호와 차례)
     pub const SUGGEST_OFF: &str = "suggest_off";
     /// 변환해 파일로 저장함(형식, 문장 수, 폴더)

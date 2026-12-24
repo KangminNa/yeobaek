@@ -340,13 +340,41 @@ export interface SuggestBasis {
   kind: "purpose" | "missing" | "paragraph" | "here" | "card" | "library" | "pin";
   title: string;
   text: string;
-  range: [number, number] | null;
+  range: Range | null;
+  /** 모은 자료면 그 카드 */
+  card: string | null;
+}
+/** 추천 하나의 글. 다시 쓸 때마다 하나씩 는다 */
+export interface SuggestVersion {
+  what: string;
+  why: string;
+  /** 추천 글. 쓰지 못했으면 빈 글 */
+  text: string;
+  /** 써줘와 같은 요청 번호. 넣을 때 편집에 단다 */
+  make: number | null;
+  /** 넣을 자리: 이 문단 바로 뒤. 모르면 null */
+  after: Range | null;
+  basis: SuggestBasis[];
+}
+export interface SuggestItem {
+  event: number;
+  index: number;
+  /** 이 추천의 글이 지금 본문에 있다(되돌리면 거짓) */
+  placed: boolean;
+  /** 처음 쓴 것부터. 마지막이 지금 글이다 */
+  versions: SuggestVersion[];
 }
 export interface SuggestView {
   done: { at: number; model: string } | null;
-  items: { event: number; index: number; what: string; why: string; basis: SuggestBasis[] }[];
+  items: SuggestItem[];
+  /** 앞의 답에서 넣지도 치우지도 않은 추천, 새것부터 */
+  past: SuggestItem[];
   /** 추천할 수 없는 까닭 */
   short: string | null;
+  /** 저절로 하는 추천이 지금 도는 중 */
+  running: boolean;
+  /** 저절로 받게 켜 두었는데 쉬는 까닭 */
+  resting: string | null;
 }
 
 export interface ProviderKey {
@@ -475,8 +503,11 @@ export const reviewView = () => invoke<ReviewView>("review_view");
 /** 맥락 없는 모델에게 본문만 읽힌다(사용자가 부를 때만) */
 export const readDraft = () => invoke<ReadingView>("read_draft");
 export const readingView = () => invoke<ReadingView>("reading_view");
-/** 쓸거리를 추천받는다(사용자가 부를 때) */
-export const suggestNow = () => invoke<SuggestView>("suggest_now");
+/** 쓸거리와 추천 글을 받는다(사용자가 부를 때). `cursor`는 지금 쓰는 자리, 모르면 null */
+export const suggestNow = (cursor: number | null) => invoke<SuggestView>("suggest_now", { cursor });
+/** 추천 하나의 글을 다시 쓴다. `version`은 보고 있던 글, `ask`는 어떻게 고칠지(비었으면 다르게) */
+export const rewriteSuggestion = (event: number, index: number, version: number, ask: string, cursor: number | null) =>
+  invoke<SuggestView>("rewrite_suggestion", { event, index, version, ask, cursor });
 export const suggestView = () => invoke<SuggestView>("suggest_view");
 export const dismissSuggestion = (event: number, index: number) => invoke<SuggestView>("dismiss_suggestion", { event, index });
 /** 멈추면 저절로 추천할지 */

@@ -180,7 +180,7 @@ export function droppable(c: Card): { numbers: boolean } | null {
 
 function cardEl(c: Card): HTMLElement {
   const drop = droppable(c);
-  const attrs: Record<string, string> = { class: "card", "data-kind": c.kind };
+  const attrs: Record<string, string> = { class: "card", "data-id": c.id, "data-kind": c.kind };
   if (drop) {
     Object.assign(attrs, {
       draggable: "true",
@@ -192,14 +192,7 @@ function cardEl(c: Card): HTMLElement {
   return el(
     "li",
     attrs,
-    el(
-      "p",
-      {},
-      el("span", { class: "kind" }, KIND_TEXT[c.kind] ?? c.kind),
-      " ",
-      el("strong", {}, c.about),
-      drop ? el("button", { type: "button", class: "link card-insert", title: "커서가 있는 문단 뒤에 블록으로 넣습니다" }, "본문에 넣기") : null,
-    ),
+    el("p", {}, el("span", { class: "kind" }, KIND_TEXT[c.kind] ?? c.kind), " ", el("strong", {}, c.about)),
     el("p", {}, c.summary),
     ...c.sources.map((s) =>
       el(
@@ -210,6 +203,7 @@ function cardEl(c: Card): HTMLElement {
         el("p", { class: "url" }, s.locator),
       ),
     ),
+    drop ? el("button", { type: "button", class: "link card-insert", title: "커서가 있는 문단 뒤에 표·도표·인용 블록으로 넣습니다" }, "블록으로 넣기") : null,
   );
 }
 

@@ -15,38 +15,50 @@
         <button type="submit">만들기</button>
       </form>
       <span id="title" class="title">글을 여세요</span>
-      <span id="notice" class="notice"></span>
+      <span id="notice" class="notice" role="status"></span>
       <span id="saved" class="saved"></span>
       <button id="review-toggle" type="button" aria-pressed="false" title="중심적이면서 망설인 주장부터 틀렸다고 가정하고 검토합니다" hidden>검토 보기</button>
       <button id="convert-open" type="button" title="블로그, PDF, Word, 학회 형식으로 바꿉니다. 문장은 바꾸지 않습니다" hidden>변환</button>
       <button id="sources-open" type="button" title="자료를 찾으러 가는 곳을 켜고 끕니다">자료원</button>
       <button id="settings" type="button">설정</button>
+      <button id="show-suggest" class="column" type="button" aria-controls="suggest-panel">추천 글</button>
+      <button id="show-panel" class="column" type="button" aria-controls="panel">정보</button>
     </header>
     <main class="layout">
       <section id="editor" class="editor" aria-label="본문"></section>
-      <aside id="panel" class="panel" aria-label="패널">
+      <aside id="suggest-panel" class="panel" aria-label="추천 글" tabindex="-1">
+        <div id="suggest-scroll">
+          <section>
+            <h2>추천 글 <button id="suggest-go" type="button" class="link" hidden>추천받기</button></h2>
+            <p id="suggest-status" class="muted small" role="status">글을 열면 AI가 다음에 이어질 글을 여기에 추천합니다.</p>
+            <ul id="suggest" class="suggestions"></ul>
+            <details id="suggest-past" hidden>
+              <summary>지난 추천</summary>
+              <ul class="suggestions"></ul>
+            </details>
+            <p class="muted small">
+              <label title="입력이 멈췄을 때, 10분에 한 번까지, 글이나 모은 자료가 늘었을 때만. 자동 수집의 모델과 하루 한도를 씁니다"><input id="suggest-auto" type="checkbox" /> 멈추면 저절로 추천</label>
+              <span id="suggest-rest"></span>
+            </p>
+          </section>
+          <section id="chat-section" hidden>
+            <h2>대화</h2>
+            <div id="turns"></div>
+          </section>
+        </div>
+        <form id="ask" class="ask" hidden>
+          <textarea id="question" rows="2" placeholder="물어보세요. Enter로 보내고 Shift+Enter로 줄을 바꿉니다." aria-label="물음"></textarea>
+          <div id="context" class="context" aria-label="이번 물음에 들어갈 맥락"></div>
+        </form>
+      </aside>
+      <aside id="panel" class="panel" aria-label="정보" tabindex="-1">
         <section>
           <h2>지금</h2>
           <div id="now"><p class="muted">글을 열면 진행 과정이 여기에 정리됩니다.</p></div>
         </section>
-        <section id="suggest-section" hidden>
-          <h2>다음에 쓸 것 <button id="suggest-go" type="button" class="link">추천받기</button></h2>
-          <p id="suggest-status" class="muted small"></p>
-          <div id="suggest"></div>
-          <label class="muted small" title="입력이 멈췄을 때, 10분에 한 번까지, 글이나 모은 자료가 늘었을 때만. 자동 수집의 모델과 하루 한도를 씁니다"><input id="suggest-auto" type="checkbox" /> 멈추면 저절로 추천</label>
-        </section>
         <section id="block-section" hidden>
           <h2>블록</h2>
           <div id="block"></div>
-        </section>
-        <section>
-          <h2>목적 <button id="purpose-edit" type="button" class="link" hidden>고치기</button></h2>
-          <div id="purpose"></div>
-        </section>
-        <section id="reading-section" hidden>
-          <h2>글만 읽으면 <button id="reading-go" type="button" class="link" title="목적도 대화도 모르는 모델에게 본문만 읽힙니다">읽혀 보기</button></h2>
-          <p id="reading-status" class="muted small"></p>
-          <div id="reading"></div>
         </section>
         <section>
           <h2>모은 것</h2>
@@ -62,6 +74,10 @@
           <p id="review-status" class="muted small"></p>
           <div id="claims"></div>
         </section>
+        <section>
+          <h2>목적 <button id="purpose-edit" type="button" class="link" hidden>고치기</button></h2>
+          <div id="purpose"></div>
+        </section>
         <section id="library">
           <h2>서재 <button id="library-add" type="button" class="link">자료 넣기</button></h2>
           <form id="library-search" class="library-search">
@@ -71,17 +87,14 @@
           <p id="library-status" class="muted small"></p>
           <div id="library-hits"></div>
         </section>
+        <section id="reading-section" hidden>
+          <h2>글만 읽으면 <button id="reading-go" type="button" class="link" title="목적도 대화도 모르는 모델에게 본문만 읽힙니다">읽혀 보기</button></h2>
+          <p id="reading-status" class="muted small"></p>
+          <div id="reading"></div>
+        </section>
         <section id="previous-section" hidden>
           <h2>지난 세션</h2>
           <div id="previous"></div>
-        </section>
-        <section>
-          <h2>대화</h2>
-          <div id="turns"></div>
-          <form id="ask" class="ask" hidden>
-            <textarea id="question" rows="2" placeholder="물어보세요. Enter로 보내고 Shift+Enter로 줄을 바꿉니다." aria-label="물음"></textarea>
-            <div id="context" class="context" aria-label="이번 물음에 들어갈 맥락"></div>
-          </form>
         </section>
       </aside>
     </main>

@@ -165,6 +165,7 @@ export function createBlocks(d: Desk) {
   function pickBlock(id: number) {
     loadModelLists();
     picked = id;
+    d.show("panel");
     $("block-section").hidden = false;
     showBlock(id);
     $("block-section").scrollIntoView({ block: "nearest" });

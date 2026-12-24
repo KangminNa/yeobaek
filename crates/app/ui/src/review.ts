@@ -37,6 +37,7 @@ export function createReview(d: Desk) {
   function pickClaim(hash: string) {
     const li = [...$("claims").querySelectorAll<HTMLElement>(".claim")].find((l) => l.dataset.hash === hash);
     if (!li) return;
+    d.show("panel");
     $("claims").querySelectorAll(".picked").forEach((l) => l.classList.remove("picked"));
     li.classList.add("picked");
     li.scrollIntoView({ block: "nearest" });

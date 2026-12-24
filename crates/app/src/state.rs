@@ -24,6 +24,8 @@ pub(crate) struct AppState {
     pub(crate) feeds: feeds::Feeds,
     pub(crate) chat: Lane,
     pub(crate) writer: Lane,
+    /// 누른 추천과 다시 쓰기. 써줘와 같은 두뇌지만 서로 기다리지 않게 따로 둔다
+    pub(crate) suggester: Lane,
     /// 지금 설정(첫 실행·설정 화면에서 바뀐다)
     pub(crate) config: Mutex<Config>,
     pub(crate) keys: Arc<dyn KeyStore>,
@@ -50,6 +52,7 @@ impl AppState {
     pub(crate) fn reconnect(&self, config: &Config) {
         self.chat.reconfigure(&config.models);
         self.writer.reconfigure(&config.models);
+        self.suggester.reconfigure(&config.models);
         self.collector.reconfigure(config.clone());
     }
 
@@ -68,33 +71,37 @@ impl AppState {
     }
 }
 
-/// 역할 하나의 두뇌(대화, 써줘). 역할마다 따로 둔다(수집이나 써줘가 오래 걸려도 대화는 기다리지 않게).
+/// 역할 하나의 두뇌(대화, 써줘, 추천). 역할마다 따로 둔다(수집이나 써줘가 오래 걸려도 대화는 기다리지 않게).
 /// 처음 부를 때 연결한다. 사용량은 답과 함께 글별 기록에 남기므로(`finish_ask`, `finish_make`) 여기서는 버린다
 pub(crate) struct Lane {
     role: Role,
-    models: Mutex<Models>,
-    proxy: Mutex<Option<Proxy>>,
+    /// 모델과 몇 번째 설정인가(키만 바뀌어도 는다)
+    models: Mutex<(Models, u64)>,
+    /// 연결과 그 연결을 만든 설정의 번호. 두뇌를 부르는 동안 잠겨 있다
+    proxy: Mutex<Option<(Proxy, u64)>>,
 }
 
 impl Lane {
     pub(crate) fn new(role: Role, models: &Models) -> Self {
         Self {
             role,
-            models: Mutex::new(models.clone()),
+            models: Mutex::new((models.clone(), 0)),
             proxy: Mutex::new(None),
         }
     }
 
+    /// 설정이 바뀌었다. 연결은 다음 부를 때 새로 한다. 부르는 중인 두뇌를 여기서 기다리면 그동안 창이 멈춘다
     pub(crate) fn reconfigure(&self, models: &Models) {
         if let Ok(mut m) = self.models.lock() {
-            *m = models.clone();
-        }
-        if let Ok(mut p) = self.proxy.lock() {
-            *p = None;
+            *m = (models.clone(), m.1 + 1);
         }
     }
 
     pub(crate) fn models(&self) -> Result<Models, BrainError> {
+        Ok(self.current()?.0)
+    }
+
+    fn current(&self) -> Result<(Models, u64), BrainError> {
         self.models
             .lock()
             .map(|m| m.clone())
@@ -109,10 +116,12 @@ impl Lane {
             .proxy
             .lock()
             .map_err(|e| BrainError::Unavailable(e.to_string()))?;
-        if guard.is_none() {
-            *guard = Some(Proxy::connect_role(&self.models()?, self.role)?);
+        let (models, version) = self.current()?;
+        if guard.as_ref().is_none_or(|(_, v)| *v != version) {
+            *guard = None;
+            *guard = Some((Proxy::connect_role(&models, self.role)?, version));
         }
-        f(guard.as_mut().expect("방금 넣었다"))
+        f(&mut guard.as_mut().expect("방금 넣었다").0)
     }
 
     pub(crate) fn ask(&self, req: &AskRequest) -> Result<Routed, BrainError> {
@@ -127,7 +136,7 @@ impl Lane {
         self.with(|p| p.read(req, &mut NoUsage))
     }
 
-    /// 쓸거리 추천(사용자가 눌렀을 때)
+    /// 쓸거리 추천과 다시 쓰기(사용자가 눌렀을 때)
     pub(crate) fn suggest(
         &self,
         req: &yeobaek_brain::suggest::SuggestRequest,
@@ -226,4 +235,77 @@ pub(crate) fn with_session<T>(
     let mut guard = state.session.lock().map_err(|e| e.to_string())?;
     let session = guard.as_mut().ok_or("열린 글이 없습니다")?;
     f(session)
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use std::sync::mpsc::channel;
+    use std::time::{Duration, Instant};
+
+    use yeobaek_brain::suggest::{Material, MaterialKind, SuggestRequest};
+
+    use super::*;
+
+    pub(crate) fn models(model: &str) -> Models {
+        Models {
+            chat: model.into(),
+            auto: model.into(),
+            make: model.into(),
+            photo: String::new(),
+        }
+    }
+
+    pub(crate) fn request() -> SuggestRequest {
+        SuggestRequest {
+            materials: vec![Material {
+                kind: MaterialKind::Purpose,
+                title: "한 문장으로".into(),
+                text: "나무 그늘 이야기".into(),
+                card: None,
+            }],
+            ..Default::default()
+        }
+    }
+
+    /// 두뇌를 부르는 동안(`hold`가 잠금을 쥔 동안) 설정을 바꿔도(`change`) 기다리지 않는다
+    pub(crate) fn changes_while_busy(
+        hold: impl FnOnce(&mut dyn FnMut()) + Send,
+        change: impl FnOnce(),
+    ) {
+        let (started, wait) = channel();
+        let (go, gate) = channel::<()>();
+        std::thread::scope(|t| {
+            t.spawn(move || {
+                hold(&mut || {
+                    started.send(()).unwrap();
+                    let _ = gate.recv_timeout(Duration::from_secs(5));
+                })
+            });
+            wait.recv().unwrap();
+            let at = Instant::now();
+            change();
+            assert!(
+                at.elapsed() < Duration::from_secs(2),
+                "부르는 중인 두뇌를 기다렸다"
+            );
+            go.send(()).unwrap();
+        });
+    }
+
+    #[test]
+    fn new_settings_do_not_wait_for_a_running_call_and_apply_to_the_next() {
+        let lane = Lane::new(Role::Make, &models("mock/old"));
+        assert_eq!(lane.suggest(&request()).unwrap().model, "old");
+        changes_while_busy(
+            |busy| {
+                lane.with(|_| {
+                    busy();
+                    Ok(())
+                })
+                .unwrap()
+            },
+            || lane.reconfigure(&models("mock/new")),
+        );
+        assert_eq!(lane.suggest(&request()).unwrap().model, "new");
+    }
 }

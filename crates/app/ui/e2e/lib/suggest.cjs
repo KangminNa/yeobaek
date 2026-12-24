@@ -1,0 +1,126 @@
+// 추천 칸 시험이 함께 쓰는 가짜 앱. 편집으로 본문 사본을 따라가고, 넣을 자리와 "본문에 넣음"을 그 사본에서 찾는다(suggest.rs처럼).
+// 시험은 window.__t를 고쳐 다음 답을 정한다.
+const { start } = require('./app.cjs');
+
+const HERE = '그해 여름 골목은 유난히 더웠다. 나무가 없어서 그랬을 것이다.';
+const TEXT = `느티나무가 베였다.\n\n${HERE}\n\n구청에 전화를 걸었다.`;
+const SHADE = '짐작만은 아닐 수 있다. 그늘은 2.3도 낮았다[1]. [평상에 앉아 있던 사람]도 알고 있었을 것이다.\n\n[1] 가로수와 기온, https://a.example/1';
+const CALL = '전화를 끊고 나서도 나는 한참 서 있었다.';
+
+function fake({ TEXT, HERE, SHADE, CALL }) {
+  const { now, opened, suggested } = window.__fake;
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  const version = (text, make, more) => ({
+    what: '그늘과 기온 차이', why: '더위의 원인을 짐작으로만 적었습니다', text, make, after: HERE,
+    basis: [
+      { kind: 'here', title: '', text: HERE },
+      { kind: 'card', title: '가로수와 기온', text: '<img src=x onerror="window.__xss=1">', card: 'c1' },
+    ],
+    ...more,
+  });
+  const t = (window.__t = {
+    doc: TEXT, done: null, items: [], past: [], short: null, running: false, resting: null,
+    /** 두뇌가 답하는 데 걸리는 시간 */
+    ms: 150,
+    /** 다음 부름은 이 까닭으로 실패한다 */
+    fail: '',
+    version,
+    next: [
+      { event: 7, index: 0, versions: [version(SHADE, 100)] },
+      { event: 7, index: 1, versions: [version(CALL, 101, { what: '전화를 끊은 뒤', why: '그다음이 없습니다', after: '구청에 전화를 걸었다.', basis: [{ kind: 'purpose', title: '한 문장으로', text: '나무는 시설이다' }] })] },
+      { event: 7, index: 2, versions: [version('', null, { what: '평상의 이웃들', why: '이웃 이야기가 없습니다', after: null })] },
+    ],
+  });
+  const range = (text) => {
+    const at = text ? t.doc.indexOf(text) : -1;
+    return at < 0 ? null : [at, at + text.length];
+  };
+  const item = (s) => ({
+    event: s.event, index: s.index,
+    placed: s.versions.some((v) => v.text && t.doc.includes(v.text)),
+    versions: s.versions.map((v) => ({
+      ...v, after: range(v.after),
+      basis: v.basis.map((b) => ({ card: null, ...b, range: b.kind === 'here' || b.kind === 'paragraph' ? range(b.text) : null })),
+    })),
+  });
+  const view = () =>
+    JSON.parse(JSON.stringify(suggested({
+      done: t.done, items: t.items.map(item), past: t.past.map(item), short: t.short, running: t.running, resting: t.resting,
+    })));
+  const answer = async () => {
+    await wait(t.ms);
+    if (t.fail) throw t.fail;
+  };
+  const card = {
+    id: 'c1', kind: 'evidence', about: '그늘의 기온', summary: '재어 본 값', status: 'new', keywords: [], anchor_text: '', trigger_reason: '', created_at_ms: 0,
+    sources: [{ title: '가로수와 기온', locator: 'https://a.example/1', quote: '그늘은 2.3도 낮았다' }],
+  };
+  window.__fake.install(async (cmd, args) => {
+    if (cmd === 'suggest_view') return view();
+    if (cmd === 'suggest_now') {
+      await answer();
+      t.past = [...t.items, ...t.past];
+      t.items = t.next;
+      t.done = { at: Date.UTC(2026, 11, 24), model: 'echo' };
+      return view();
+    }
+    if (cmd === 'rewrite_suggestion') {
+      await answer();
+      const s = [...t.items, ...t.past].find((s) => s.event === args.event && s.index === args.index);
+      s.versions.push({ ...s.versions[args.version], text: `다시 쓴 글이다(${args.ask || '다르게'}).`, make: 200 + s.versions.length });
+      return view();
+    }
+    if (cmd === 'dismiss_suggestion') {
+      const keep = (s) => s.event !== args.event || s.index !== args.index;
+      t.items = t.items.filter(keep);
+      t.past = t.past.filter(keep);
+      return view();
+    }
+    if (cmd === 'record_edits') {
+      for (const e of args.edits) t.doc = t.doc.slice(0, e.pos) + e.inserted + t.doc.slice(e.pos + e.deleted.length);
+      return { weight: 1, signals: 0, out_of_sync: false, now: args.idle ? now : null, cards: args.idle ? [card] : null, review: null };
+    }
+    if (cmd === 'open_doc') {
+      t.doc = TEXT;
+      return opened(args, { text: TEXT, cards: [card], purpose: { kind: 'essay', fields: [], version: 0, layouts: { paper: [], essay: [] } } });
+    }
+    if (cmd === 'set_review') return { on: false, claims: [], waiting: 0 };
+    return null;
+  });
+}
+
+/** 가짜 앱을 깔고 글을 연다. `setup`은 화면이 뜨기 전에 브라우저 안에서 돈다 */
+async function openSuggest(size, setup) {
+  const { browser, page } = await start(size);
+  page.setDefaultTimeout(9000);
+  await page.addInitScript(fake, { TEXT, HERE, SHADE, CALL });
+  if (setup) await page.addInitScript(setup);
+  await page.goto('http://localhost:1420');
+  const at = {
+    browser, page,
+    calls: (cmd) => page.evaluate((cmd) => window.__calls.filter((c) => c.cmd === cmd).map((c) => c.args), cmd),
+    doc: () => page.evaluate(() => window.yeobaek.view.state.doc.toString()),
+    /** 본문에서 고른 글 */
+    picked: () => page.evaluate(() => window.yeobaek.view.state.sliceDoc(window.yeobaek.view.state.selection.main.from, window.yeobaek.view.state.selection.main.to)),
+    /** 추천의 이름, 차례로 */
+    whats: () => page.$$eval('#suggest .suggest-what', (s) => s.map((x) => x.textContent)),
+    status: () => page.textContent('#suggest-status'),
+    /** `n`번째 추천(0부터) 안의 것 */
+    of: (n, inside = '') => `#suggest > .suggestion:nth-child(${n + 1}) ${inside}`,
+    open: (path = '/서재/글/첫 글/본문.txt') => page.evaluate((p) => window.yeobaek.openPath(p), path),
+    /** `n`번째 추천이 접혀 있으면 편다 */
+    async expand(n) {
+      if (!(await page.isVisible(at.of(n, '.suggest-why')))) await page.click(at.of(n, 'summary'));
+    },
+    /** 추천을 받아 그려질 때까지 기다린다 */
+    async receive() {
+      await page.click('#suggest-go');
+      await page.waitForSelector('#suggest .suggestion');
+    },
+  };
+  await at.open();
+  await page.waitForSelector('#suggest-go:not([hidden])');
+  return at;
+}
+
+module.exports = { openSuggest, TEXT, HERE, SHADE, CALL };

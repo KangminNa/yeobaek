@@ -2,6 +2,7 @@
 // 조각은 파일과 지난 대화에서 온 글이라 늘 textContent로 넣는다(innerHTML 금지).
 
 import * as backend from "./backend";
+import type { Desk } from "./desk";
 import { el } from "./panel";
 
 const KIND_TEXT: Record<backend.HitKind, string> = {
@@ -42,13 +43,19 @@ export function renderHits(target: HTMLElement, hits: backend.Hit[], query: stri
   );
 }
 
-export function createLibrary(root: HTMLElement, opts: { notice: (s: string) => void }) {
+export function createLibrary(root: HTMLElement, d: Pick<Desk, "notice" | "paint">) {
   const form = root.querySelector<HTMLFormElement>("#library-search")!;
   const input = root.querySelector<HTMLInputElement>("#library-query")!;
   const add = root.querySelector<HTMLButtonElement>("#library-add")!;
   const status = root.querySelector<HTMLElement>("#library-status")!;
   const results = root.querySelector<HTMLElement>("#library-hits")!;
   let seq = 0;
+  /** 뒤에서 끝난 일을 알린다. 본문을 쓰는 중이면 멈춘 뒤에 */
+  const say = (text: string, failed: string[] = []) =>
+    d.paint("library", () => {
+      status.textContent = text;
+      status.title = failed.join("\n");
+    });
 
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
@@ -76,11 +83,10 @@ export function createLibrary(root: HTMLElement, opts: { notice: (s: string) => 
       if (r.added.length > fresh) parts.push(`${r.added.length - fresh}개는 이미 있음`);
       const failed = [...r.failed, ...r.indexed.failed];
       if (failed.length) parts.push(`읽지 못함 ${failed.length}개`);
-      status.textContent = parts.join(" · ");
-      status.title = failed.join("\n");
+      say(parts.join(" · "), failed);
     } catch (err) {
-      status.textContent = "";
-      opts.notice(String(err));
+      say("");
+      d.notice(String(err));
     } finally {
       add.disabled = false;
     }
@@ -93,8 +99,7 @@ export function createLibrary(root: HTMLElement, opts: { notice: (s: string) => 
       if (r.read) parts.push(`새로 읽음 ${r.read}`);
       if (r.removed) parts.push(`사라짐 ${r.removed}`);
       if (r.failed.length) parts.push(`읽지 못함 ${r.failed.length}`);
-      status.textContent = `서재 색인: ${parts.join(" · ")}`;
-      status.title = r.failed.join("\n");
+      say(`서재 색인: ${parts.join(" · ")}`, r.failed);
     })
     .catch(() => undefined);
 }

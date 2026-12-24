@@ -121,7 +121,7 @@ export function createReading(d: Desk) {
     const seq = d.seq();
     try {
       const v = await backend.readingView();
-      if (seq === d.seq()) show(v);
+      if (seq === d.seq()) d.paint("reading", () => show(v));
     } catch {
       // 다음 멈춤에 다시 그린다
     }
@@ -139,7 +139,7 @@ export function createReading(d: Desk) {
       await d.flush(); // 읽힐 본문을 앱과 맞춘다
       const v = await backend.readDraft();
       busy = false;
-      if (seq === d.seq()) show(v);
+      if (seq === d.seq()) d.paint("reading", () => show(v));
       else await refresh(); // 새 글의 단추를 풀어 준다
     } catch (e) {
       busy = false;

@@ -7,7 +7,7 @@
 import type { Extension } from "@codemirror/state";
 import { EditorView, ViewPlugin, type ViewUpdate } from "@codemirror/view";
 
-import { diff, editsOf, viaOf, type Edit } from "./input";
+import { type Edit, aiMake, diff, editsOf, viaOf } from "./input";
 
 export function recorder(onEdits: (edits: Edit[]) => void, now: () => number = Date.now): Extension {
   return ViewPlugin.fromClass(
@@ -25,7 +25,12 @@ export function recorder(onEdits: (edits: Edit[]) => void, now: () => number = D
         const composing = u.view.composing || u.view.compositionStarted;
         for (const tr of u.transactions) {
           if (!tr.docChanged) continue;
-          if (this.snapshot !== null) continue; // 조합 중: 끝날 때 한 번에 낸다
+          if (this.snapshot !== null) {
+            // 조합 중: 끝날 때 한 번에 낸다. 다만 끝난 조합을 맺기 전에 AI 글이 들어오면 먼저 맺는다.
+            // 한 편집으로 뭉치면 AI가 쓴 글이 사람이 친 글로 적힌다
+            if (composing || tr.annotation(aiMake) === undefined) continue;
+            this.close(tr.startState.doc.toString());
+          }
           if (composing || tr.isUserEvent("input.type.compose")) {
             this.snapshot = tr.startState.doc.toString();
             continue;
@@ -39,7 +44,11 @@ export function recorder(onEdits: (edits: Edit[]) => void, now: () => number = D
       finish() {
         if (this.snapshot === null) return;
         if (this.view.composing || this.view.compositionStarted) return;
-        const e = diff(this.snapshot, this.view.state.doc.toString(), now());
+        this.close(this.view.state.doc.toString());
+      }
+
+      close(doc: string) {
+        const e = diff(this.snapshot!, doc, now());
         this.snapshot = null;
         if (e) onEdits([e]);
       }

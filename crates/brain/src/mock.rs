@@ -319,32 +319,79 @@ impl Brain for MockBrain {
         })
     }
 
-    /// 쓸거리 추천: 마지막 두 재료와 첫 재료에서. 일부러 섞는다: 끝맺은 문장, 없는 번호(→ 버림)
+    /// 쓸거리 추천: 마지막 재료와 첫 재료에서. 일부러 섞는다: 끝맺은 문장, 없는 번호(→ 버림),
+    /// 재료에 없는 숫자와 없는 출처(→ `[확인 필요]`). 다시 쓰기면 부탁한 말을 글에 그대로 드러낸다
     fn suggest(
         &mut self,
         req: &crate::suggest::SuggestRequest,
     ) -> Result<crate::suggest::SuggestMade, BrainError> {
-        use crate::suggest::{RawSuggestion, SuggestDraft, SuggestMade};
+        use crate::suggest::{MaterialKind, RawSuggestion, SuggestDraft, SuggestMade};
         self.calls += 1;
         let n = req.materials.len();
         let word = |i: usize| {
             let kw = yeobaek_core::keyword::keywords(&req.materials[i].text);
             kw.first().cloned().unwrap_or_else(|| "이 부분".into())
         };
-        let raw = |what: String, basis: Vec<i64>| RawSuggestion {
+        // 마지막 본문 문단 뒤에
+        let after = req
+            .materials
+            .iter()
+            .rposition(|m| matches!(m.kind, MaterialKind::Paragraph | MaterialKind::Here))
+            .map_or(0, |i| i as i64 + 1);
+        let raw = |what: String, basis: Vec<i64>, text: String| RawSuggestion {
             what,
             why: "본문에서 아직 다루지 않았다".into(),
             basis,
+            after,
+            text,
         };
-        let mut items = vec![
-            raw("이 추천은 끝맺은 문장이다".into(), vec![1]),
-            raw("없는 재료에 기댄 추천".into(), vec![n as i64 + 5]),
-        ];
-        if n > 0 {
-            let turn = req.already.len() + 1;
-            items.push(raw(format!("{} 사례 {turn}", word(n - 1)), vec![n as i64]));
-            items.push(raw(format!("왜 {}인가? ({turn})", word(0)), vec![1]));
-        }
+        let items = if let Some(r) = &req.rewrite {
+            let ask = if r.ask.is_empty() {
+                "다르게"
+            } else {
+                &r.ask
+            };
+            vec![RawSuggestion {
+                what: r.what.clone(),
+                why: r.why.clone(),
+                basis: r.basis.iter().map(|n| *n as i64).collect(),
+                after: r.after.unwrap_or(0) as i64,
+                text: format!(
+                    "다시 쓴 추천 글({ask})이다. 앞의 글은 {}자였다.",
+                    char_len(&r.text)
+                ),
+            }]
+        } else {
+            let mut items = vec![
+                raw(
+                    "이 추천은 끝맺은 문장이다".into(),
+                    vec![1],
+                    "버릴 글".into(),
+                ),
+                raw(
+                    "없는 재료에 기댄 추천".into(),
+                    vec![n as i64 + 5],
+                    "버릴 글".into(),
+                ),
+            ];
+            if n > 0 {
+                let turn = req.already.len() + 1;
+                let (last, first) = (word(n - 1), word(0));
+                items.push(raw(
+                    format!("{last} 사례 {turn}"),
+                    vec![n as i64],
+                    format!(
+                        "{last} 이야기를 꺼낼 차례다. [그때 본 것]이 먼저 떠오른다. 자료는 이렇게 말한다[{n}]. 987명이 그랬다."
+                    ),
+                ));
+                items.push(raw(
+                    format!("왜 {first}인가? ({turn})"),
+                    vec![1],
+                    format!("왜 하필 {first}이었을까. 까닭은 [들은 말]에 있다."),
+                ));
+            }
+            items
+        };
         Ok(SuggestMade {
             draft: SuggestDraft { items },
             usage: Usage {
