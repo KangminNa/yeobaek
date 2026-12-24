@@ -5,7 +5,7 @@ AI를 얼마나 쓸지는 쓰는 사람이 정하고, 여백은 그것을 재거
 
 - 기획서: [docs/기획서.md](docs/기획서.md)
 - 구조: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
-- 실제 키로 글 한 편 써 보기: [docs/확인-순서표.md](docs/확인-순서표.md)
+- 글 한 편 써 보기(로그인한 Claude Code로): [docs/확인-순서표.md](docs/확인-순서표.md)
 
 ## 빌드
 
