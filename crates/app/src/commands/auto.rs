@@ -212,7 +212,7 @@ pub(crate) fn add_from_library(
     };
     let exclude = lib.locator(path);
     let words = ask.terms.join(" ");
-    match try_search(state, &words, library::CARD_HITS, exclude.as_deref()) {
+    match try_search(state, &words, library::CARD_SEARCH, exclude.as_deref()) {
         Some(hits) if !hits.is_empty() => with_same(state, path, "서재 카드를", |s| {
             s.add_library_cards(ask, &hits, now_ms())
         }),

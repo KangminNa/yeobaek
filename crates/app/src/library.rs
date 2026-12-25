@@ -4,6 +4,8 @@
 use serde_json::{Value, json};
 use yeobaek_core::card::{CardKind, Source};
 use yeobaek_core::keyword;
+use yeobaek_core::predict::HIT_WORDS;
+use yeobaek_core::text::one_line;
 use yeobaek_library::claude_code::Speaker;
 use yeobaek_library::search::{Hit, HitKind};
 use yeobaek_store::kind;
@@ -14,6 +16,13 @@ use crate::session::{NewCard, Session, err};
 pub const CONTEXT_HITS: usize = 4;
 /// 차면 보내기 한 번에 서재에서 만드는 카드 수
 pub const CARD_HITS: usize = 3;
+/// 카드감을 고르려고 찾는 조각 수. 낱말이 많이 든 긴 대화가 앞을 차지해서 넉넉히 받아 거른다
+pub const CARD_SEARCH: usize = 40;
+/// 맞은 낱말들이 이 글자 수 안에 모여 있어야 한다. 긴 대화에는 아무 낱말 둘이나 멀리 떨어져 들어 있다
+const NEAR_CHARS: usize = 150;
+/// 카드에 보일 구절: 처음 맞은 곳 앞 60자부터 220자
+const QUOTE_BEFORE: usize = 60;
+const QUOTE_CHARS: usize = 220;
 /// 쓰는 곳 문단에서 뽑는 찾을 낱말 수
 const QUERY_TERMS: usize = 6;
 
@@ -75,9 +84,57 @@ fn summary(terms: &[String]) -> String {
     }
 }
 
-/// 원문에 그대로 있는 구절(말줄임표를 뗀 조각)
-fn quote(h: &Hit) -> String {
-    h.snippet.trim_matches('…').trim().to_string()
+/// 찾는 낱말이 가장 많이 모인 자리
+struct Passage {
+    words: Vec<String>,
+    quote: String,
+}
+
+/// 낱말 [`HIT_WORDS`]개(찾는 낱말이 하나뿐이면 하나)가 가까이 모여 있는 자리. 없으면 `None`.
+/// 제목(파일 이름, 글 제목)에 찾는 낱말이 있으면 그것을 다룬 글이므로 하나로 된다
+fn passage(title: &str, text: &str, terms: &[String]) -> Option<Passage> {
+    let title = title.to_lowercase();
+    let need = if terms.iter().any(|t| title.contains(t.as_str())) {
+        1
+    } else {
+        HIT_WORDS.min(terms.len())
+    };
+    let flat = one_line(text);
+    // 맞은 낱말의 (글자 자리, 몇째 낱말)
+    let mut found: Vec<(usize, usize)> = Vec::new();
+    let mut at = 0;
+    for w in flat.split(|c: char| !c.is_alphanumeric()) {
+        if let Some(t) = keyword::normalize(w).and_then(|k| terms.iter().position(|t| *t == k)) {
+            found.push((at, t));
+        }
+        at += w.chars().count() + 1;
+    }
+    let mut best: (usize, Vec<usize>) = (0, Vec::new());
+    for (i, &(from, _)) in found.iter().enumerate() {
+        let mut here: Vec<usize> = found[i..]
+            .iter()
+            .take_while(|(p, _)| p - from <= NEAR_CHARS)
+            .map(|&(_, t)| t)
+            .collect();
+        here.sort_unstable();
+        here.dedup();
+        if here.len() > best.1.len() {
+            best = (from, here);
+        }
+    }
+    let (from, words) = best;
+    if words.is_empty() || words.len() < need {
+        return None;
+    }
+    let quote: String = flat
+        .chars()
+        .skip(from.saturating_sub(QUOTE_BEFORE))
+        .take(QUOTE_CHARS)
+        .collect();
+    Some(Passage {
+        words: words.into_iter().map(|t| terms[t].clone()).collect(),
+        quote: quote.trim().to_string(),
+    })
 }
 
 impl Session {
@@ -99,7 +156,7 @@ impl Session {
         self.library_due.take()
     }
 
-    /// 서재에서 찾은 것을 카드로 쌓는다(모델 없음). 이미 카드가 있는 곳은 건너뛴다. 더한 수
+    /// 서재에서 찾은 것 가운데 낱말이 모여 있는 것만 카드로 쌓는다(모델 없음). 많이 모인 것부터. 이미 카드가 있는 곳은 건너뛴다. 더한 수
     pub fn add_library_cards(
         &mut self,
         ask: &LibraryAsk,
@@ -112,7 +169,20 @@ impl Session {
             o.insert("via".into(), json!("library"));
         }
         let mut rows = Vec::new();
-        for h in hits.iter().take(CARD_HITS) {
+        let mut near: Vec<(&Hit, Passage)> = hits
+            .iter()
+            .filter_map(|h| {
+                // 대화의 제목은 프로젝트 이름이라 무엇을 말했는지 알려주지 않는다
+                let title = if h.kind == HitKind::Session {
+                    ""
+                } else {
+                    &h.title
+                };
+                Some((h, passage(title, &h.text, &ask.terms)?))
+            })
+            .collect();
+        near.sort_by_key(|(_, p)| std::cmp::Reverse(p.words.len()));
+        for (h, p) in near.into_iter().take(CARD_HITS) {
             let locator = h.key();
             if known.contains(&locator) {
                 continue;
@@ -122,14 +192,14 @@ impl Session {
             let sources = vec![Source {
                 title: h.title.clone(),
                 locator,
-                quote: Some(quote(h)),
+                quote: Some(p.quote),
             }];
             let id = self.add_card(
                 NewCard {
                     seed,
                     kind: CardKind::Related,
                     about: source_label(h),
-                    summary: summary(&ask.terms),
+                    summary: summary(&p.words),
                     sources: &sources,
                     keywords: &ask.terms,
                     anchor: &ask.anchor,
@@ -220,6 +290,65 @@ mod tests {
     }
 
     #[test]
+    fn cards_need_two_words_close_together() {
+        let terms = |ws: &[&str]| ws.iter().map(|w| w.to_string()).collect::<Vec<_>>();
+        let passage = |text: &str, terms: &[String]| super::passage("", text, terms);
+        let two = terms(&["그늘", "보도", "가로수"]);
+        let far = format!("그늘 이야기. {} 보도 이야기.", "다른 말 ".repeat(100));
+        assert!(passage("그늘만 나온다.", &two).is_none(), "하나뿐");
+        assert!(passage("그늘 그늘 그늘", &two).is_none(), "같은 낱말");
+        assert!(passage(&far, &two).is_none(), "멀리 떨어짐");
+        // 먼저 나온 하나가 아니라 모인 자리를 옮긴다
+        let p = passage(&format!("{far}\n\n가로수 그늘은 보도를 식힌다."), &two).unwrap();
+        assert_eq!(p.words, two);
+        assert!(
+            p.quote.ends_with("가로수 그늘은 보도를 식힌다."),
+            "{}",
+            p.quote
+        );
+        assert!(p.quote.chars().count() <= QUOTE_CHARS);
+        // 찾는 낱말이 하나뿐이면 하나로 된다. 없으면 아무것도 아니다
+        assert!(passage("그늘만 나온다.", &two[..1]).is_some());
+        assert!(passage("그늘", &[]).is_none());
+        // 제목이 그 낱말이면 하나로 된다. 본문에도 있어야 한다
+        assert!(super::passage("그늘 연구.pdf", "그늘만 나온다.", &two).is_some());
+        assert!(super::passage("그늘 연구.pdf", "나무 이야기.", &two).is_none());
+    }
+
+    #[test]
+    fn the_best_gathered_hits_become_cards() {
+        let (mut s, _) = Session::open(&temp_doc("gathered")).unwrap();
+        let ask = LibraryAsk {
+            terms: ["문맥", "모델", "가운데"].map(String::from).into(),
+            anchor: String::new(),
+            reason: json!({}),
+        };
+        let mut hits: Vec<Hit> = (0..5)
+            .map(|i| {
+                let at = format!("세션/x.jsonl#{i}");
+                let mut h = hit(HitKind::Session, "모델", &at, Some(Speaker::User));
+                h.text = "모델 설정을 고친다.".into();
+                h
+            })
+            .collect();
+        let mut weak = hit(HitKind::Material, "둘.pdf", "자료/둘.pdf", None);
+        weak.text = "모델과 문맥".into();
+        hits.push(weak);
+        hits.push(hit(HitKind::Material, "셋.pdf", "자료/셋.pdf", None));
+        assert_eq!(s.add_library_cards(&ask, &hits, 1_000).unwrap(), 2);
+        let cards = s.cards().unwrap();
+        let mut said: Vec<&str> = cards.iter().map(|c| c.summary.as_str()).collect();
+        said.sort_unstable();
+        assert_eq!(
+            said,
+            [
+                "서재에서 찾음 · 문맥·모델",
+                "서재에서 찾음 · 문맥·모델·가운데"
+            ]
+        );
+    }
+
+    #[test]
     fn library_cards_are_made_once_and_show_in_context() {
         let (mut s, _) = Session::open(&temp_doc("cards")).unwrap();
         let ask = LibraryAsk {
@@ -251,7 +380,7 @@ mod tests {
         );
         assert_eq!(
             cards[0].sources[0].quote.as_deref(),
-            Some("모델은 문맥 가운데를 놓친다")
+            Some("모델은 문맥 가운데를 놓친다는 관찰")
         );
 
         assert_eq!(cards[0].summary, "서재에서 찾음 · 문맥");
