@@ -103,17 +103,31 @@ export function renderNow(target: HTMLElement, now: Now, last = "") {
 export function renderPurpose(target: HTMLElement, view: PurposeView) {
   const filled = view.fields.filter(([, v]) => v.trim() !== "");
   if (filled.length === 0) {
-    target.replaceChildren(el("p", { class: "muted" }, "비어 있습니다. 비워둬도 쓸 수 있습니다."));
+    target.replaceChildren(
+      el("p", { class: "muted" }, "비어 있습니다. 비워둬도 쓸 수 있습니다. 글 종류만 골라도 그에 맞는 자료를 찾습니다."),
+    );
     return;
   }
+  // 글 종류 칸이 생기기 전에 쓴 논문의 목적
+  const old = view.kind === "paper" && !filled.some(([k]) => k === GENRE) ? "논문 · " : "";
   target.replaceChildren(
     el("dl", {}, ...filled.flatMap(([k, v]) => row(k, v))),
-    el("p", { class: "muted small" }, `${view.kind === "paper" ? "논문" : "글"} · 버전 ${view.version}`),
+    el("p", { class: "muted small" }, `${old}버전 ${view.version}`),
   );
 }
 
+/** 목적의 "글 종류" 칸. 자료 모으기, 대화, 추천이 이 글을 그대로 읽는다(core/purpose.rs의 GENRE와 같은 이름) */
+const GENRE = "글 종류";
+/** 고를 수 있는 종류와 칸 모양. 값이 빈 것은 직접 적는다 */
+const GENRES: [string, PurposeKind][] = [
+  ["논문", "paper"],
+  ["블로그", "essay"],
+  ["소설", "essay"],
+  ["", "essay"],
+];
+
 /**
- * 목적 고치기 양식. 논문 ↔ 글을 바꿔도 쓴 칸은 지우지 않는다(양식 밖 칸으로 남는다).
+ * 목적 고치기 양식. 글 종류를 바꿔도 쓴 칸은 지우지 않는다(양식 밖 칸으로 남는다).
  * 저장하면 onSave(kind, fields), 취소하면 onCancel.
  */
 export function purposeForm(
@@ -126,8 +140,8 @@ export function purposeForm(
   const fieldsBox = el("div", { class: "fields" });
 
   const drawFields = () => {
-    const names = [...view.layouts[kind]];
-    for (const k of values.keys()) if (!names.includes(k) && values.get(k)!.trim()) names.push(k);
+    const names = view.layouts[kind].filter((n) => n !== GENRE);
+    for (const k of values.keys()) if (k !== GENRE && !names.includes(k) && values.get(k)!.trim()) names.push(k);
     fieldsBox.replaceChildren(
       ...names.map((name) => {
         const ta = el("textarea", { rows: "2", "data-field": name }) as HTMLTextAreaElement;
@@ -138,15 +152,28 @@ export function purposeForm(
     );
   };
 
-  const kindButton = (k: PurposeKind, label: string) => {
-    const b = el("button", { type: "button", "data-kind": k }, label);
-    b.addEventListener("click", () => {
-      kind = k;
-      for (const x of form.querySelectorAll("[data-kind]")) x.classList.toggle("on", x === b);
-      drawFields();
-    });
-    if (k === kind) b.classList.add("on");
+  // 글 종류: 고르면 값과 칸 모양이 함께 정해진다. 목록에 없는 것은 직접 적는다
+  let genre = values.get(GENRE)?.trim() ?? "";
+  if (!genre && kind === "paper") genre = "논문"; // 이 칸이 생기기 전의 논문
+  const listed = GENRES.some(([g]) => g === genre);
+  const typed = el("input", { type: "text", "data-field": GENRE, placeholder: "예: 여행기, 보고서. 비워둬도 됩니다" }) as HTMLInputElement;
+  typed.value = listed ? "" : genre;
+  typed.addEventListener("input", () => values.set(GENRE, typed.value));
+  const other = el("label", { class: "genre" }, el("span", {}, GENRE), typed);
+  const genres = GENRES.map(([g, k]) => {
+    const b = el("button", { type: "button", "data-genre": g }, g || "그 밖의 글");
+    b.addEventListener("click", () => pick(g, k));
     return b;
+  });
+  const pick = (g: string, k: PurposeKind) => {
+    kind = k;
+    values.set(GENRE, g || typed.value);
+    for (const b of genres) {
+      b.classList.toggle("on", b.dataset.genre === g);
+      b.setAttribute("aria-pressed", String(b.dataset.genre === g));
+    }
+    other.hidden = g !== "";
+    drawFields();
   };
 
   const save = el("button", { type: "submit" }, "저장");
@@ -156,7 +183,8 @@ export function purposeForm(
   const form = el(
     "form",
     { class: "purpose-form" },
-    el("div", { class: "kinds" }, kindButton("paper", "논문"), kindButton("essay", "글")),
+    el("div", { class: "kinds", role: "group", "aria-label": GENRE }, ...genres),
+    other,
     fieldsBox,
     el("div", { class: "actions" }, save, cancel),
   ) as HTMLFormElement;
@@ -164,7 +192,8 @@ export function purposeForm(
     e.preventDefault();
     onSave(kind, [...values.entries()]);
   });
-  drawFields();
+  const now = GENRES.find(([g]) => g === (listed ? genre : ""))!;
+  pick(...now);
   return form;
 }
 
@@ -175,7 +204,7 @@ const KIND_TEXT: Record<CardKind, string> = {
   related: "관련",
 };
 
-/** 모은 카드. 주소는 글자로만 보인다(누르면 앱 창이 그 쪽으로 넘어가므로 링크를 만들지 않는다) */
+/** 모은 카드. 주소는 단추다(링크로 만들면 앱 창이 그 쪽으로 넘어간다). 누르면 앱이 브라우저로 연다([`sourceClick`]) */
 export function renderCards(target: HTMLElement, cards: Card[]) {
   if (cards.length === 0) {
     target.replaceChildren(
@@ -190,6 +219,25 @@ export function renderCards(target: HTMLElement, cards: Card[]) {
 export function droppable(c: Card): { numbers: boolean } | null {
   const quotes = c.sources.map((s) => s.quote ?? "").filter((q) => q.trim());
   return quotes.length ? { numbers: quotes.some((q) => /\d/.test(q)) } : null;
+}
+
+/** 웹 주소면 여는 단추와 복사 단추, 아니면(서재의 파일, 지난 글) 글자 */
+function address(locator: string, index: number): Child[] {
+  if (!/^https?:\/\//i.test(locator)) return [locator];
+  return [
+    el("button", { type: "button", class: "link source-open", "data-index": String(index), title: "브라우저로 엽니다" }, locator),
+    " ",
+    el("button", { type: "button", class: "link source-copy", title: "주소를 복사합니다" }, "복사"),
+  ];
+}
+
+/** 누른 것이 카드의 출처 단추면 무엇을 할지. 카드가 다시 그려져도 되게 칸에서 위임으로 받는다 */
+export function sourceClick(target: EventTarget | null): { card: string; index: number; address: string; copy: boolean } | null {
+  const btn = target instanceof Element ? target.closest(".source-open, .source-copy") : null;
+  const card = btn?.closest<HTMLElement>(".card");
+  const open = btn?.parentElement?.querySelector<HTMLElement>(".source-open");
+  if (!btn || !card || !open) return null;
+  return { card: card.dataset.id!, index: Number(open.dataset.index), address: open.textContent!, copy: btn !== open };
 }
 
 function cardEl(c: Card): HTMLElement {
@@ -208,13 +256,13 @@ function cardEl(c: Card): HTMLElement {
     attrs,
     el("p", {}, el("span", { class: "kind" }, KIND_TEXT[c.kind] ?? c.kind), " ", el("strong", {}, c.about)),
     el("p", {}, c.summary),
-    ...c.sources.map((s) =>
+    ...c.sources.map((s, i) =>
       el(
         "div",
         { class: "source" },
         s.quote ? el("blockquote", {}, s.quote) : null,
         el("p", { class: "muted" }, s.title),
-        el("p", { class: "url" }, s.locator),
+        el("p", { class: "url" }, ...address(s.locator, i)),
       ),
     ),
     drop ? el("button", { type: "button", class: "link card-insert", title: "커서가 있는 문단 뒤에 표·도표·인용 블록으로 넣습니다" }, "블록으로 넣기") : null,

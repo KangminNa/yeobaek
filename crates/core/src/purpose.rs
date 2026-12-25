@@ -12,7 +12,11 @@ pub enum PurposeKind {
     Essay,
 }
 
+/// 무엇을 쓰나: "논문", "블로그", "소설"이나 직접 적은 말. 자료 모으기가 이것을 보고 찾을 곳을 고른다.
+/// 칸 모양([`PurposeKind`])과 따로 둔다(화면이 함께 정한다)
+pub const GENRE: &str = "글 종류";
 pub const COMMON_FIELDS: &[&str] = &[
+    GENRE,
     "누가 읽나",
     "읽고 나서 무엇을",
     "한 문장으로",
@@ -133,6 +137,11 @@ impl Purpose {
     pub fn is_blank(&self) -> bool {
         self.fields.is_empty()
     }
+
+    /// 무엇을 쓰려는지 아직 모른다: 비었거나 글 종류만 골랐다
+    pub fn has_no_topic(&self) -> bool {
+        self.fields.iter().all(|(n, _)| n == GENRE)
+    }
 }
 
 fn push_field(fields: &mut Vec<(String, String)>, name: String, body: &[&str]) {
@@ -180,7 +189,10 @@ mod tests {
     #[test]
     fn blank_template_parses_as_blank() {
         let p = Purpose::parse(&template(PurposeKind::Paper));
-        assert!(p.is_blank());
+        assert!(p.is_blank() && p.has_no_topic());
+        let genre = |more: &str| Purpose::parse(&format!("## 글 종류\n\n소설\n{more}"));
+        assert!(!genre("").is_blank() && genre("").has_no_topic());
+        assert!(!genre("## 계기\n\n지난여름\n").has_no_topic());
         assert!(p.raw.contains("## 연구 질문"));
     }
 

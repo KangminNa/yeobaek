@@ -17,6 +17,7 @@ import * as backend from "./backend";
 import { createBlocks } from "./blocks";
 import { cardDrop } from "./card-drop";
 import { createChat } from "./chat";
+import { copy } from "./clipboard";
 import { createColumns } from "./columns";
 import { contextMarks } from "./context-mark";
 import { createConvert } from "./convert";
@@ -24,7 +25,7 @@ import { $, type Desk } from "./desk";
 import { applyEditor } from "./editor-style";
 import { aiMake, type Edit } from "./input";
 import { createLibrary } from "./library";
-import { purposeForm, renderCards, renderNow, renderPredictions, renderPurpose } from "./panel";
+import { purposeForm, renderCards, renderNow, renderPredictions, renderPurpose, sourceClick } from "./panel";
 import { createReading } from "./reading";
 import { recorder } from "./recorder";
 import { createReview } from "./review";
@@ -584,6 +585,13 @@ window.addEventListener("resize", () => writer?.place());
 
 $("open").addEventListener("click", () => void openPicked());
 $("purpose-edit").addEventListener("click", editPurpose);
+// 카드의 출처: 브라우저로 열거나 주소를 복사한다
+$("panel").addEventListener("click", (e) => {
+  const at = sourceClick(e.target);
+  if (!at) return;
+  if (at.copy) notice(copy(at.address) ? "주소를 복사했습니다" : "주소를 복사하지 못했습니다");
+  else backend.openSource(at.card, at.index).catch((why) => notice(String(why)));
+});
 void backend.onCloseRequested(() => void beforeClose()).catch(() => undefined);
 window.addEventListener("blur", () => void autosave()); // 다른 창(터미널, 다른 편집기)으로 갈 때
 // 저장 글쇠는 초점이 옆 칸에 있거나 한글을 조합하는 중에도 듣는다(편집기는 조합 중의 글쇠를 버린다)

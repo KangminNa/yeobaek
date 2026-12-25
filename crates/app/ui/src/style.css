@@ -87,11 +87,12 @@ button.link { border: 0; background: none; padding: 0; cursor: pointer; font-siz
 /* 지금은 누를 수 없지만 초점은 남기는 단추 */
 .panel button[aria-disabled="true"] { color: var(--muted); cursor: default; text-decoration: none; }
 
-.purpose-form .kinds { display: flex; gap: 6px; margin-bottom: 12px; }
+.purpose-form .kinds { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
 .purpose-form .kinds .on { background: var(--ink); color: #fff; border-color: var(--ink); }
 .purpose-form label { display: block; margin-bottom: 10px; }
 .purpose-form label span { display: block; color: var(--muted); margin-bottom: 2px; }
-.purpose-form textarea {
+.purpose-form label[hidden] { display: none; }
+.purpose-form textarea, .purpose-form input {
   width: 100%;
   font: inherit;
   padding: 6px;
@@ -108,6 +109,10 @@ ul.cards { list-style: none; padding: 0; margin: 0; }
 .card .kind { color: var(--muted); }
 .card blockquote { margin: 6px 0 2px; padding-left: 8px; border-left: 2px solid var(--rule); }
 .card .url { color: var(--muted); font-size: 11px; overflow-wrap: anywhere; user-select: text; }
+.card .url button.link { font-size: inherit; color: inherit; text-align: left; overflow-wrap: anywhere; }
+.card .url button.link:hover { color: var(--ink); }
+.card .url .source-open { margin-right: 4px; }
+.card .url .source-copy { white-space: nowrap; }
 
 .library-search { display: flex; gap: 6px; margin-bottom: 4px; }
 .library-search input { flex: 1; min-width: 0; padding: 3px 6px; font: inherit; border: 1px solid var(--rule); border-radius: 4px; }

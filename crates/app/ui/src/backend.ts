@@ -505,6 +505,8 @@ export const recordEdits = (edits: Edit[], idle: boolean, path: string) =>
   invoke<Status>("record_edits", { edits, idle, path });
 export const resync = (text: string, path: string) => invoke<Status>("resync", { text, path });
 export const saveDoc = (text: string, path: string) => invoke<Status>("save_doc", { text, path });
+/** 카드의 `index`번째 출처를 브라우저로 연다 */
+export const openSource = (card: string, index: number) => invoke<void>("open_source", { card, index });
 export const savePurpose = (kind: PurposeKind, fields: [string, string][]) =>
   invoke<{ purpose: PurposeView; status: Status }>("save_purpose", { kind, fields });
 export const initialPath = () => invoke<string | null>("initial_path");

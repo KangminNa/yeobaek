@@ -1,12 +1,12 @@
 // 옆 칸 시험: 타이핑 중에는 옆의 두 칸(추천 글, 정보) DOM이 한 번도 바뀌지 않고, 멈춘 뒤 한 번에 바뀌는지 본다.
-// 목적 고치기(논문 ↔ 글 전환에도 쓴 칸 유지, 저장)도 본다. Tauri 백엔드는 가짜다.
+// 목적 고치기(글 종류를 바꿔도 쓴 칸 유지, 종류와 칸 모양이 함께 저장, 직접 적기)도 본다. Tauri 백엔드는 가짜다.
 // 실행: ui에서 `npm run dev`를 띄운 뒤 `node e2e/panel.cjs [스크린샷 경로]`.
 const assert = require('assert');
 const { start } = require('./lib/app.cjs');
 
 const LAYOUTS = {
-  paper: ['누가 읽나', '읽고 나서 무엇을', '한 문장으로', '다루지 않을 것', '분량·마감·제출처', '아직 확신 없는 것', '연구 질문', '기여'],
-  essay: ['누가 읽나', '읽고 나서 무엇을', '한 문장으로', '다루지 않을 것', '분량·마감·제출처', '아직 확신 없는 것', '계기', '독자가 느낄 것'],
+  paper: ['글 종류', '누가 읽나', '읽고 나서 무엇을', '한 문장으로', '다루지 않을 것', '분량·마감·제출처', '아직 확신 없는 것', '연구 질문', '기여'],
+  essay: ['글 종류', '누가 읽나', '읽고 나서 무엇을', '한 문장으로', '다루지 않을 것', '분량·마감·제출처', '아직 확신 없는 것', '계기', '독자가 느낄 것'],
 };
 
 (async () => {
@@ -66,23 +66,45 @@ const LAYOUTS = {
   assert.match(nowText, /32자 씀/);
   assert.match(nowText, /목적 낱말 1\/3 나옴/);
 
-  // 3) 목적 고치기: 칸 채우기 → 글로 바꿨다 논문으로 돌아와도 값 유지 → 저장
+  // 3) 목적 고치기: 칸 채우기 → 소설로 바꿨다 논문으로 돌아와도 값 유지 → 저장. 종류 칸이 없던 예전 논문은 논문이 골라져 있다
   await page.click('#purpose-edit');
+  const on = () => page.$$eval('[data-genre].on', (bs) => bs.map((b) => b.textContent));
+  assert.deepStrictEqual(await page.$$eval('[data-genre]', (bs) => bs.map((b) => b.textContent)), ['논문', '블로그', '소설', '그 밖의 글']);
+  assert.deepStrictEqual(await on(), ['논문']);
+  assert.strictEqual(await page.isVisible('[data-field="글 종류"]'), false, '종류는 단추로만 고른다');
   await page.fill('textarea[data-field="한 문장으로"]', '앞부분 손실은 위치 인코딩 탓이다');
   await page.fill('textarea[data-field="연구 질문"]', '왜 앞부분을 놓치나?');
-  await page.click('[data-kind="essay"]');
+  await page.click('[data-genre="소설"]');
   assert.ok(await page.$('textarea[data-field="계기"]'), '글 양식 칸');
   assert.strictEqual(await page.inputValue('textarea[data-field="연구 질문"]'), '왜 앞부분을 놓치나?', '글로 바꿔도 연구 질문 유지');
-  await page.click('[data-kind="paper"]');
+  await page.click('[data-genre="논문"]');
   assert.strictEqual(await page.inputValue('textarea[data-field="한 문장으로"]'), '앞부분 손실은 위치 인코딩 탓이다');
   await page.click('.purpose-form button[type="submit"]');
   await page.waitForTimeout(200);
   const saved = await page.evaluate(() => window.__calls.find((c) => c.cmd === 'save_purpose').args);
   assert.strictEqual(saved.kind, 'paper');
+  assert.deepStrictEqual(saved.fields.find(([k]) => k === '글 종류'), ['글 종류', '논문']);
   assert.ok(saved.fields.some(([k, v]) => k === '연구 질문' && v === '왜 앞부분을 놓치나?'));
   const purposeText = await page.textContent('#purpose');
   assert.match(purposeText, /앞부분 손실은 위치 인코딩 탓이다/);
   assert.match(purposeText, /버전 1/);
+
+  // 3-1) 그 밖의 글: 직접 적는다. 단추를 오가도 적은 말이 남고, 다시 열면 그대로 보인다
+  await page.click('#purpose-edit');
+  await page.click('[data-genre=""]');
+  await page.fill('input[data-field="글 종류"]', '여행기');
+  await page.click('[data-genre="블로그"]');
+  await page.click('[data-genre=""]');
+  await page.click('.purpose-form button[type="submit"]');
+  await page.waitForTimeout(200);
+  const trip = await page.evaluate(() => window.__calls.filter((c) => c.cmd === 'save_purpose').at(-1).args);
+  assert.deepStrictEqual([trip.kind, trip.fields.find(([k]) => k === '글 종류')[1]], ['essay', '여행기']);
+  assert.match(await page.textContent('#purpose'), /글 종류여행기/);
+  await page.click('#purpose-edit');
+  assert.deepStrictEqual(await on(), ['그 밖의 글']);
+  assert.strictEqual(await page.inputValue('input[data-field="글 종류"]'), '여행기');
+  if (process.argv[3]) await page.screenshot({ path: process.argv[3] });
+  await page.click('.purpose-form >> text=취소');
 
   // 4) 글 내용은 HTML로 해석되지 않는다
   await page.click('#purpose-edit');

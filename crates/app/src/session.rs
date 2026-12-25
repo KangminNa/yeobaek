@@ -297,7 +297,7 @@ impl Session {
 
     pub fn purpose_view(&self) -> Result<PurposeView, String> {
         let kind = if self.purpose.raw.is_empty() {
-            PurposeKind::Paper
+            PurposeKind::Essay
         } else {
             purpose::kind_of(&self.purpose.raw)
         };
@@ -753,6 +753,16 @@ impl Session {
             .collect())
     }
 
+    /// 카드 하나의 `index`번째(0부터) 출처 주소. 접어 둔 카드도 본다
+    pub fn source_address(&self, card: &str, index: usize) -> Result<String, String> {
+        self.all_cards()?
+            .into_iter()
+            .find(|c| c.id == card)
+            .and_then(|c| c.sources.into_iter().nth(index))
+            .map(|s| s.locator)
+            .ok_or_else(|| "이 글에 없는 출처입니다".into())
+    }
+
     /// 쌓인 카드 모두(접어 둔 것 포함), 최근 것부터
     pub(crate) fn all_cards(&self) -> Result<Vec<Card>, String> {
         let rows = self
@@ -1181,7 +1191,7 @@ pub(crate) mod tests {
         std::fs::write(&file, "").unwrap();
         let (mut s, _) = Session::open(&file).unwrap();
         assert_eq!(s.purpose_view().unwrap().version, 0);
-        assert_eq!(s.purpose_view().unwrap().kind, PurposeKind::Paper);
+        assert_eq!(s.purpose_view().unwrap().kind, PurposeKind::Essay);
 
         let values = vec![(
             "한 문장으로".to_string(),
@@ -1232,10 +1242,10 @@ pub(crate) mod tests {
         assert!(now["next"]["threshold"].is_number());
 
         let v = serde_json::to_value(s.purpose_view().unwrap()).unwrap();
-        assert_eq!(v["kind"], "paper");
-        assert_eq!(v["fields"][0][0], "누가 읽나");
+        assert_eq!(v["kind"], "essay");
+        assert_eq!(v["fields"][0][0], "글 종류");
         assert_eq!(v["fields"][0][1], "");
-        assert_eq!(v["layouts"]["essay"][6], "계기");
+        assert_eq!(v["layouts"]["essay"][7], "계기");
         assert!(v["version"].is_number());
 
         // 화면이 보내는 목적 저장 인자
@@ -1542,6 +1552,14 @@ pub(crate) mod tests {
             pv.open[0].cards[0].sources[0].locator,
             format!("{base}/mock-next")
         );
+        // 출처 열기: 저장된 카드의 주소만. 접어 둔 카드도 된다
+        let folded = &pv.open[0].cards[0];
+        assert_eq!(
+            s.source_address(&folded.id, 0).unwrap(),
+            folded.sources[0].locator
+        );
+        assert!(s.source_address(&folded.id, 9).is_err());
+        assert!(s.source_address("https://a.example", 0).is_err());
         let due = s.take_predicted_due();
         assert_eq!(due.len(), 1, "서재에서도 찾을 것");
         assert_eq!(due[0].reason["predict"], pv.open[0].id);

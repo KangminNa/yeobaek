@@ -1,5 +1,5 @@
 // "모은 것" 시험: 자동 수집이 끝났다는 알림이 쓰는 중에 오면 패널을 건드리지 않고 다음 멈춤에 그린다.
-// 멈춰 있을 때 오면 그때 그린다. 카드 글은 HTML로 해석되지 않고, 주소는 링크가 아니다. 실패 알림은 한 번만 보인다.
+// 멈춰 있을 때 오면 그때 그린다. 카드 글은 HTML로 해석되지 않고, 주소는 링크가 아니라 단추다(누르면 앱에 카드와 몇 번째인지만 보낸다. 복사도 된다). 실패 알림은 한 번만 보인다.
 // Tauri 백엔드는 가짜다. 실행: ui에서 `npm run dev`를 띄운 뒤 `node e2e/cards.cjs [스크린샷 경로]`.
 const assert = require('assert');
 const { start } = require('./lib/app.cjs');
@@ -24,6 +24,7 @@ const CARD = {
     const { now, opened } = window.__fake;
     window.__fake.install(async (cmd, args) => {
       if (cmd === 'list_cards') return window.__cards;
+      if (cmd === 'open_source' && window.__noBrowser) throw '브라우저를 열지 못했습니다. 주소를 복사해서 열어 주세요';
       if (cmd === 'predictions_view') return { open: [], hits: 0, missed: 0, recent: [] };
       if (cmd === 'open_doc') return opened(args, { text: '서론.' });
       if (cmd === 'record_edits')
@@ -68,13 +69,39 @@ const CARD = {
   assert.strictEqual(await page.$('#cards img'), null, '카드 글은 HTML이 아니다');
   assert.strictEqual(await page.evaluate(() => window.__xss), undefined);
 
+  // 2-1) 주소를 누르면 브라우저로 열어 달라고 한다. 화면은 그대로다. 못 열면 까닭을 알린다. 복사하면 주소가 담긴다
+  const url = page.url();
+  await page.click('#cards .source-open');
+  assert.deepStrictEqual(await page.evaluate(() => window.__calls.filter((c) => c.cmd === 'open_source').map((c) => c.args)), [{ card: 'c1', index: 0 }]);
+  assert.strictEqual(page.url(), url);
+  await page.evaluate(() => {
+    window.__noBrowser = true;
+  });
+  await page.click('#cards .source-open');
+  await page.waitForTimeout(100);
+  assert.match(await page.textContent('#notice'), /브라우저를 열지 못했습니다/);
+  await page.context().grantPermissions(['clipboard-read']);
+  await page.click('#cards .source-copy');
+  assert.match(await page.textContent('#notice'), /주소를 복사했습니다/);
+  assert.strictEqual(await page.evaluate(() => navigator.clipboard.readText()), 'https://arxiv.org/abs/2307.03172');
+  assert.strictEqual(await calls('open_source'), 2, '복사는 열지 않는다');
+  // 서재의 파일은 글자로만
+  await page.evaluate(() => {
+    window.__cards = [{ ...window.__card, id: 'f1', sources: [{ title: '자료', locator: '/서재/자료/논문.pdf', quote: '구절' }] }];
+    window.__emit('collected', { added: 1, error: null });
+  });
+  await page.waitForTimeout(200);
+  assert.match(await page.textContent('#cards .url'), /^\/서재\/자료\/논문\.pdf$/);
+  assert.strictEqual(await page.$('#cards .url button'), null);
+  const listed = await calls('list_cards');
+
   // 3) 멈춰 있을 때 수집이 끝나면 바로 그린다. 실패 알림은 한 번만 보인다
   await page.evaluate(() => {
     window.__cards = [{ ...window.__card, id: 'c2', kind: 'counter', about: '반론 자료' }, window.__card];
     window.__emit('collected', { added: 1, error: '자동 수집: 인증이 끊겼습니다. 다시 연결해 주세요' });
   });
   await page.waitForTimeout(300);
-  assert.strictEqual(await calls('list_cards'), 1);
+  assert.strictEqual(await calls('list_cards'), listed + 1);
   assert.match(await page.textContent('#cards'), /반론 자료/);
   assert.match(await page.textContent('#notice'), /인증이 끊겼습니다/);
   if (process.argv[2]) await page.screenshot({ path: process.argv[2] });

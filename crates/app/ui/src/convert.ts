@@ -2,6 +2,7 @@
 // 미리보기는 스크립트와 이동을 막은 틀(sandbox)에만 넣는다. 이 화면의 글은 늘 textContent다.
 
 import * as backend from "./backend";
+import { copy } from "./clipboard";
 import { chartPng } from "./chart-png";
 import { el } from "./panel";
 import { createPaperForm } from "./paper-form";
@@ -18,28 +19,6 @@ interface Hooks {
 /** 점검의 첫 줄. 숫자로 보인다 */
 export function auditText(a: backend.ConvertView["audit"]): string {
   return a.changed === 0 ? `문장 ${a.sentences}개 확인 · 문장 변경 0곳` : `문장 변경 ${a.changed}곳. 저장하거나 복사할 수 없습니다`;
-}
-
-/** 서식 있는 복사. 클립보드 권한 없이, 누른 때의 copy 이벤트에 담는다 */
-function copy(plain: string, rich: string): boolean {
-  let done = false;
-  const put = (e: ClipboardEvent) => {
-    e.preventDefault();
-    e.stopImmediatePropagation();
-    e.clipboardData?.setData("text/plain", plain);
-    if (rich) e.clipboardData?.setData("text/html", rich);
-    done = !!e.clipboardData;
-  };
-  // WebKit은 고른 글이 없으면 이 이벤트를 막아야 복사를 받아 준다
-  const allow = (e: Event) => e.preventDefault();
-  document.addEventListener("beforecopy", allow, true);
-  document.addEventListener("copy", put, true);
-  try {
-    return document.execCommand("copy") && done;
-  } finally {
-    document.removeEventListener("copy", put, true);
-    document.removeEventListener("beforecopy", allow, true);
-  }
 }
 
 export function createConvert(root: HTMLElement, h: Hooks) {

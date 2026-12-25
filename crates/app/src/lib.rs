@@ -7,6 +7,7 @@ mod commands;
 pub mod convert;
 pub mod feeds;
 mod library;
+mod open;
 mod place;
 pub mod predict;
 pub mod reading;
@@ -162,6 +163,7 @@ pub fn run() {
             commands::doc::save_doc,
             commands::doc::save_purpose,
             commands::doc::list_cards,
+            commands::doc::open_source,
             commands::asking::chat_view,
             commands::asking::ask,
             commands::asking::write_context,

@@ -266,7 +266,7 @@ impl Session {
     }
 
     fn too_short(&self) -> Option<String> {
-        (self.human_chars() < MIN_CHARS && self.purpose.is_blank())
+        (self.human_chars() < MIN_CHARS && self.purpose.has_no_topic())
             .then(|| format!("목적을 적거나 {MIN_CHARS}자 넘게 쓰면 추천할 수 있습니다."))
     }
 
@@ -1377,6 +1377,8 @@ mod tests {
 
         let mut s = open("짧다.", "");
         assert!(view(&s).short.is_some());
+        // 글 종류만 골라서는 무엇을 쓸지 아직 모른다
+        assert!(view(&open("", "## 글 종류\n\n소설\n")).short.is_some());
         assert!(s.begin_suggest(None, at(1), false).is_err());
         assert!(s.take_suggest(at(1), None).unwrap().is_none());
     }

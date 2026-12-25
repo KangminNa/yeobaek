@@ -235,6 +235,16 @@ pub(crate) fn list_cards(state: State<'_, AppState>) -> Result<Vec<Card>, String
     with_session(&state, |s| s.cards())
 }
 
+/// 카드의 `index`번째(0부터) 출처를 브라우저로 연다
+#[tauri::command]
+pub(crate) async fn open_source(card: String, index: usize, app: AppHandle) -> Result<(), String> {
+    aside(app, move |state| {
+        let address = with_session(&state, |s| s.source_address(&card, index))?;
+        crate::open::browse(&address)
+    })
+    .await
+}
+
 #[tauri::command]
 pub(crate) fn save_purpose(
     kind: PurposeKind,

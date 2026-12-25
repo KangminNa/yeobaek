@@ -752,6 +752,45 @@ mod tests {
         }
     }
 
+    /// 진짜 CLI로 같은 문단의 자료를 글 종류만 바꿔 모은다. 소설이면 근거와 반론을 찾지 않아야 한다.
+    /// `cargo test -p yeobaek-brain real_cli_genres -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn real_cli_genres() {
+        use yeobaek_core::card::CardKind;
+        let model = std::env::var("YEOBAEK_CLI_MODEL").unwrap_or_else(|_| "haiku".into());
+        let collect = |genre: &str| {
+            let text = "1970년대 청계천 봉제 공장의 다락방은 허리를 펼 수 없을 만큼 낮았다. \
+                미싱을 돌리는 아이들은 하루 열네 시간을 일했고, 창문이 없어 먼지가 가라앉지 않았다.";
+            let p = CollectPacket {
+                purpose: format!("## 글 종류\n\n{genre}\n"),
+                recent: vec![text.into()],
+                focus: vec![text.into()],
+                search_terms: vec!["청계천".into(), "봉제 공장".into(), "다락방".into()],
+                ..Default::default()
+            };
+            Engine(Cli::new(model.clone())).collect(&p).unwrap().cards
+        };
+        let all: Vec<_> = std::thread::scope(|t| {
+            let runs = ["논문", "블로그", "소설"].map(|g| (g, t.spawn(move || collect(g))));
+            runs.map(|(g, r)| (g, r.join().unwrap())).into()
+        });
+        for (genre, cards) in &all {
+            println!("== {genre}");
+            for c in cards {
+                let urls: Vec<_> = c.sources.iter().map(|s| &s.url).collect();
+                println!("{:?} {} {urls:?}\n   {}", c.kind, c.about, c.summary);
+            }
+        }
+        let story = &all[2].1;
+        assert!(!story.is_empty());
+        assert!(
+            story
+                .iter()
+                .all(|c| matches!(c.kind, CardKind::Related | CardKind::Definition))
+        );
+    }
+
     /// 진짜 CLI로 자료원 관리. `cargo test -p yeobaek-brain real_cli_manage -- --ignored --nocapture`
     #[test]
     #[ignore]
