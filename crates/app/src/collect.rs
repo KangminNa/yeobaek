@@ -3,11 +3,13 @@
 //! - 같은 일은 한 번에 하나만 돈다([`Job`]).
 //! - 하루 한도는 자동 수집에만 건다. 사용량은 앱 데이터 폴더의 `auto-usage.db`에 쌓는다(글마다가 아니라 하루 전체로 세야 해서).
 //! - 연결이 안 되거나(키 없음) 인증이 끊기면 자동 수집을 멈추고, 이유를 화면에 한 번 알린다. 앱을 다시 열면 다시 시도한다.
+//! - 앱 밖에서 풀리는 까닭(Claude Code 로그인, 사용량 한도)이면 [`PAUSE`]만큼만 쉬고 저절로 다시 해 본다.
 //! - 시험 두뇌(`mock/...`)일 때만 사용자 컴퓨터 안쪽 주소의 출처를 연다.
 
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, RwLock};
+use std::time::{Duration, Instant};
 
 use yeobaek_brain::config::Config;
 use yeobaek_brain::proxy::{Models, Proxy, Routed, UsageSink};
@@ -18,6 +20,15 @@ use yeobaek_store::Store;
 
 use crate::session::{Pending, usage_row};
 use crate::state::guarded;
+
+/// 앱 밖에서 풀리는 까닭으로 막혔을 때 쉬는 시간
+const PAUSE: Duration = Duration::from_secs(15 * 60);
+
+/// 자동 수집을 멈춘 까닭. `until`이 있으면 그때까지만
+struct Stopped {
+    why: String,
+    until: Option<Instant>,
+}
 
 /// 사용자가 누르지 않아도 도는 일. 하루 한도와 멈춘 이유는 함께 본다
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -40,7 +51,7 @@ pub struct Collector {
     /// 일마다 돌고 있는지([`Job`] 차례). 따로 센다(두뇌 연결은 함께 쓰므로 실제 호출은 하나씩 간다)
     running: [AtomicBool; 3],
     /// 자동 수집을 멈춘 이유
-    stopped: Mutex<Option<String>>,
+    stopped: Mutex<Option<Stopped>>,
 }
 
 impl Collector {
@@ -52,9 +63,10 @@ impl Collector {
             }
             Store::open(p).ok()
         });
-        let stopped = usage
-            .is_none()
-            .then(|| "사용량 기록을 열지 못해 자동 수집을 멈췄습니다".to_string());
+        let stopped = usage.is_none().then(|| Stopped {
+            why: "사용량 기록을 열지 못해 자동 수집을 멈췄습니다".into(),
+            until: None,
+        });
         Self {
             config: RwLock::new(config),
             version: AtomicU64::new(0),
@@ -70,8 +82,10 @@ impl Collector {
         if self.running[job as usize].load(Ordering::SeqCst) {
             return Some("busy".into());
         }
-        if let Some(why) = self.stopped.lock().ok()?.clone() {
-            return Some(format!("stopped: {why}"));
+        if let Some(s) = self.stopped.lock().ok()?.as_ref()
+            && s.until.is_none_or(|t| Instant::now() < t)
+        {
+            return Some(format!("stopped: {}", s.why));
         }
         let budget = self.config.read().ok()?.budget;
         if budget.reached(&self.used_on(day)) {
@@ -113,7 +127,7 @@ impl Collector {
     }
 
     /// 자동 수집 두뇌를 부르고 하루 한도에 센다. 몇십 초 걸릴 수 있으니 세션 잠금 밖에서 부른다.
-    /// 다시 연결해야 하는 오류면 저절로 하는 일을 모두 멈춘다
+    /// 다시 연결해야 하는 오류면 저절로 하는 일을 모두 멈추고, 앱 밖에서 풀릴 오류면 잠시 쉰다
     fn call<T>(
         &self,
         day: &str,
@@ -127,10 +141,15 @@ impl Collector {
         };
         let result = guarded(&mut guard, |(proxy, _)| f(proxy, &mut sink));
         // 부르는 사이에 키나 모델을 바꿨으면 앞 설정의 실패로 멈추지 않는다
-        if let Err(e @ BrainError::Unauthorized) = &result
-            && version == Some(self.version.load(Ordering::SeqCst))
-        {
-            self.stop(e.to_string());
+        if version == Some(self.version.load(Ordering::SeqCst)) {
+            match &result {
+                Err(e @ BrainError::Unauthorized) => self.stop(e.to_string(), None),
+                Err(e @ BrainError::Blocked(_)) => self.stop(
+                    format!("{e}. {}분마다 저절로 다시 해 봅니다", PAUSE.as_secs() / 60),
+                    Some(Instant::now() + PAUSE),
+                ),
+                _ => {}
+            }
         }
         result
     }
@@ -153,7 +172,7 @@ impl Collector {
             *guard = None;
             let models = self.models()?;
             // 키가 없거나 모르는 회사면 고칠 때까지 다시 시도해도 같다
-            let proxy = Proxy::connect(&models).inspect_err(|e| self.stop(e.to_string()))?;
+            let proxy = Proxy::connect(&models).inspect_err(|e| self.stop(e.to_string(), None))?;
             *guard = Some((proxy, version));
         }
         Ok(guard)
@@ -191,9 +210,9 @@ impl Collector {
         total
     }
 
-    fn stop(&self, why: String) {
+    fn stop(&self, why: String, until: Option<Instant>) {
         if let Ok(mut stopped) = self.stopped.lock() {
-            *stopped = Some(why);
+            *stopped = Some(Stopped { why, until });
         }
     }
 }
@@ -244,6 +263,47 @@ mod tests {
         let r = c.call(day, |_, _| Err::<(), _>(BrainError::Unauthorized));
         assert!(r.is_err());
         assert!(c.hold(Job::Suggest, day).unwrap().starts_with("stopped"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_blocked_brain_rests_and_tries_again_by_itself() {
+        let dir = std::env::temp_dir().join(format!("yeobaek-blocked-{}", std::process::id()));
+        let config = || Config {
+            models: models("mock/echo"),
+            ..Default::default()
+        };
+        let c = Collector::new(config(), Some(&dir.join("usage.db")));
+        let day = "2026-12-25";
+        let blocked = || Err::<(), _>(BrainError::Blocked("한도에 닿았습니다".into()));
+        assert!(c.call(day, |_, _| blocked()).is_err());
+        for job in [Job::Collect, Job::Review, Job::Suggest] {
+            assert_eq!(
+                c.hold(job, day).as_deref(),
+                Some("stopped: 한도에 닿았습니다. 15분마다 저절로 다시 해 봅니다")
+            );
+        }
+        // 쉬는 시간이 지났다
+        c.stopped.lock().unwrap().as_mut().unwrap().until = Some(Instant::now());
+        assert_eq!(c.hold(Job::Collect, day), None);
+
+        // 설정을 고치면 기다리지 않는다. 부르는 사이에 고쳤으면 앞 설정의 실패로 쉬지 않는다
+        assert!(c.call(day, |_, _| blocked()).is_err());
+        c.reconfigure(config());
+        assert_eq!(c.hold(Job::Collect, day), None);
+        let r = c.call(day, |_, _| {
+            c.reconfigure(config());
+            blocked()
+        });
+        assert!(r.is_err());
+        assert_eq!(c.hold(Job::Collect, day), None);
+
+        // 한 번만 실패한 것은 쉬지 않는다
+        let r = c.call(day, |_, _| {
+            Err::<(), _>(BrainError::Unavailable("붐빕니다".into()))
+        });
+        assert!(r.is_err());
+        assert_eq!(c.hold(Job::Collect, day), None);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

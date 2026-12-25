@@ -6,11 +6,12 @@
 //! - 사용자의 Claude Code 설정(hooks, CLAUDE.md, 권한)을 불러오지 않는다(`--setting-sources ""`). 로그인은 그대로.
 //! - 작업 폴더는 빈 임시 폴더다. 어느 프로젝트의 지시 파일도 읽히지 않는다.
 //! - 본 주소는 도구 결과에 나온 주소와, 오류 없이 끝난 WebFetch의 주소다.
-//! - CLI가 낸 오류 글은 옮기지 않는다(종류만 남긴다).
+//! - CLI가 낸 오류 글은 옮기지 않는다. 종류 이름과 상태 번호로만 까닭을 가른다([`failure`]).
+//! - 답을 받아도 CLI를 바로 끊지 않는다. 뒤에서 로그인을 갱신하거나 기록을 치우는 중일 수 있다([`let_finish`]).
 
 use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -22,6 +23,8 @@ use crate::engine::{Backend, Call, Raw};
 
 pub const PROVIDER: &str = "claude-code";
 const TIMEOUT: Duration = Duration::from_secs(300);
+/// 답을 낸 CLI가 스스로 끝나기를 이만큼 기다린다(보통 0.2초면 끝난다)
+const FINISH: Duration = Duration::from_secs(5);
 
 pub struct Cli {
     program: PathBuf,
@@ -124,7 +127,71 @@ struct Reader {
     /// WebFetch 도구 호출 id → 주소
     fetches: Vec<(String, String)>,
     seen: Vec<String>,
+    /// assistant 줄의 실패 종류 이름(`authentication_failed` 등)
+    error: String,
     done: Option<Result<Raw, BrainError>>,
+}
+
+/// 이름으로만 쓸 글: 영문자, 숫자, `_`만 40자까지. 오류 글이 섞여 들어오지 않게
+fn name_only(s: &str) -> String {
+    s.chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+        .take(40)
+        .collect()
+}
+
+/// 실패의 까닭. `subtype`은 실패해도 `success`라서 믿을 수 없다.
+/// `result`는 마지막 줄, `name`은 assistant 줄에 있던 종류 이름
+fn failure(result: &Value, name: &str) -> BrainError {
+    let status = result["api_error_status"].as_u64();
+    let blocked = |s: &str| BrainError::Blocked(s.into());
+    let unavailable = |s: &str| BrainError::Unavailable(s.into());
+    match (name, status) {
+        ("authentication_failed", _) | (_, Some(401)) => blocked(
+            "Claude Code 로그인이 풀렸습니다. 터미널에서 claude를 열어 다시 로그인해 주세요",
+        ),
+        ("billing_error", _) => blocked(
+            "Claude 계정의 잔액이나 결제에 문제가 있습니다. 터미널에서 claude를 열어 확인해 주세요",
+        ),
+        ("oauth_org_not_allowed", _) | (_, Some(403)) => blocked(
+            "이 Claude 계정으로는 쓸 수 없습니다. 터미널에서 claude를 열어 어느 계정인지 봐 주세요",
+        ),
+        ("rate_limit", _) | (_, Some(429)) => blocked(
+            "Claude 사용량 한도에 닿았습니다. 언제 풀리는지는 터미널의 claude에서 /usage로 볼 수 있습니다",
+        ),
+        ("model_not_found", _) => {
+            unavailable("고른 모델을 쓸 수 없습니다. 설정에서 다른 모델을 골라 주세요")
+        }
+        _ if result["api_error"] == "connection_failed" => {
+            unavailable("Claude에 연결하지 못했습니다. 인터넷 연결을 봐 주세요")
+        }
+        ("server_error" | "overloaded", _) | (_, Some(500..)) => {
+            unavailable("Claude 서버가 붐빕니다. 잠시 뒤 다시 해 주세요")
+        }
+        _ => {
+            let kind = match (name_only(name), result["subtype"].as_str()) {
+                (n, _) if !n.is_empty() => n,
+                (_, Some(s)) if s != "success" => name_only(s),
+                _ => "까닭 모름".into(),
+            };
+            let status = status.map(|s| format!(" {s}")).unwrap_or_default();
+            BrainError::Unavailable(format!("CLI 오류 {kind}{status}"))
+        }
+    }
+}
+
+/// 답을 받은 뒤 CLI가 스스로 끝나기를 뒤에서 기다린다. 오래 걸리면 끝낸다.
+/// `keep`(출력을 받는 쪽과 작업 폴더)은 그때까지 둔다: 먼저 버리면 CLI가 쓰다가 끊긴다
+fn let_finish(mut child: Child, keep: impl Send + 'static) {
+    thread::spawn(move || {
+        let end = Instant::now() + FINISH;
+        while Instant::now() < end && matches!(child.try_wait(), Ok(None)) {
+            thread::sleep(Duration::from_millis(50));
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+        drop(keep);
+    });
 }
 
 impl Reader {
@@ -134,6 +201,9 @@ impl Reader {
         };
         match v["type"].as_str() {
             Some("assistant") => {
+                if let Some(e) = v["error"].as_str() {
+                    self.error = e.into();
+                }
                 for c in v["message"]["content"].as_array().into_iter().flatten() {
                     if c["type"] == "tool_use"
                         && c["name"] == "WebFetch"
@@ -158,14 +228,7 @@ impl Reader {
             }
             Some("result") => {
                 if v["is_error"] == true || v["subtype"] != "success" {
-                    let kind: String = v["subtype"]
-                        .as_str()
-                        .unwrap_or("error")
-                        .chars()
-                        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
-                        .take(40)
-                        .collect();
-                    self.done = Some(Err(BrainError::Unavailable(format!("CLI 오류 {kind}"))));
+                    self.done = Some(Err(failure(&v, &self.error)));
                     return;
                 }
                 let text = if structured {
@@ -258,6 +321,7 @@ impl Backend for Cli {
                     }
                 }
                 Err(mpsc::RecvTimeoutError::Timeout) => {
+                    let _ = child.kill();
                     break Err(BrainError::Unavailable("시간 초과".into()));
                 }
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
@@ -267,8 +331,7 @@ impl Backend for Cli {
                 }
             }
         };
-        let _ = child.kill();
-        let _ = child.wait();
+        let_finish(child, (rx, dir));
         out
     }
 }
@@ -486,6 +549,123 @@ mod tests {
             .unwrap_err();
         assert_eq!(e, BrainError::Unavailable("시간 초과".into()));
         assert!(t.elapsed() < Duration::from_secs(3));
+    }
+
+    /// 진짜 Claude Code 2.1.358이 실패할 때 낸 줄의 꼴이다. 여섯 가지 모두 `subtype`은 `success`다
+    #[test]
+    fn failures_say_why_without_the_cli_text() {
+        let call = Call {
+            system: "s".into(),
+            user: "u".into(),
+            schema: None,
+            search: false,
+        };
+        for (error, status, api_error, blocked, says) in [
+            (
+                json!("rate_limit"),
+                json!(429),
+                json!("usage_limit_reached"),
+                true,
+                "사용량 한도",
+            ),
+            (
+                json!("authentication_failed"),
+                json!(401),
+                Value::Null,
+                true,
+                "로그인이 풀렸",
+            ),
+            (
+                json!("billing_error"),
+                json!(400),
+                Value::Null,
+                true,
+                "잔액",
+            ),
+            (
+                json!("model_not_found"),
+                json!(404),
+                Value::Null,
+                false,
+                "고른 모델",
+            ),
+            (
+                json!("server_error"),
+                json!(529),
+                Value::Null,
+                false,
+                "붐빕니다",
+            ),
+            (
+                json!("server_error"),
+                Value::Null,
+                json!("connection_failed"),
+                false,
+                "인터넷",
+            ),
+            (
+                json!("invalid_request"),
+                json!(400),
+                Value::Null,
+                false,
+                "invalid_request 400",
+            ),
+            (Value::Null, Value::Null, Value::Null, false, "까닭 모름"),
+        ] {
+            let d = TempDir::new("test").unwrap();
+            let p = fake(
+                d.path(),
+                &[
+                    json!({"type": "assistant", "error": error, "message": {"content": [
+                        {"type": "text", "text": "secret detail"}]}}),
+                    json!({"type": "result", "subtype": "success", "is_error": true, "result": "secret detail",
+                        "api_error_status": status, "api_error": api_error}),
+                ],
+            );
+            let e = Cli::with(p, "default", Duration::from_secs(10))
+                .run(&call)
+                .unwrap_err();
+            assert_eq!(matches!(e, BrainError::Blocked(_)), blocked, "{e:?}");
+            let e = e.to_string();
+            assert!(e.contains(says), "{e}");
+            assert!(!e.contains("success") && !e.contains("secret"), "{e}");
+        }
+    }
+
+    /// 답은 바로 돌려주고, CLI가 그 뒤에 하던 일(로그인 갱신 등)은 끝나게 둔다
+    #[test]
+    fn the_cli_may_finish_after_answering() {
+        let d = TempDir::new("test").unwrap();
+        let p = d.path().join("claude");
+        let saved = d.path().join("saved");
+        std::fs::write(
+            &p,
+            format!(
+                "#!/bin/sh\ncat > /dev/null\necho '{}'\nsleep 1\necho more && ls . && echo ok > '{}'\n",
+                result(json!({"result": "답"})),
+                saved.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let t = Instant::now();
+        let raw = Cli::with(p, "default", Duration::from_secs(10))
+            .run(&Call {
+                system: "s".into(),
+                user: "u".into(),
+                schema: None,
+                search: false,
+            })
+            .unwrap();
+        assert_eq!(raw.text, "답");
+        assert!(
+            t.elapsed() < Duration::from_millis(900),
+            "답을 붙들지 않는다"
+        );
+        while !saved.exists() && t.elapsed() < Duration::from_secs(4) {
+            thread::sleep(Duration::from_millis(50));
+        }
+        assert!(saved.exists(), "뒤에 하던 일이 끊겼다");
     }
 
     /// 진짜 `claude` 명령으로 한 바퀴. 로그인한 CLI가 있어야 하므로 평소에는 돌지 않는다:

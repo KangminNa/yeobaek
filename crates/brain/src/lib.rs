@@ -134,6 +134,9 @@ pub enum BrainError {
     Malformed(String),
     /// 모델이 답하지 않기로 했다(stop_reason: refusal)
     Refused,
+    /// 사람이 고치거나 시간이 지나야 풀린다(Claude Code 로그인, 사용량 한도). 자동 수집을 잠시 멈췄다가 다시 해 본다.
+    /// 앱 밖에서 풀리므로(터미널에서 로그인) [`BrainError::Unauthorized`]처럼 계속 멈추면 앱이 풀린 줄 모른다
+    Blocked(String),
     Unavailable(String),
 }
 
@@ -145,6 +148,7 @@ impl fmt::Display for BrainError {
             BrainError::OverBudget => write!(f, "오늘 자동 수집 한도에 닿았습니다"),
             BrainError::Malformed(why) => write!(f, "답이 정해진 형식이 아니라 버렸습니다: {why}"),
             BrainError::Refused => write!(f, "모델이 이 요청에 답하지 않았습니다"),
+            BrainError::Blocked(why) => write!(f, "{why}"),
             BrainError::Unavailable(why) => write!(f, "두뇌를 쓸 수 없습니다: {why}"),
         }
     }
@@ -513,7 +517,8 @@ pub fn collect(
                     backed.push_str(&format!(" {} {}", s.quote, c.facts));
                     good.push(s);
                 }
-                Ok(_) => {}
+                // 같은 쪽의 다른 구절: 출처는 하나로 두되, 확인한 구절이니 숫자는 받친다
+                Ok(_) => backed.push_str(&format!(" {}", s.quote)),
                 Err(why) => failures.push(SourceFailure { url: s.url, why }),
             }
         }
@@ -998,6 +1003,55 @@ mod tests {
             }],
             next: None,
         }
+    }
+
+    /// "75도에서 52도로"처럼 앞뒤를 견준 카드는 한 쪽에서 구절 둘을 댄다
+    #[test]
+    fn a_second_quote_from_the_same_page_backs_its_numbers() {
+        struct Page;
+        impl SourceCheck for Page {
+            fn check(&self, _: &str, quote: &str) -> Result<(), String> {
+                if quote.contains("30") {
+                    return Err("원문에 없는 구절".into());
+                }
+                Ok(())
+            }
+        }
+        let url = "https://example.org/roof";
+        let mut two = card(
+            "검은 지붕은 75도, 흰 지붕은 52도였다.",
+            url,
+            "a black roof reached 75 degrees",
+        );
+        let mut second = two.sources[0].clone();
+        second.url = format!("{url}#white");
+        second.quote = "the white roof stayed at 52 degrees".into();
+        two.sources.push(second);
+        // 확인하지 못한 구절의 숫자는 받치지 않는다
+        let mut bad = two.clone();
+        bad.summary = "검은 지붕은 75도, 흰 지붕은 30도였다.".into();
+        bad.sources[1].quote = "the white roof stayed at 30 degrees".into();
+        let mut b = Canned(Collected {
+            cards: vec![two, bad],
+            seen: vec![url.into()],
+            ..Default::default()
+        });
+        let g = collect(
+            &mut b,
+            &CollectPacket::default(),
+            DRAFT,
+            &GuardConfig::default(),
+            &Page,
+        )
+        .unwrap();
+        assert_eq!(g.kept.len(), 1, "{:?}", g.dropped);
+        assert_eq!(g.kept[0].sources.len(), 1, "출처는 하나로 둔다");
+        assert_eq!(
+            g.dropped[0].1,
+            Dropped::Numbers {
+                missing: vec!["30".into()]
+            }
+        );
     }
 
     /// 10-2 기준: 논문 출처는 색인으로 확인(주소 꼴이 달라도 같은 논문), 철회 논문은 버림,
