@@ -249,6 +249,12 @@ pub(crate) async fn open_source(card: String, index: usize, app: AppHandle) -> R
     .await
 }
 
+/// 화면에 보인 검색어로 브라우저에 검색 결과를 연다. 사용자가 누를 때만 부른다
+#[tauri::command]
+pub(crate) async fn search_web(words: String, app: AppHandle) -> Result<(), String> {
+    aside(app, move |_| crate::open::search(&words)).await
+}
+
 #[tauri::command]
 pub(crate) fn save_purpose(
     kind: PurposeKind,

@@ -1,6 +1,7 @@
 // "곧 필요할 것" 시험: 두뇌가 예측한 다음 주제와 미리 찾은 카드는 접힌 채 보인다("모은 것"에는 없다).
 // 그 주제를 쓰기 시작하고 멈추면 앱이 적중으로 판정해 카드가 "모은 것"으로 옮겨 가고, 적중률이 보인다.
 // 멈춰 있을 때 수집이 끝나면 예측도 다시 읽는다. 주제와 카드 글은 HTML이 아니다.
+// 검색 단추는 누를 때만, 보이는 낱말만 앱에 넘긴다.
 // Tauri 백엔드는 가짜다. 실행: ui에서 `npm run dev`를 띄운 뒤 `node e2e/predict.cjs [스크린샷 경로]`.
 const assert = require('assert');
 const { start } = require('./lib/app.cjs');
@@ -31,6 +32,7 @@ const CARD = {
       };
     };
     window.__fake.install(async (cmd, args) => {
+      if (cmd === 'search_web' && window.__noBrowser) throw '브라우저를 열지 못했습니다';
       if (cmd === 'list_cards') return window.__state.cards;
       if (cmd === 'predictions_view') return window.__state.predictions;
       if (cmd === 'open_doc') return opened(args, { predictions: window.__state.predictions, text: '서론.' });
@@ -59,6 +61,19 @@ const CARD = {
   assert.match(await page.textContent('.prediction .card'), /arxiv\.org\/abs\/2104\.09864/);
   assert.strictEqual(await page.$('#predictions img, #predictions b, #predictions a'), null, '글은 HTML이 아니다');
   assert.strictEqual(await page.evaluate(() => window.__xss), undefined);
+  // 1-1) 검색 단추: 주제 낱말이 글자 그대로 간다. 누르기 전에는 가지 않고, 화면은 그대로다. 못 열면 알린다
+  const asked = () => page.evaluate(() => window.__calls.filter((c) => c.cmd === 'search_web').map((c) => c.args.words));
+  assert.deepStrictEqual(await asked(), []);
+  const url = page.url();
+  await page.click('.prediction .web-search');
+  assert.deepStrictEqual(await asked(), ['위치 인코딩 <b>굵게</b>']);
+  assert.strictEqual(page.url(), url);
+  await page.evaluate(() => {
+    window.__noBrowser = true;
+  });
+  await page.click('.prediction .web-search');
+  await page.waitForFunction(() => /브라우저를 열지 못했습니다/.test(document.getElementById('notice').textContent));
+
   if (process.argv[2]) await page.screenshot({ path: process.argv[2] });
 
   // 2) 그 주제를 쓰고 멈추면: 적중. 카드는 "모은 것"으로, 적중률이 보인다

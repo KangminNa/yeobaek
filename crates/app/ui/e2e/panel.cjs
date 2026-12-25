@@ -25,7 +25,7 @@ const LAYOUTS = {
         return window.__fake.opened(args, { text: '서론.', purpose: purpose(0, layouts.paper.map((n) => [n, ''])), now: now(0, []) });
       if (cmd === 'record_edits' && args.idle && window.__during) window.__emit('collected', window.__during);
       if (cmd === 'record_edits')
-        return { weight: 1, signals: 0, out_of_sync: false, now: args.idle ? now(32, ['모델', '인코딩']) : null, cards: args.idle ? [] : null };
+        return { weight: 1, signals: 0, out_of_sync: false, now: args.idle ? now(32, ['모델', '인코딩', '위치', '아래']) : null, cards: args.idle ? [] : null };
       if (cmd === 'save_purpose')
         return {
           purpose: { ...purpose(1, args.fields), kind: args.kind },
@@ -38,6 +38,7 @@ const LAYOUTS = {
   await page.goto('http://localhost:1420');
   await page.evaluate(() => window.yeobaek.openPath('/서재/글/첫 글/본문.txt'));
   assert.match(await page.textContent('#now'), /아직 없음/);
+  assert.strictEqual(await page.$('#now .web-search'), null, '초점이 없으면 검색 단추도 없다');
 
   // 1) 타이핑 중에는 패널이 한 번도 바뀌지 않는다(1초마다 편집은 앱으로 간다)
   await page.evaluate(() => {
@@ -61,10 +62,16 @@ const LAYOUTS = {
   await page.waitForTimeout(5200);
   assert.ok((await page.evaluate(() => window.__mutations)) > 0, '멈춘 뒤 패널이 바뀌어야 한다');
   const nowText = await page.textContent('#now');
-  assert.match(nowText, /모델 · 인코딩/);
+  assert.match(nowText, /모델 · 인코딩 · 위치 · 아래/);
   assert.match(nowText, /아마도 거의 확실히/);
   assert.match(nowText, /32자 씀/);
   assert.match(nowText, /목적 낱말 1\/3 나옴/);
+
+  // 2-1) 초점의 앞 낱말 셋으로 브라우저에서 검색한다. 누를 때만 간다
+  const asked = () => page.evaluate(() => window.__calls.filter((c) => c.cmd === 'search_web').map((c) => c.args.words));
+  assert.deepStrictEqual(await asked(), []);
+  await page.click('#now .web-search');
+  assert.deepStrictEqual(await asked(), ['모델 인코딩 위치']);
 
   // 3) 목적 고치기: 칸 채우기 → 소설로 바꿨다 논문으로 돌아와도 값 유지 → 저장. 종류 칸이 없던 예전 논문은 논문이 골라져 있다
   await page.click('#purpose-edit');

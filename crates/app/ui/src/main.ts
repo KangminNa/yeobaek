@@ -26,7 +26,7 @@ import { $, type Desk } from "./desk";
 import { applyEditor } from "./editor-style";
 import { aiMake, type Edit } from "./input";
 import { createLibrary } from "./library";
-import { purposeForm, renderCards, renderNow, renderPredictions, renderPurpose, sourceClick } from "./panel";
+import { purposeForm, renderCards, renderNow, renderPredictions, renderPurpose, searchClick, sourceClick } from "./panel";
 import { createReading } from "./reading";
 import { recorder } from "./recorder";
 import { createReview } from "./review";
@@ -608,8 +608,10 @@ window.addEventListener("resize", () => writer?.place());
 
 $("open").addEventListener("click", () => void openPicked());
 $("purpose-edit").addEventListener("click", editPurpose);
-// 카드의 출처: 브라우저로 열거나 주소를 복사한다
+// 카드의 출처: 브라우저로 열거나 주소를 복사한다. 검색 단추: 그 낱말로 브라우저에서 검색한다
 $("panel").addEventListener("click", (e) => {
+  const words = searchClick(e.target);
+  if (words) return void backend.searchWeb(words).catch((why) => notice(String(why)));
   const at = sourceClick(e.target);
   if (!at) return;
   if (at.copy) notice(copy(at.address) ? "주소를 복사했습니다" : "주소를 복사하지 못했습니다");

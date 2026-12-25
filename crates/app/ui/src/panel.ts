@@ -54,6 +54,24 @@ function words(ws: string[], empty: string): Child {
   return ws.length ? ws.join(" · ") : el("span", { class: "muted" }, empty);
 }
 
+/** 초점 낱말은 많이 나온 차례다. 다 넣으면 검색이 흐려져 앞의 것만 쓴다 */
+const SEARCH_WORDS = 3;
+
+/** 이 낱말로 브라우저에서 검색하는 단추. 누를 때만 나간다([`searchClick`]) */
+function searchButton(words: string): HTMLElement {
+  return el(
+    "button",
+    { type: "button", class: "link web-search", "data-words": words, title: `브라우저를 열어 구글에서 "${words}"을(를) 검색합니다` },
+    "브라우저에서 검색",
+  );
+}
+
+/** 누른 것이 검색 단추면 그 낱말 */
+export function searchClick(target: EventTarget | null): string | null {
+  const btn = target instanceof Element ? target.closest<HTMLElement>(".web-search") : null;
+  return btn?.dataset.words ?? null;
+}
+
 /** `last`는 지난 자동 수집의 결과 한 줄(없으면 빈 글) */
 export function renderNow(target: HTMLElement, now: Now, last = "") {
   const hes = now.hesitations.slice(0, 3).map((h) =>
@@ -82,7 +100,11 @@ export function renderNow(target: HTMLElement, now: Now, last = "") {
     el(
       "dl",
       {},
-      ...row("초점", words(now.focus, "아직 없음")),
+      ...row(
+        "초점",
+        words(now.focus, "아직 없음"),
+        now.focus.length ? el("div", {}, searchButton(now.focus.slice(0, SEARCH_WORDS).join(" "))) : null,
+      ),
       ...row("망설인 곳", hes.length ? el("ul", { class: "plain" }, ...hes) : el("span", { class: "muted" }, "없음")),
       ...row("목적과의 거리", ...purpose),
       ...row("오늘", `${n(now.today.typed)}자 씀 · 본문 ${n(now.today.doc_chars)}자`),
@@ -294,6 +316,7 @@ export function renderPredictions(target: HTMLElement, status: HTMLElement, v: P
           el("p", {}, el("strong", {}, p.topic)),
           el("p", { class: "muted" }, p.why),
           el("p", { class: "terms" }, ...p.terms.map((t) => el("span", { class: "kind" }, t))),
+          el("p", {}, searchButton(p.topic)),
           p.cards.length
             ? el(
                 "details",

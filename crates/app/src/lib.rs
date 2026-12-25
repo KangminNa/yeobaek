@@ -165,6 +165,7 @@ pub fn run() {
             commands::doc::save_purpose,
             commands::doc::list_cards,
             commands::doc::open_source,
+            commands::doc::search_web,
             commands::doc::restore_lost,
             commands::doc::drop_lost,
             commands::asking::chat_view,

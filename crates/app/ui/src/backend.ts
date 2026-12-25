@@ -522,6 +522,8 @@ export const restoreLost = (path: string) => invoke<number>("restore_lost", { pa
 export const dropLost = (path: string) => invoke<void>("drop_lost", { path });
 /** 카드의 `index`번째 출처를 브라우저로 연다 */
 export const openSource = (card: string, index: number) => invoke<void>("open_source", { card, index });
+/** 낱말로 브라우저에 검색 결과를 연다. 사용자가 누를 때만 부른다 */
+export const searchWeb = (words: string) => invoke<void>("search_web", { words });
 export const savePurpose = (kind: PurposeKind, fields: [string, string][]) =>
   invoke<{ purpose: PurposeView; status: Status }>("save_purpose", { kind, fields });
 export const initialPath = () => invoke<string | null>("initial_path");
