@@ -289,7 +289,7 @@ impl Session {
         // 다시 연 글이면 지난번 추천과 견준다
         if let Some((_, at, last)) = self.suggested()?.last() {
             let grown = self.human_chars().abs_diff(last.chars) >= SUGGEST_NEW_CHARS
-                || self.cards()?.len() > last.cards;
+                || self.gathered_count()? > last.cards;
             if !grown || clock.now_ms.saturating_sub(*at) < SUGGEST_GAP_MS {
                 return Ok(None);
             }
@@ -410,7 +410,7 @@ impl Session {
             req,
             of,
             chars: self.human_chars(),
-            cards: self.cards()?.len(),
+            cards: self.gathered_count()?,
         })
     }
 
@@ -1357,6 +1357,22 @@ mod tests {
             s.take_suggest(at(later), None).unwrap().is_none(),
             "그대로다"
         );
+        // 빗나간 예측의 카드가 "모은 것"에 나온 것은 새 자료가 아니다
+        let id = s.store.add_prediction(&Default::default()).unwrap();
+        assert!(s.store.resolve_prediction(id, "missed", 3).unwrap());
+        let card = |id: &str, reason: serde_json::Value| yeobaek_store::CardRow {
+            id: id.into(),
+            kind: "related".into(),
+            status: "new".into(),
+            sources: "[]".into(),
+            trigger_reason: reason.to_string(),
+            ..Default::default()
+        };
+        s.store
+            .add_card(&card("missed", serde_json::json!({ "predict": id })))
+            .unwrap();
+        assert_eq!(s.cards().unwrap().len(), 1);
+        assert!(s.take_suggest(at(later), None).unwrap().is_none());
         s.record(
             &[edit(3, 0, "", &"새로 쓴 글이다. ".repeat(30), Via::Type)],
             None,

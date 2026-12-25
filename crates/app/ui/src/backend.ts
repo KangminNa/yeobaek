@@ -91,8 +91,8 @@ export interface PredictView {
   open: PredictionView[];
   hits: number;
   missed: number;
-  /** 최근에 닫힌 예측, 최근 것부터 */
-  recent: { topic: string; hit: boolean; at: number }[];
+  /** 최근에 닫힌 예측, 최근 것부터. cards: 찾아 둔 카드 수 */
+  recent: { topic: string; hit: boolean; at: number; cards: number }[];
 }
 
 // 검토 보기(review.rs)

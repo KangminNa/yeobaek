@@ -4,11 +4,11 @@
 //!   예측한 주제를 위해 찾은 카드(`next`)는 그 예측에 묶인다. 앱은 예측마다 서재에서도 모델 없이 찾아 묶는다.
 //! - 묶인 카드는 "모은 것"에 바로 나오지 않고 패널 "곧 필요할 것"의 예측 아래에 접혀 있다.
 //!   사람이 그 주제를 쓰기 시작하면(새 문단에 주제 낱말) 적중이고, 카드는 "모은 것"으로 나온다.
-//!   새 문단이 여섯 지나도록 안 나오면 빗나감이고, 카드는 접힌 채 남는다.
+//!   새 문단이 여섯 지나도록 안 나오면 빗나감이고, 카드는 "모은 것" 맨 아래로 간다(찾은 자료를 버리지 않는다).
 //! - 판정은 모델 없이 멈출 때 한다(`core::predict`). 적중과 빗나감은 predictions 표와 이벤트에 남는다.
 //! - 대화·써줘 맥락에는 접힌 카드가 들어가지 않는다(패널 "모은 것"에 보이는 카드만 맥락이다).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -51,6 +51,8 @@ pub struct Resolved {
     pub topic: String,
     pub hit: bool,
     pub at: u64,
+    /// 이 주제로 찾아 둔 카드 수
+    pub cards: usize,
 }
 
 /// 카드가 묶인 예측 번호(계기의 `predict`)
@@ -62,16 +64,26 @@ pub(crate) fn predict_of(trigger_reason: &str) -> Option<i64> {
 }
 
 impl Session {
-    /// 적중하지 않은 예측(열림, 빗나감)의 번호. 여기 묶인 카드는 접혀 있다
-    pub(crate) fn folded(&self) -> Result<HashSet<i64>, String> {
-        Ok(self
+    /// "모은 것"의 카드를 둘로: (바로 모은 것과 적중한 예측의 것, 빗나간 예측의 것). 저마다 최근 것부터.
+    /// 열린 예측에 묶인 카드는 접혀 있어 빠진다
+    pub(crate) fn split_cards(&self) -> Result<(Vec<Card>, Vec<Card>), String> {
+        let status: HashMap<i64, String> = self
             .store
             .predictions()
             .map_err(err)?
             .into_iter()
-            .filter(|p| p.status != "hit")
-            .map(|p| p.id)
-            .collect())
+            .map(|p| (p.id, p.status))
+            .collect();
+        let (mut ready, mut missed) = (Vec::new(), Vec::new());
+        for c in self.all_cards()? {
+            let of = predict_of(&c.trigger_reason).and_then(|id| status.get(&id));
+            match of.map(String::as_str) {
+                Some("open") => {}
+                Some("missed") => missed.push(c),
+                _ => ready.push(c),
+            }
+        }
+        Ok((ready, missed))
     }
 
     /// 수집 결과의 예측을 넣는다. 같은 주제가 이미 열려 있으면 그 번호를 쓴다.
@@ -218,6 +230,10 @@ impl Session {
                     topic: p.topic.clone(),
                     hit: p.status == "hit",
                     at: p.resolved_at.unwrap_or(p.at),
+                    cards: cards
+                        .iter()
+                        .filter(|c| predict_of(&c.trigger_reason) == Some(p.id))
+                        .count(),
                 })
                 .collect(),
         })
@@ -283,7 +299,7 @@ mod tests {
     }
 
     #[test]
-    fn prediction_misses_after_six_paragraphs_and_its_cards_stay_folded() {
+    fn prediction_misses_after_six_paragraphs_and_its_cards_go_last() {
         let mut s = session("서론이다.");
         let ids = s
             .add_predictions(
@@ -297,6 +313,7 @@ mod tests {
         s.store
             .add_card(&yeobaek_store::CardRow {
                 id: "c1".into(),
+                created_at: 5,
                 kind: "related".into(),
                 status: "new".into(),
                 sources: "[]".into(),
@@ -304,7 +321,19 @@ mod tests {
                 ..Default::default()
             })
             .unwrap();
-        assert!(s.cards().unwrap().is_empty());
+        // 그보다 먼저 바로 모은 카드
+        s.store
+            .add_card(&yeobaek_store::CardRow {
+                id: "c0".into(),
+                kind: "related".into(),
+                status: "new".into(),
+                sources: "[]".into(),
+                trigger_reason: "{}".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        let ids = |cards: Vec<Card>| cards.into_iter().map(|c| c.id).collect::<Vec<_>>();
+        assert_eq!(ids(s.cards().unwrap()), ["c0"]);
         for i in 0..7 {
             type_at_end(&mut s, 10 + i, &format!("\n\n다른 이야기 {i}번."));
         }
@@ -312,7 +341,13 @@ mod tests {
         let pv = st.predictions.unwrap();
         assert_eq!((pv.hits, pv.missed), (0, 1));
         assert!(!pv.recent[0].hit);
-        assert!(st.cards.unwrap().is_empty(), "빗나간 예측의 카드는 접힌 채");
+        assert_eq!(pv.recent[0].cards, 1);
+        assert_eq!(
+            ids(st.cards.unwrap()),
+            ["c0", "c1"],
+            "빗나간 예측의 카드는 새것이어도 맨 아래"
+        );
+        assert_eq!(s.gathered_count().unwrap(), 1, "새로 모은 카드는 아니다");
         assert_eq!(s.store.event_count(kind::PREDICTION_MISSED).unwrap(), 1);
     }
 

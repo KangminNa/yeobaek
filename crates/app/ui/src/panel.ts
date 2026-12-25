@@ -306,6 +306,7 @@ export function renderPredictions(target: HTMLElement, status: HTMLElement, v: P
   if (judged) parts.push(`지난 예측 적중 ${v.hits}/${judged}`);
   const last = v.recent[0];
   if (last) parts.push(`최근: ${last.topic} ${last.hit ? "적중" : "빗나감"}`);
+  if (last && !last.hit && last.cards) parts.push(`찾아 둔 자료 ${last.cards}개는 "모은 것" 맨 아래로 옮겼습니다`);
   status.textContent = parts.join(" · ");
   if (v.open.length === 0) {
     target.replaceChildren(

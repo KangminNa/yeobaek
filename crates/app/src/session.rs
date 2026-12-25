@@ -758,17 +758,17 @@ impl Session {
         Ok(added)
     }
 
-    /// "모은 것"의 카드, 최근 것부터. 맞지 않은 예측에 묶인 카드(접어 둔 것)는 빠진다
+    /// "모은 것"의 카드, 최근 것부터. 빗나간 예측에 묶인 카드는 맨 뒤에 둔다
+    /// (맥락에 넣는 앞의 몇 장을 차지하지 않게). 열린 예측에 묶인 카드(접어 둔 것)는 빠진다
     pub fn cards(&self) -> Result<Vec<Card>, String> {
-        let folded = self.folded()?;
-        Ok(self
-            .all_cards()?
-            .into_iter()
-            .filter(|c| {
-                !crate::predict::predict_of(&c.trigger_reason)
-                    .is_some_and(|id| folded.contains(&id))
-            })
-            .collect())
+        let (mut cards, missed) = self.split_cards()?;
+        cards.extend(missed);
+        Ok(cards)
+    }
+
+    /// 지금 글을 위해 모은 카드 수. 빗나간 예측의 카드가 "모은 것"에 나온 것은 새 자료가 아니다
+    pub(crate) fn gathered_count(&self) -> Result<usize, String> {
+        Ok(self.split_cards()?.0.len())
     }
 
     /// 카드 하나의 `index`번째(0부터) 출처 주소. 접어 둔 카드도 본다

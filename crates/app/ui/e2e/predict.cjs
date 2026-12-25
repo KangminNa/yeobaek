@@ -28,7 +28,7 @@ const CARD = {
     window.__hit = () => {
       window.__state = {
         cards: [card],
-        predictions: { open: [], hits: 1, missed: 1, recent: [{ topic: '위치 인코딩', hit: true, at: 2 }, { topic: '평가 방법', hit: false, at: 1 }] },
+        predictions: { open: [], hits: 1, missed: 1, recent: [{ topic: '위치 인코딩', hit: true, at: 2, cards: 1 }, { topic: '평가 방법', hit: false, at: 1, cards: 0 }] },
       };
     };
     window.__fake.install(async (cmd, args) => {
@@ -97,6 +97,14 @@ const CARD = {
   assert.strictEqual(await calls('predictions_view'), before + 1);
   assert.match(await page.textContent('.prediction'), /평가 지표/);
   assert.match(await page.textContent('.prediction'), /아직 찾은 자료가 없습니다/);
+
+  // 4) 빗나가면 찾아 둔 자료가 어디로 갔는지 말한다
+  await page.evaluate(() => {
+    window.__state.predictions = { open: [], hits: 1, missed: 2, recent: [{ topic: '평가 지표', hit: false, at: 4, cards: 2 }] };
+    window.__emit('collected', { added: 0, error: null });
+  });
+  await page.waitForFunction(() => /평가 지표 빗나감/.test(document.getElementById('predict-status').textContent));
+  assert.strictEqual(await page.textContent('#predict-status'), '지난 예측 적중 1/3 · 최근: 평가 지표 빗나감 · 찾아 둔 자료 2개는 "모은 것" 맨 아래로 옮겼습니다');
 
   await browser.close();
   console.log('ALL OK');
