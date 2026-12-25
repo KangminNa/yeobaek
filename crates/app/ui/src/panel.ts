@@ -36,7 +36,15 @@ const GATE_TEXT: Record<Gate, string> = {
   weight: "신호가 더 쌓이길",
   idle: "입력이 멈추길",
   cooldown: "직전 수집 뒤 쉬는 중",
+  text: "새로 쓴 글이 더 모이길",
 };
+
+/** 자동 수집이 쉬는 까닭을 사람 말로 */
+function holdText(why: string): string {
+  if (why === "busy") return "자료를 찾는 중입니다. 1분 넘게 걸릴 수 있습니다";
+  if (why === "over_budget") return "오늘 저절로 찾을 몫을 다 써서 쉽니다. 대화와 써줘는 됩니다";
+  return `멈춤: ${why.replace(/^stopped: /, "")}`;
+}
 
 function row(label: string, ...value: Child[]): HTMLElement[] {
   return [el("dt", {}, label), el("dd", {}, ...value)];
@@ -46,7 +54,8 @@ function words(ws: string[], empty: string): Child {
   return ws.length ? ws.join(" · ") : el("span", { class: "muted" }, empty);
 }
 
-export function renderNow(target: HTMLElement, now: Now) {
+/** `last`는 지난 자동 수집의 결과 한 줄(없으면 빈 글) */
+export function renderNow(target: HTMLElement, now: Now, last = "") {
   const hes = now.hesitations.slice(0, 3).map((h) =>
     el(
       "li",
@@ -80,7 +89,12 @@ export function renderNow(target: HTMLElement, now: Now) {
       ...row(
         "다음 수집",
         `무게 ${nx.weight.toFixed(1)} / ${nx.threshold}`,
-        waiting ? el("div", { class: "muted" }, `기다리는 것: ${waiting}`) : null,
+        nx.hold
+          ? el("div", { class: nx.hold === "busy" ? "muted" : "warn" }, holdText(nx.hold))
+          : waiting
+            ? el("div", { class: "muted" }, `기다리는 것: ${waiting}`)
+            : null,
+        last && !nx.hold?.startsWith("stopped") && nx.hold !== "busy" ? el("div", { class: "muted" }, last) : null,
       ),
     ),
   );

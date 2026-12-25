@@ -23,6 +23,8 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
+use std::panic::{AssertUnwindSafe, catch_unwind};
+
 use tauri::{Manager, RunEvent, WindowEvent};
 use yeobaek_brain::config;
 use yeobaek_brain::keys::OsKeychain;
@@ -119,7 +121,8 @@ pub fn run() {
             std::thread::spawn(move || {
                 loop {
                     std::thread::sleep(FEED_TICK);
-                    poll_feeds(&handle);
+                    // 한 번 넘어져도 다음 1분에 다시 본다
+                    let _ = catch_unwind(AssertUnwindSafe(|| poll_feeds(&handle)));
                 }
             });
             // 서재를 뒤에서 훑는다(처음이면 전부, 다음부터는 바뀐 파일만)

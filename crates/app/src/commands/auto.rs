@@ -1,7 +1,7 @@
 //! 저절로 하는 일: 수집, 검토, 추천([`spawn_job`])과 계속 가져오기. 켜고 끄는 명령과 결과를 보는 명령도 여기 있다.
 //! 세션 잠금 밖에서 돌고, 끝나면 화면에 알린다(`collected`, `reviewed`, `suggested`).
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 
 use serde::Serialize;
@@ -22,6 +22,10 @@ pub(crate) struct CollectedNote {
     added: usize,
     /// 사용자가 알아야 할 실패(연결 끊김 등). 출처가 확인되지 않아 버린 카드는 여기 오지 않는다
     error: Option<String>,
+    /// 어느 글의 일이었나. 그사이 다른 글을 열었으면 화면은 결과를 말하지 않는다. 새 글(RSS)이면 비어 있다
+    path: Option<PathBuf>,
+    /// 자동 수집이 지금 쉬는 까닭("다음 수집" 줄)
+    hold: Option<String>,
 }
 
 /// 때가 된 자료원에서 새 글을 가져온다. 새 글이 있으면 지금 글과 견주어 카드로 만들고 화면에 알린다
@@ -44,7 +48,15 @@ pub(crate) fn poll_feeds(app: &AppHandle) {
     if let Ok(added) = added
         && added > 0
     {
-        let _ = app.emit("collected", CollectedNote { added, error: None });
+        let _ = app.emit(
+            "collected",
+            CollectedNote {
+                added,
+                error: None,
+                path: None,
+                hold: state.collector.hold(Job::Collect, &today()),
+            },
+        );
     }
 }
 
@@ -90,7 +102,7 @@ pub(crate) fn set_suggesting(on: bool, state: State<'_, AppState>) -> Result<(),
 }
 
 pub(crate) fn spawn_suggest(app: AppHandle, p: suggest::PendingSuggest) {
-    spawn_job(app, Job::Suggest, move |state| {
+    spawn_job(app, Job::Suggest, p.path.clone(), move |state| {
         let result = state.collector.suggest(&p.req, &today());
         let added = with_same(state, &p.path, "추천을", |s| {
             s.finish_suggest(&p, &result, None, now_ms())
@@ -131,7 +143,7 @@ pub(crate) fn review_view(state: State<'_, AppState>) -> Result<ReviewView, Stri
 }
 
 pub(crate) fn spawn_review(app: AppHandle, p: PendingReview) {
-    spawn_job(app, Job::Review, move |state| {
+    spawn_job(app, Job::Review, p.path.clone(), move |state| {
         let result = state.collector.review(&p.req, &today());
         let added = with_same(state, &p.path, "검토를", |s| {
             s.add_review(&p, &result, now_ms())
@@ -142,7 +154,7 @@ pub(crate) fn spawn_review(app: AppHandle, p: PendingReview) {
 }
 
 pub(crate) fn spawn_collect(app: AppHandle, p: Pending) {
-    spawn_job(app, Job::Collect, move |state| {
+    spawn_job(app, Job::Collect, p.path.clone(), move |state| {
         let result = state.collector.run(&p, &today());
         let (mut added, due) = with_same(state, &p.path, "카드를", |s| {
             let added = s.add_gathered(&p, &result, now_ms())?;
@@ -163,6 +175,7 @@ pub(crate) fn spawn_collect(app: AppHandle, p: Pending) {
 fn spawn_job(
     app: AppHandle,
     job: Job,
+    path: PathBuf,
     f: impl FnOnce(&AppState) -> (usize, Option<BrainError>) + Send + 'static,
 ) {
     if !app.state::<AppState>().collector.start(job) {
@@ -178,7 +191,13 @@ fn spawn_job(
             Job::Suggest => ("suggested", "쓸거리 추천"),
         };
         let error = error.map(|e| format!("{name}: {e}"));
-        let _ = app.emit(event, CollectedNote { added, error });
+        let note = CollectedNote {
+            added,
+            error,
+            path: Some(path),
+            hold: state.collector.hold(Job::Collect, &today()),
+        };
+        let _ = app.emit(event, note);
     });
 }
 

@@ -72,6 +72,13 @@ struct DeleteRun {
     pos: usize,
 }
 
+impl DeleteRun {
+    /// 이어서 지우는 것인가: 바로 앞(Backspace)이나 바로 뒤(Delete)
+    fn continues(&self, e: &Edit) -> bool {
+        !e.deleted.is_empty() && (e.pos == self.pos || e.pos + utf16_len(&e.deleted) == self.pos)
+    }
+}
+
 /// 본문 사본과 지우기 구간을 들고 신호를 만든다
 #[derive(Debug, Clone)]
 pub struct Tracker {
@@ -87,8 +94,11 @@ pub struct Tracker {
 pub struct Hesitation {
     pub at_ms: u64,
     pub deleted: String,
-    /// 지운 자리를 담은 지금 문장. 비어 있을 수 있다(지운 뒤 아직 안 씀)
+    /// 지운 자리를 담은 지금 문장. 비어 있을 수 있다(지운 뒤 아직 안 씀). 멈출 때마다 본문에서 다시 읽는다
     pub sentence: String,
+    /// 지운 자리(UTF-16). 편집마다 따라 옮긴다
+    #[serde(skip)]
+    pub pos: usize,
 }
 
 impl Tracker {
@@ -117,6 +127,15 @@ impl Tracker {
         if drifted {
             self.doc = doc.to_string();
             self.run = None;
+            // 자리를 잃었다. 그 문장이 남아 있으면 거기로, 없으면 잊는다
+            self.hesitations
+                .retain_mut(|h| match self.doc.find(&h.sentence) {
+                    Some(at) if !h.sentence.is_empty() => {
+                        h.pos = utf16_len(&self.doc[..at]);
+                        true
+                    }
+                    _ => false,
+                });
         }
         drifted
     }
@@ -145,6 +164,14 @@ impl Tracker {
             return Err(OutOfSync { pos: e.pos });
         }
         self.doc.replace_range(start..end, &e.inserted);
+        for h in &mut self.hesitations {
+            h.pos = moved(h.pos, e);
+        }
+        if let Some(run) = &mut self.run
+            && !(human && run.continues(e))
+        {
+            run.pos = moved(run.pos, e); // 다른 곳을 고쳤다. 곧 닫히지만 자리는 맞아야 한다
+        }
 
         if !human {
             out.extend(self.close_run());
@@ -166,7 +193,12 @@ impl Tracker {
 
     /// 입력이 멈췄다. 이어서 지우던 구간을 닫는다
     pub fn idle(&mut self) -> Vec<Signal> {
-        self.close_run().into_iter().collect()
+        let out = self.close_run().into_iter().collect();
+        // 토막이나 이미 지운 문장이 남지 않게
+        for h in &mut self.hesitations {
+            h.sentence = sentence_at(&self.doc, h.pos);
+        }
+        out
     }
 
     fn extend_run(&mut self, e: &Edit, out: &mut Vec<Signal>) {
@@ -196,13 +228,12 @@ impl Tracker {
         if char_len(&text) < self.weights.deleted_min_chars {
             return None;
         }
-        let sentence = byte_at(&self.doc, run.pos)
-            .map(|b| sentence_around(&self.doc, b))
-            .unwrap_or_default();
+        let sentence = sentence_at(&self.doc, run.pos);
         self.hesitations.push(Hesitation {
             at_ms: self.last_at.unwrap_or(0),
             deleted: text.clone(),
             sentence,
+            pos: run.pos,
         });
         if self.hesitations.len() > MAX_HESITATIONS {
             self.hesitations.remove(0);
@@ -220,6 +251,25 @@ fn ends_paragraph(before: &str) -> bool {
         && lines[0].trim().is_empty()
         && lines[1].trim().is_empty()
         && !lines[2].trim().is_empty()
+}
+
+/// 편집 뒤에 그 자리가 간 곳. 지워진 가운데였으면 지운 곳의 시작
+fn moved(pos: usize, e: &Edit) -> usize {
+    let end = e.pos + utf16_len(&e.deleted);
+    if pos <= e.pos {
+        pos
+    } else if pos >= end {
+        pos - end + e.pos + utf16_len(&e.inserted)
+    } else {
+        e.pos
+    }
+}
+
+/// 그 자리(UTF-16)를 담은 지금 문장
+pub fn sentence_at(doc: &str, pos16: usize) -> String {
+    byte_at(doc, pos16)
+        .map(|b| sentence_around(doc, b))
+        .unwrap_or_default()
 }
 
 /// UTF-16 위치를 바이트 위치로. 글자 가운데를 가리키면 `None`
@@ -419,5 +469,66 @@ mod tests {
         assert!(!t.resync("가"));
         assert!(t.resync("가나"));
         assert_eq!(t.doc(), "가나");
+    }
+
+    /// 문장 전체를 지우고 새로 쓴다. 굳은 토막("데")이 아니라 지금 문장이 남는다
+    #[test]
+    fn hesitations_follow_the_text_until_the_next_pause() {
+        let mut t = tracker("사람이 줄었다. ");
+        let old = "아마 일정 탓일 것이다.";
+        t.apply(&typed(0, 9, old)).unwrap();
+        backspace_all(&mut t, 10, 9 + utf16_len(old), old);
+        for (i, c) in "데이터의 자리 때문이다.".chars().enumerate() {
+            t.apply(&typed(30 + i as u64, 9 + i, &c.to_string()))
+                .unwrap();
+        }
+        t.idle();
+        assert_eq!(t.hesitations()[0].sentence, "데이터의 자리 때문이다.");
+        // 앞에 글이 들어와도 따라간다(이모지는 2칸)
+        t.apply(&typed(60, 0, "😀 첫 줄.\n\n")).unwrap();
+        t.idle();
+        assert_eq!(t.hesitations()[0].sentence, "데이터의 자리 때문이다.");
+        // 그 문장까지 지우면 지운 문장은 남지 않는다
+        let at = t.hesitations()[0].pos;
+        t.apply(&deleted(70, at, "데이터의 자리 때문이다."))
+            .unwrap();
+        t.idle();
+        assert!(
+            t.hesitations()
+                .iter()
+                .all(|h| !h.sentence.contains("데이터"))
+        );
+        // 되돌리면 다시 그 문장이다
+        t.apply(&Edit {
+            via: Via::Undo,
+            ..typed(80, at, "데이터의 자리 때문이다.")
+        })
+        .unwrap();
+        t.idle();
+        assert_eq!(t.hesitations()[0].sentence, "데이터의 자리 때문이다.");
+    }
+
+    #[test]
+    fn deleting_then_editing_above_keeps_the_place() {
+        let phrase = "아마도 그럴 것이다";
+        let mut t = tracker(&format!("첫 줄.\n둘째 문장은 여기 {phrase}"));
+        let end = utf16_len(t.doc());
+        backspace_all(&mut t, 0, end, phrase);
+        t.apply(&typed(20, 0, "더 긴 앞 문장이 들어왔다. "))
+            .unwrap();
+        assert_eq!(t.hesitations()[0].sentence, "둘째 문장은 여기");
+        t.idle();
+        assert_eq!(t.hesitations()[0].sentence, "둘째 문장은 여기");
+    }
+
+    #[test]
+    fn resync_forgets_places_it_cannot_find() {
+        let mut t = tracker("남는 문장 아마도 그럴 것이다. 끝.");
+        t.apply(&deleted(0, 5, " 아마도 그럴 것이다")).unwrap();
+        t.idle();
+        t.resync("앞에 더한 줄.\n남는 문장. 끝.");
+        assert_eq!(t.hesitations()[0].pos, 9);
+        t.resync("모두 다른 글");
+        assert!(t.hesitations().is_empty());
     }
 }

@@ -244,7 +244,8 @@ fn decode_entities(s: &str) -> String {
     while let Some(amp) = rest.find('&') {
         out.push_str(&rest[..amp]);
         rest = &rest[amp..];
-        let Some(semi) = rest[..rest.len().min(12)].find(';') else {
+        // 바이트로 찾는다. 글을 12바이트에서 자르면 한글 가운데일 수 있다
+        let Some(semi) = rest.bytes().take(12).position(|b| b == b';') else {
             out.push('&');
             rest = &rest[1..];
             continue;
@@ -477,5 +478,25 @@ pub(crate) mod tests {
             decode_entities("a&#44;b&#x2C;c&unknown;d & e"),
             "a,b,c&unknown;d & e"
         );
+    }
+
+    #[test]
+    fn entities_next_to_korean_do_not_panic() {
+        for (html, text) in [
+            ("R&amp;D 투자를 늘렸다", "R&D 투자를 늘렸다"),
+            ("R&D 투자를 늘렸다", "R&D 투자를 늘렸다"),
+            ("&#39;한국어&#39;는", "'한국어'는"),
+            ("&ldquo;한국어 자료", "&ldquo;한국어 자료"),
+            ("초&middot;중학교", "초&middot;중학교"),
+            ("&copy; 한국방송공사", "&copy; 한국방송공사"),
+            ("가나&", "가나&"),
+            ("&가나다라마바사;", "&가나다라마바사;"),
+        ] {
+            assert_eq!(decode_entities(html), text);
+        }
+        // 글자가 어디에 놓이든
+        for n in 0..14 {
+            decode_entities(&format!("&{}한국어 자료", "a".repeat(n)));
+        }
     }
 }

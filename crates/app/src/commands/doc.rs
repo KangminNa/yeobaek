@@ -78,7 +78,10 @@ pub(crate) fn open_doc(
             path: path.display().to_string(),
             text,
             purpose: session.purpose_view()?,
-            now: session.now(c)?,
+            now: with_hold(
+                session.now(c)?,
+                state.collector.hold(Job::Collect, &today()),
+            ),
             cards: session.cards()?,
             chat: session.chat_view(None, c)?,
         };
@@ -120,6 +123,12 @@ pub(crate) fn record_edits(
     done
 }
 
+/// "다음 수집" 줄에 자동 수집이 쉬는 까닭을 싣는다
+fn with_hold(mut now: Now, hold: Option<String>) -> Now {
+    now.next.hold = hold;
+    now
+}
+
 fn record_and_start(
     edits: &[Edit],
     idle: bool,
@@ -130,15 +139,17 @@ fn record_and_start(
     let c = clock();
     let (mut status, pending, due, review, suggest) = with_doc(state, path, |s| {
         let mut status = s.record(edits, idle.then_some(c))?;
-        let pending = if idle {
-            s.take_collect(c, state.collector.hold(Job::Collect, &today()))?
-        } else {
-            None
-        };
-        if pending.is_some() {
-            // 방금 보냈으니 "다음 수집"은 비운 무게와 대기 시간으로 다시 센다
-            status.weight = 0.0;
-            status.now = Some(s.now(c)?);
+        let mut pending = None;
+        if idle {
+            let mut hold = state.collector.hold(Job::Collect, &today());
+            pending = s.take_collect(c, hold.clone())?;
+            if pending.is_some() {
+                // 방금 보냈으니 "다음 수집"은 비운 무게와 대기 시간으로 다시 센다
+                status.weight = 0.0;
+                status.now = Some(s.now(c)?);
+                hold = Some("busy".into());
+            }
+            status.now = status.now.map(|now| with_hold(now, hold));
         }
         let review = if idle {
             s.take_review(c, state.collector.hold(Job::Review, &today()), false)?
@@ -231,7 +242,9 @@ pub(crate) fn save_purpose(
     state: State<'_, AppState>,
 ) -> Result<PurposeSaved, String> {
     with_session(&state, |s| {
-        let (purpose, status) = s.save_purpose(kind, &fields, clock())?;
+        let (purpose, mut status) = s.save_purpose(kind, &fields, clock())?;
+        let hold = state.collector.hold(Job::Collect, &today());
+        status.now = status.now.map(|now| with_hold(now, hold));
         Ok(PurposeSaved { purpose, status })
     })
 }

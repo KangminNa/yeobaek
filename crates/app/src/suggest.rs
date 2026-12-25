@@ -40,7 +40,7 @@ const CARDS: usize = 12;
 const PARAGRAPHS: usize = 120;
 /// 마지막 문단 이만큼은 길게, 그 앞은 무엇을 썼는지만 알게 짧게 보낸다
 const FULL_PARAGRAPHS: usize = 30;
-const FULL_CHARS: usize = 600;
+pub(crate) const FULL_CHARS: usize = 600;
 /// 지금 머무는 문단은 추천 글이 그 끝에 이어지므로 더 길게
 const HERE_CHARS: usize = 1_500;
 /// 머무는 문단의 앞뒤 이만큼은 긴 글의 앞쪽이라도 길게 보낸다
@@ -261,7 +261,7 @@ impl Session {
     }
 
     /// 사람이 쓴 글자 수. 화면의 "본문 n자"처럼 띄어쓰기도 센다. AI가 쓴 곳은 가려져서 한 칸으로 줄어든다
-    fn human_chars(&self) -> usize {
+    pub(crate) fn human_chars(&self) -> usize {
         char_len(&one_line(&self.human_doc()))
     }
 
@@ -439,10 +439,10 @@ impl Session {
         for p in self.store.pins().map_err(err)? {
             out.push(m(MaterialKind::Pin, "", cut(&p, FULL_CHARS)));
         }
-        // 머무는 문단: 커서가 있는 문단. 빈 줄이나 블록 자리면 바로 위, 위에 없으면 첫 문단.
+        // 머무는 문단: 커서가 있는 문단([`place::here`]).
         // 커서를 모르면 마지막으로 고친 자리, 아직 안 썼으면 마지막 문단
         let at = cursor.or(self.last_edit).unwrap_or(usize::MAX);
-        let here = pieces.iter().rposition(|p| p.range[0] <= at).unwrap_or(0);
+        let here = place::here(pieces, at);
         for (i, p) in pieces.iter().enumerate() {
             let near = here.abs_diff(i) <= NEAR;
             let left = pieces.len() - i;

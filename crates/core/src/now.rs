@@ -70,6 +70,8 @@ pub struct Next {
     pub weight: f32,
     pub threshold: f32,
     pub waiting_on: Vec<Gate>,
+    /// 조건과 상관없이 쉬는 까닭(도는 중, 하루 한도, 멈춤). 두뇌 쪽을 아는 앱이 채운다
+    pub hold: Option<String>,
 }
 
 pub struct Input<'a> {
@@ -97,6 +99,7 @@ pub fn compute(i: &Input) -> Now {
             weight: i.decision.weight,
             threshold: i.threshold,
             waiting_on: i.decision.waiting_on.clone(),
+            hold: None,
         },
     }
 }
@@ -157,6 +160,7 @@ mod tests {
         let st = TriggerState {
             weight: 3.0,
             last_input_ms: Some(0),
+            chars: 150,
             ..Default::default()
         };
         let d = decide(&TriggerConfig::default(), &st, 10_000);

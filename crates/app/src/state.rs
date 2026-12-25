@@ -1,5 +1,6 @@
 //! 앱이 드는 상태와, 명령들이 함께 쓰는 도우미: 열린 글 빌리기, 따로 돌리기, 시각, 역할별 두뇌([`Lane`]).
 
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::sync::{Arc, Mutex};
@@ -71,6 +72,25 @@ impl AppState {
     }
 }
 
+/// 두뇌를 부르다 앱 안에서 패닉이 나면 그 호출만 실패로 바꾼다. 그냥 두면 연결 잠금이 오염되어
+/// 앱을 다시 켤 때까지 모든 호출이 실패하고, 하던 일은 끝났다는 표시를 남기지 못한다.
+/// 어디까지 바뀌었는지 모르는 연결은 버린다(다음에 새로 만든다)
+pub(crate) fn guarded<C, T>(
+    connection: &mut Option<C>,
+    f: impl FnOnce(&mut C) -> Result<T, BrainError>,
+) -> Result<T, BrainError> {
+    let c = connection.as_mut().expect("연결했다");
+    match catch_unwind(AssertUnwindSafe(|| f(c))) {
+        Ok(result) => result,
+        Err(_) => {
+            *connection = None;
+            Err(BrainError::Unavailable(
+                "앱 안에서 문제가 생겨 이번 일은 하지 못했습니다".into(),
+            ))
+        }
+    }
+}
+
 /// 역할 하나의 두뇌(대화, 써줘, 추천). 역할마다 따로 둔다(수집이나 써줘가 오래 걸려도 대화는 기다리지 않게).
 /// 처음 부를 때 연결한다. 사용량은 답과 함께 글별 기록에 남기므로(`finish_ask`, `finish_make`) 여기서는 버린다
 pub(crate) struct Lane {
@@ -121,7 +141,7 @@ impl Lane {
             *guard = None;
             *guard = Some((Proxy::connect_role(&models, self.role)?, version));
         }
-        f(&mut guard.as_mut().expect("방금 넣었다").0)
+        guarded(&mut guard, |c| f(&mut c.0))
     }
 
     pub(crate) fn ask(&self, req: &AskRequest) -> Result<Routed, BrainError> {

@@ -24,7 +24,7 @@ function fake() {
     focus: [], hesitations: [],
     purpose: { has_topic: false, covered: [], missing: [], avoided: [] },
     today: { typed: 0, doc_chars: 3 },
-    next: { weight: 0, threshold: 5, waiting_on: ['weight'] },
+    next: { weight: 0, threshold: 5, waiting_on: ['weight'], hold: null },
   };
   // 진짜 창에서는 대화상자 플러그인이 confirm을 약속(Promise)으로 바꿔 놓아 그냥 부르면 늘 참이다. 쓰면 시험이 넘어지게 한다
   window.confirm = () => { throw new Error('confirm()은 앱에서 쓸 수 없다. backend.askUnsaved를 쓴다'); };

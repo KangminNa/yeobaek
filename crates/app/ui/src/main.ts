@@ -78,6 +78,16 @@ function takeNotice(): string {
   return s;
 }
 
+/** 정보 칸 "지금"에 그린 것과, 지난 자동 수집의 결과 한 줄 */
+let nowShown: backend.Now | null = null;
+let lastCollect = "";
+/** 마지막으로 온 수집 알림. 편집을 기록하는 사이에 왔으면 그 답의 "찾는 중"은 이미 지난 것이다 */
+let collected: { seq: number; hold: string | null } = { seq: 0, hold: null };
+function showNow(now: backend.Now) {
+  nowShown = now;
+  renderNow($("now"), now, lastCollect);
+}
+
 const isIdle = () => queue.length === 0 && Date.now() - lastInput >= IDLE_MS;
 
 /** 쓰는 중에 온 옆 칸의 그림 */
@@ -262,6 +272,7 @@ async function send(idleAt: number | null) {
   const path = docPath;
   let batch = queue;
   queue = [];
+  const seen = collected.seq;
   try {
     const st = await backend.recordEdits(batch, idleAt !== null, path);
     batch = [];
@@ -278,7 +289,10 @@ async function send(idleAt: number | null) {
       await backend.resync(view.state.doc.toString(), path);
     }
     if (path !== docPath) return; // 그사이 다른 글을 열었다
-    if (st.now) renderNow($("now"), st.now);
+    if (st.now) {
+      if (collected.seq !== seen) st.now.next.hold = collected.hold;
+      showNow(st.now);
+    }
     if (st.cards) renderCards($("cards"), st.cards);
     if (st.predictions) renderPredictions($("predictions"), $("predict-status"), st.predictions);
     if (idleAt !== null) blocks.settle();
@@ -349,7 +363,8 @@ async function openPath(path: string) {
     blocks.load(doc.blocks);
     $("title").textContent = doc.path;
     setDirty(false);
-    renderNow($("now"), doc.now);
+    lastCollect = "";
+    showNow(doc.now);
     renderCards($("cards"), doc.cards);
     renderPredictions($("predictions"), $("predict-status"), doc.predictions);
     showPurpose(doc.purpose);
@@ -394,7 +409,7 @@ function editPurpose() {
         try {
           const saved = await backend.savePurpose(kind, fields);
           purpose = saved.purpose;
-          if (saved.status.now) renderNow($("now"), saved.status.now);
+          if (saved.status.now) showNow(saved.status.now);
           back();
           void reading.refresh(); // 목적 칸이 바뀌었다
           void suggest.refresh(); // 목적이 생겼으면 이제 추천할 수 있다
@@ -485,10 +500,19 @@ function notice(s: string) {
   $("notice").textContent = s;
 }
 
+function collectResult(note: backend.CollectedNote): string {
+  if (note.error) return `지난 수집은 실패했습니다. ${note.error.replace(/^자동 수집: /, "")}`;
+  return note.added > 0 ? `지난 수집: 자료 ${note.added}개를 더했습니다` : "지난 수집: 새로 더할 자료가 없었습니다";
+}
+
 void backend
   .onCollected(async (note) => {
     if (note.error) pendingNotice = note.error;
+    collected = { seq: collected.seq + 1, hold: note.hold };
+    if (nowShown) nowShown.next.hold = note.hold;
+    if (note.path && note.path === docPath) lastCollect = collectResult(note);
     if (!opened || !isIdle()) return; // 다음 멈춤에 record_edits가 카드를 함께 돌려준다
+    if (nowShown) showNow(nowShown);
     try {
       renderCards($("cards"), await backend.listCards());
       renderPredictions($("predictions"), $("predict-status"), await backend.predictionsView());

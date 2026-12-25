@@ -39,6 +39,11 @@ pub(crate) fn pieces(doc: &str, long: usize) -> Vec<Piece> {
     out
 }
 
+/// 그 자리(UTF-16)의 문단이 몇째인가. 빈 줄이나 블록 자리면 바로 위, 위에 없으면 첫 문단
+pub(crate) fn here(pieces: &[Piece], at: usize) -> usize {
+    pieces.iter().rposition(|p| p.range[0] <= at).unwrap_or(0)
+}
+
 fn flush(lines: &mut Vec<(usize, &str)>, long: usize, out: &mut Vec<Piece>) {
     let lines = std::mem::take(lines);
     if lines.is_empty() || is_source_list(&lines) {

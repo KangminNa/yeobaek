@@ -7,7 +7,7 @@ import { open } from "@tauri-apps/plugin-dialog";
 
 import type { Edit } from "./input";
 
-export type Gate = "weight" | "idle" | "cooldown";
+export type Gate = "weight" | "idle" | "cooldown" | "text";
 export type PurposeKind = "paper" | "essay";
 
 export interface Hesitation {
@@ -21,7 +21,8 @@ export interface Now {
   hesitations: Hesitation[];
   purpose: { has_topic: boolean; covered: string[]; missing: string[]; avoided: string[] };
   today: { typed: number; doc_chars: number };
-  next: { weight: number; threshold: number; waiting_on: Gate[] };
+  /** hold: 자동 수집이 쉬는 까닭. "busy"(찾는 중), "over_budget"(하루 한도), "stopped: 까닭" */
+  next: { weight: number; threshold: number; waiting_on: Gate[]; hold: string | null };
 }
 
 export type CardKind = "evidence" | "counter" | "definition" | "related";
@@ -51,6 +52,10 @@ export interface Card {
 export interface CollectedNote {
   added: number;
   error: string | null;
+  /** 어느 글의 일이었나. 모아 둔 새 글(RSS)에서 온 것이면 null */
+  path: string | null;
+  /** 자동 수집이 지금 쉬는 까닭(Now.next.hold와 같다) */
+  hold: string | null;
 }
 
 export interface Status {

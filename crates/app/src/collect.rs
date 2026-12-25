@@ -17,6 +17,7 @@ use yeobaek_brain::{BrainError, Gathered, Judged, ReviewRequest, Usage};
 use yeobaek_store::Store;
 
 use crate::session::{Pending, usage_row};
+use crate::state::guarded;
 
 /// 사용자가 누르지 않아도 도는 일. 하루 한도와 멈춘 이유는 함께 본다
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -119,15 +120,15 @@ impl Collector {
         f: impl FnOnce(&mut Proxy, &mut dyn UsageSink) -> Result<T, BrainError>,
     ) -> Result<T, BrainError> {
         let mut guard = self.connected()?;
-        let (proxy, version) = guard.as_mut().expect("연결했다");
+        let version = guard.as_ref().map(|(_, v)| *v);
         let mut sink = DaySink {
             usage: &self.usage,
             day,
         };
-        let result = f(proxy, &mut sink);
+        let result = guarded(&mut guard, |(proxy, _)| f(proxy, &mut sink));
         // 부르는 사이에 키나 모델을 바꿨으면 앞 설정의 실패로 멈추지 않는다
         if let Err(e @ BrainError::Unauthorized) = &result
-            && *version == self.version.load(Ordering::SeqCst)
+            && version == Some(self.version.load(Ordering::SeqCst))
         {
             self.stop(e.to_string());
         }
@@ -219,7 +220,7 @@ mod tests {
 
     #[test]
     fn new_settings_do_not_wait_and_an_old_failure_does_not_stop_the_new_one() {
-        let dir = std::env::temp_dir().join(format!("yeobaek-collect-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("yeobaek-settings-{}", std::process::id()));
         let config = |model: &str| Config {
             models: models(model),
             ..Default::default()
@@ -243,6 +244,22 @@ mod tests {
         let r = c.call(day, |_, _| Err::<(), _>(BrainError::Unauthorized));
         assert!(r.is_err());
         assert!(c.hold(Job::Suggest, day).unwrap().starts_with("stopped"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_panic_fails_one_call_and_the_next_one_works() {
+        let dir = std::env::temp_dir().join(format!("yeobaek-panic-{}", std::process::id()));
+        let config = Config {
+            models: models("mock/echo"),
+            ..Default::default()
+        };
+        let c = Collector::new(config, Some(&dir.join("usage.db")));
+        let day = "2026-12-25";
+        let r = c.call(day, |_, _| -> Result<(), _> { panic!("시험 패닉") });
+        assert!(matches!(r, Err(BrainError::Unavailable(_))), "{r:?}");
+        assert_eq!(c.hold(Job::Collect, day), None, "멈추지 않는다");
+        assert_eq!(c.suggest(&request(), day).unwrap().model, "echo");
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

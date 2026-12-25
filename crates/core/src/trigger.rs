@@ -1,5 +1,5 @@
-//! 언제 두뇌를 부를지 정한다. 세 조건이 모두 맞을 때만 부른다:
-//! 쌓인 무게 ≥ 기준, 타이핑이 멈춤, 직전 호출 뒤 대기 시간이 지남.
+//! 언제 두뇌를 부를지 정한다. 네 조건이 모두 맞을 때만 부른다:
+//! 쌓인 무게 ≥ 기준, 타이핑이 멈춤, 직전 호출 뒤 대기 시간이 지남, 직전 호출 뒤 글이 넉넉히 달라짐.
 //! 같은 입력이면 늘 같은 결정을 낸다(시간은 인자로 받는다).
 
 use serde::Serialize;
@@ -11,6 +11,9 @@ pub struct TriggerConfig {
     pub idle_ms: u64,
     /// 직전 호출 뒤 이만큼은 다시 부르지 않는다
     pub cooldown_ms: u64,
+    /// 직전 호출 뒤 사람이 쓴 글이 이만큼 달라져야 다시 부른다. 무게는 새 낱말만으로도 금방 차서,
+    /// 이것이 없으면 첫 글을 쓰는 중에 하루 한도를 다 쓴다. 목적을 고쳤으면 보지 않는다
+    pub new_chars: usize,
     /// N번에 한 번은 초점 밖(반론, 다른 관점)을 찾는다. 0이면 끔
     pub explore_every: u32,
 }
@@ -21,6 +24,7 @@ impl Default for TriggerConfig {
             threshold: 5.0,
             idle_ms: 4_000,
             cooldown_ms: 45_000,
+            new_chars: 150,
             explore_every: 5,
         }
     }
@@ -32,6 +36,11 @@ pub struct TriggerState {
     pub last_input_ms: Option<u64>,
     pub last_call_ms: Option<u64>,
     pub calls: u32,
+    /// 사람이 쓴 글자 수: 지금과 직전 호출 때
+    pub chars: usize,
+    pub chars_at_call: usize,
+    /// 직전 호출 뒤 목적을 고쳤다
+    pub purpose_edited: bool,
 }
 
 impl TriggerState {
@@ -47,6 +56,8 @@ impl TriggerState {
     pub fn fired(&mut self, at_ms: u64) {
         self.weight = 0.0;
         self.last_call_ms = Some(at_ms);
+        self.chars_at_call = self.chars;
+        self.purpose_edited = false;
         self.calls += 1;
     }
 }
@@ -58,6 +69,8 @@ pub enum Gate {
     Weight,
     Idle,
     Cooldown,
+    /// 새로 쓴 글이 적다
+    Text,
 }
 
 /// 결정과 그 근거. 호출할 때마다 events에 남겨 "어느 기준에서 나온 카드가 채택됐나"를 비교한다.
@@ -86,6 +99,9 @@ pub fn decide(cfg: &TriggerConfig, st: &TriggerState, now_ms: u64) -> Decision {
     if !cooled {
         waiting_on.push(Gate::Cooldown);
     }
+    if !st.purpose_edited && st.chars.abs_diff(st.chars_at_call) < cfg.new_chars {
+        waiting_on.push(Gate::Text);
+    }
     let send = waiting_on.is_empty();
     let explore = send && cfg.explore_every > 0 && (st.calls + 1).is_multiple_of(cfg.explore_every);
     Decision {
@@ -104,8 +120,8 @@ mod tests {
         TriggerState {
             weight: 5.0,
             last_input_ms: Some(10_000),
-            last_call_ms: None,
-            calls: 0,
+            chars: 150,
+            ..Default::default()
         }
     }
 
@@ -141,6 +157,26 @@ mod tests {
     }
 
     #[test]
+    fn waits_for_new_text_unless_the_purpose_changed() {
+        let cfg = TriggerConfig::default();
+        let mut st = ready();
+        st.fired(20_000);
+        st.add(5.0);
+        st.chars = 299;
+        assert_eq!(decide(&cfg, &st, 90_000).waiting_on, vec![Gate::Text]);
+        st.chars = 300;
+        assert!(decide(&cfg, &st, 90_000).send);
+        // 많이 지운 것도 달라진 것이다
+        st.chars = 0;
+        assert!(decide(&cfg, &st, 90_000).send);
+        st.chars = 160;
+        st.purpose_edited = true;
+        assert!(decide(&cfg, &st, 90_000).send);
+        st.fired(90_000);
+        assert!(!st.purpose_edited);
+    }
+
+    #[test]
     fn every_fifth_call_explores() {
         let cfg = TriggerConfig::default();
         let mut st = ready();
@@ -149,6 +185,7 @@ mod tests {
         for _ in 0..10 {
             st.add(5.0);
             st.input(now);
+            st.chars += cfg.new_chars;
             now += cfg.cooldown_ms;
             let d = decide(&cfg, &st, now);
             assert!(d.send);

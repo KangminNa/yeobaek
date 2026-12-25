@@ -13,7 +13,7 @@ use yeobaek_brain::proxy::Routed;
 use yeobaek_brain::{BrainError, CollectPacket, Gathered, Usage};
 use yeobaek_core::card::{Card, CardKind, CardStatus, Source};
 use yeobaek_core::claim::Mark;
-use yeobaek_core::edit::{Edit, Tracker, Via};
+use yeobaek_core::edit::{Edit, Tracker, Via, sentence_at};
 use yeobaek_core::keyword;
 use yeobaek_core::now::{self, Now};
 use yeobaek_core::provenance::{Insert, Origin, Provenance, Span};
@@ -22,6 +22,9 @@ use yeobaek_core::signal::{Signal, Weights};
 use yeobaek_core::text::{char_len, paragraphs};
 use yeobaek_core::trigger::{self, Decision, TriggerConfig, TriggerState};
 use yeobaek_store::{CardRow, SpanRow, Store, UsageRow, kind};
+
+use crate::place;
+use crate::suggest::FULL_CHARS;
 
 /// 멈출 때마다 "새 키워드" 신호는 이만큼까지만 낸다. 붙여 넣은 글 하나로 무게가 넘치지 않게
 pub const MAX_NEW_KEYWORDS: usize = 3;
@@ -164,6 +167,7 @@ impl Session {
         let mut s = Self::with_store(path, store, &text, &purpose_raw);
         s.on_disk = Some(blake3::hash(raw.as_bytes()));
         s.load_provenance(&text)?;
+        s.trigger.chars = s.human_chars();
         s.begin_session(now_ms())?;
         Ok((s, text))
     }
@@ -340,6 +344,7 @@ impl Session {
         let mut signals = 0;
         if changed {
             let s = Signal::PurposeEdited;
+            self.trigger.purpose_edited = true;
             let w = self.weights.weight(&s);
             self.trigger.add(w);
             self.store
@@ -418,6 +423,7 @@ impl Session {
             }
         }
         if let Some(c) = idle {
+            self.trigger.chars = self.human_chars();
             signals.extend(self.tracker.idle().into_iter().map(|s| (c.now_ms, s)));
             if !self.out_of_sync {
                 let (store, previews) = (&self.store, &self.previews);
@@ -584,13 +590,6 @@ impl Session {
             .skip(paras.len().saturating_sub(RECENT_PARAGRAPHS))
             .cloned()
             .collect();
-        // 망설인 곳은 문장(본문에 있는 글)으로만 보낸다. 지운 표현은 컴퓨터 밖으로 나가지 않는다
-        let mut focus: Vec<String> = Vec::new();
-        for h in &now.hesitations {
-            if !h.sentence.trim().is_empty() && !focus.contains(&h.sentence) {
-                focus.push(h.sentence.clone());
-            }
-        }
         let packet = CollectPacket {
             purpose: self.purpose.raw.clone(),
             pins: self
@@ -598,7 +597,7 @@ impl Session {
                 .pins()
                 .map_err(|e| format!("기록을 읽지 못했습니다: {e}"))?,
             recent: recent.clone(),
-            focus: focus.clone(),
+            focus: self.here_sentences(&now),
             search_terms: now.focus.clone(),
             explore: d.explore,
         };
@@ -611,12 +610,38 @@ impl Session {
         }))
     }
 
-    /// 카드를 만든 계기 문단: 망설인 문장, 없으면 사람이 쓴 마지막 문단
+    /// 지금 머무는 문단에서 망설인 문장, 최근 것부터. 없으면 마지막으로 고친 문장.
+    /// 사람이 쓴, 지금 본문에 있는 문장만이다. 다른 문단에서 고치다 만 문장, 이미 지운 문장, 지운 표현은 보내지 않는다
+    fn here_sentences(&self, now: &Now) -> Vec<String> {
+        let doc = self.tracker.doc();
+        let pieces = place::pieces(doc, FULL_CHARS);
+        let Some((at, here)) = self
+            .last_edit
+            .and_then(|at| Some((at, pieces.get(place::here(&pieces, at))?)))
+        else {
+            return Vec::new();
+        };
+        let [from, to] = here.range;
+        let human = self.human_doc();
+        let own = |s: &String| !s.trim().is_empty() && human.contains(s.as_str());
+        let mut out: Vec<String> = Vec::new();
+        for h in &now.hesitations {
+            let s = sentence_at(doc, h.pos);
+            if (from..=to).contains(&h.pos) && own(&s) && !out.contains(&s) {
+                out.push(s);
+            }
+        }
+        if out.is_empty() {
+            out.extend(Some(sentence_at(doc, at.clamp(from, to))).filter(own));
+        }
+        out
+    }
+
+    /// 카드를 만든 계기: 지금 머무는 문장, 없으면 사람이 쓴 마지막 문단
     pub(crate) fn anchor(&self, now: &Now) -> String {
-        now.hesitations
-            .iter()
-            .map(|h| h.sentence.clone())
-            .find(|s| !s.trim().is_empty())
+        self.here_sentences(now)
+            .into_iter()
+            .next()
             .or_else(|| paragraphs(&self.human_doc()).last().cloned())
             .unwrap_or_default()
     }
@@ -1423,7 +1448,10 @@ pub(crate) mod tests {
 
     /// 문단 완성(+3)과 새 키워드 셋(+3)으로 기준(5)을 넘긴 세션. 중간에 한 표현을 썼다 지운다
     fn ready_session() -> Session {
-        let mut s = session("긴 문맥에서 모델은 가운데 정보를 놓친다.");
+        let mut s = session(&format!(
+            "{}\n\n긴 문맥에서 모델은 가운데 정보를 놓친다.",
+            "앞에서 이미 써 둔 문단이다. ".repeat(10)
+        ));
         let n = s.tracker.doc().encode_utf16().count();
         s.record(
             &[
@@ -1624,5 +1652,81 @@ pub(crate) mod tests {
             "다음 날에는 다시 보낸다"
         );
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// 지난 수집 뒤 새로 쓴 글이 적으면 무게가 차도 보내지 않는다. 목적을 고쳤으면 보낸다
+    #[test]
+    fn collect_waits_for_new_text() {
+        use yeobaek_core::trigger::Gate;
+        let mut s = ready_session();
+        s.record(&[], Some(clock(10_000))).unwrap();
+        assert!(s.take_collect(clock(10_000), None).unwrap().is_some());
+        type_at_end(&mut s, 20_000, " 거리 감쇠, 회전 행렬, 합성곱을 견준다.");
+        s.trigger.add(5.0);
+        let st = s.record(&[], Some(clock(90_000))).unwrap();
+        assert_eq!(st.now.unwrap().next.waiting_on, vec![Gate::Text]);
+        assert!(s.take_collect(clock(90_000), None).unwrap().is_none());
+
+        s.trigger.purpose_edited = true;
+        assert!(s.take_collect(clock(90_000), None).unwrap().is_some());
+
+        // AI가 쓴 글은 세지 않는다
+        s.trigger.add(5.0);
+        let at = s.tracker.doc().encode_utf16().count();
+        let ai = "기계가 쓴 글이다. ".repeat(30);
+        s.previews.insert(1, ai.clone());
+        let ai = Edit {
+            make: Some(1),
+            ..edit(100_000, at, "", &ai, Via::AiWrite)
+        };
+        s.record(&[ai], None).unwrap();
+        let before = s.trigger.chars;
+        s.record(&[], Some(clock(180_000))).unwrap();
+        assert_eq!(s.trigger.chars, before);
+
+        type_at_end(&mut s, 190_000, &"사람이 더 쓴 글이다. ".repeat(20));
+        s.record(&[], Some(clock(280_000))).unwrap();
+        assert!(s.take_collect(clock(280_000), None).unwrap().is_some());
+    }
+
+    /// 수집에 보내는 문장은 지금 머무는 문단의, 본문에 있는, 사람이 쓴 문장이다
+    #[test]
+    fn collect_sends_only_sentences_of_the_paragraph_being_written() {
+        let mut s = session("");
+        let focus = |s: &mut Session, at| {
+            s.record(&[], Some(clock(at))).unwrap();
+            let now = s.now(clock(at)).unwrap();
+            s.here_sentences(&now)
+        };
+        assert!(focus(&mut s, 1).is_empty(), "아직 쓴 것이 없다");
+
+        // 첫 문단에서 민감한 문장을 썼다 지웠다
+        let secret = "박 과장이 아프다고 들었다.";
+        type_at_end(&mut s, 10, &format!("사람이 줄었다. {secret}"));
+        let at = "사람이 줄었다. ".encode_utf16().count();
+        s.record(&[edit(20, at, secret, "", Via::Delete)], None)
+            .unwrap();
+        type_at_end(&mut s, 30, "일정이 밀렸다.");
+        assert_eq!(focus(&mut s, 5_000), vec!["일정이 밀렸다."]);
+
+        // 막 다음 줄로 넘어갔다: 아직 위 문단이다
+        type_at_end(&mut s, 6_000, "\n\n");
+        assert_eq!(focus(&mut s, 11_000), vec!["일정이 밀렸다."]);
+
+        // 다음 문단을 쓰면 앞 문단의 망설임은 보내지 않는다
+        type_at_end(&mut s, 12_000, "새 문단이다. 여기서 다른 이야기를");
+        assert_eq!(focus(&mut s, 17_000), vec!["여기서 다른 이야기를"]);
+
+        // AI가 넣은 글이 마지막이면 그 문장은 보내지 않는다
+        let n = s.tracker.doc().encode_utf16().count();
+        s.previews.insert(1, "기계가 쓴 문장이다.".into());
+        let ai = Edit {
+            make: Some(1),
+            ..edit(18_000, n, "", "\n\n기계가 쓴 문장이다.", Via::AiWrite)
+        };
+        s.record(&[ai], None).unwrap();
+        assert!(focus(&mut s, 23_000).is_empty());
+        let now = s.now(clock(23_000)).unwrap();
+        assert!(!s.anchor(&now).contains("기계"), "{}", s.anchor(&now));
     }
 }

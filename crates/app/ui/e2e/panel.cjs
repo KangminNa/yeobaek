@@ -17,12 +17,13 @@ const LAYOUTS = {
       hesitations: typed ? [{ at_ms: 1, deleted: '아마도 거의 확실히', sentence: '위치 인코딩이 원인이다.' }] : [],
       purpose: { has_topic: true, covered: ['인코딩'], missing: ['문맥', '손실'], avoided: [] },
       today: { typed, doc_chars: 40 + typed },
-      next: { weight: typed ? 4.5 : 0, threshold: 5, waiting_on: ['weight'] },
+      next: { weight: typed ? 4.5 : 0, threshold: 5, waiting_on: ['weight', 'text'], hold: window.__hold ?? null },
     });
     const purpose = (version, fields) => ({ kind: 'paper', fields, version, layouts });
     window.__fake.install(async (cmd, args) => {
       if (cmd === 'open_doc')
         return window.__fake.opened(args, { text: '서론.', purpose: purpose(0, layouts.paper.map((n) => [n, ''])), now: now(0, []) });
+      if (cmd === 'record_edits' && args.idle && window.__during) window.__emit('collected', window.__during);
       if (cmd === 'record_edits')
         return { weight: 1, signals: 0, out_of_sync: false, now: args.idle ? now(32, ['모델', '인코딩']) : null, cards: args.idle ? [] : null };
       if (cmd === 'save_purpose')
@@ -89,6 +90,39 @@ const LAYOUTS = {
   await page.click('.purpose-form button[type="submit"]');
   await page.waitForTimeout(200);
   assert.strictEqual(await page.evaluate(() => window.__xss), undefined);
+
+  // 5) "다음 수집": 찾는 중, 쉬는 까닭, 지난 결과를 말한다
+  const DOC = '/서재/글/첫 글/본문.txt';
+  const next = () => page.evaluate(() => [...document.querySelectorAll('#now dt')].find((d) => d.textContent === '다음 수집').nextElementSibling.textContent);
+  const pause = async (hold, during) => {
+    await page.evaluate(([hold, during]) => Object.assign(window, { __hold: hold, __during: during }), [hold, during]);
+    await page.click('.cm-content');
+    await page.keyboard.type('다');
+    await page.waitForTimeout(5300);
+  };
+  const emit = (note) => page.evaluate((n) => window.__emit('collected', n), { added: 0, error: null, hold: null, path: DOC, ...note });
+  assert.match(await next(), /기다리는 것: 신호가 더 쌓이길, 새로 쓴 글이 더 모이길/);
+  await pause('busy');
+  assert.match(await next(), /자료를 찾는 중입니다/);
+  await emit({ added: 2 });
+  await page.waitForTimeout(100);
+  assert.match(await next(), /자료 2개를 더했습니다/);
+  assert.doesNotMatch(await next(), /찾는 중/);
+  await emit({});
+  await page.waitForTimeout(100);
+  assert.match(await next(), /새로 더할 자료가 없었습니다/);
+  await emit({ added: 3, path: null });
+  await emit({ added: 3, path: '/서재/글/다른 글/본문.txt', hold: 'over_budget' });
+  await page.waitForTimeout(100);
+  assert.match(await next(), /오늘 저절로 찾을 몫을 다 써서/);
+  assert.match(await next(), /새로 더할 자료가 없었습니다/, '다른 글과 새 글의 결과는 말하지 않는다');
+  await emit({ error: '자동 수집: 로그인이 풀렸습니다', hold: 'stopped: 로그인이 풀렸습니다' });
+  await page.waitForTimeout(100);
+  assert.match(await next(), /멈춤: 로그인이 풀렸습니다$/);
+  // 바로 실패하면 알림이 기록의 답보다 먼저 온다. "찾는 중"에 머물지 않는다
+  await pause('busy', { added: 0, error: '자동 수집: 연결 실패', hold: null, path: DOC });
+  assert.match(await next(), /지난 수집은 실패했습니다. 연결 실패/);
+  assert.doesNotMatch(await next(), /찾는 중/);
 
   if (process.argv[2]) await page.screenshot({ path: process.argv[2] });
   await browser.close();
