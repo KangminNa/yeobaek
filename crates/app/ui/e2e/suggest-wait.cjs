@@ -123,14 +123,16 @@ const cases = {
   async '누르는 순간에 다시 그리지 않는다'({ page, whats, of, receive, next, write, drawn }) {
     await receive();
     await next('딴 추천');
+    await page.evaluate(() => { window.__t.ms = 3000; });
     await page.click('#suggest-go');
     await write('');
-    for (let i = 0; i < 6; i++) {
-      await page.keyboard.type(' 쓴다.');
-      await page.waitForTimeout(100);
-    }
     const at = await (await page.$(of(0, '.suggest-insert'))).boundingBox();
     await page.mouse.move(at.x + 20, at.y + 8);
+    // 답이 쓰는 동안에 오게 한다
+    do {
+      await page.keyboard.type(' 쓴다.');
+      await page.waitForTimeout(100);
+    } while (await page.evaluate(() => window.__t.batches.length < 2));
     await page.mouse.down();
     await page.waitForTimeout(1300);
     assert.deepStrictEqual(await whats(), FIRST);
@@ -146,6 +148,70 @@ const cases = {
     await open('/서재/글/둘째 글/본문.txt');
     await free();
     assert.strictEqual(await page.textContent('#suggest-go'), '추천받기');
+  },
+
+  async '본문에 넣기를 빠르게 두 번 눌러도 한 번만 들어간다'({ page, doc, of, receive }) {
+    await receive();
+    await page.evaluate(() => { window.__t.slow = 40; });
+    for (const gap of [10, 30, 60]) {
+      const { x, y } = await (await page.$(of(0, '.suggest-insert'))).boundingBox();
+      await page.mouse.move(x + 20, y + 8);
+      for (let i = 0; i < 2; i++) {
+        await page.mouse.down();
+        await page.waitForTimeout(80);
+        await page.mouse.up();
+        await page.waitForTimeout(gap);
+      }
+      await page.waitForFunction(() => /본문에 넣음/.test(document.querySelector('#suggest').textContent));
+      await page.waitForTimeout(300);
+      assert.strictEqual((await doc()).split(SHADE).length, 2, `${gap}ms`);
+      await page.click('.cm-content');
+      await page.keyboard.press('Control+z');
+      await page.waitForSelector(of(0, '.suggest-insert'), { timeout: 8000 });
+    }
+  },
+
+  async '보이던 자리가 없어졌으면 넣지 않고 자리를 다시 보인다'({ page, doc, of, receive }) {
+    await receive();
+    await page.evaluate((h) => { const v = window.yeobaek.view; v.focus(); v.dispatch({ selection: { anchor: v.state.doc.toString().indexOf(h) + 3 } }); }, HERE);
+    await page.keyboard.type('무');
+    await page.keyboard.press('Control+Home');
+    const now = await doc();
+    await page.click(of(0, '.suggest-insert'));
+    await page.waitForFunction(() => /다시 눌러 주세요/.test(document.querySelector('#notice').textContent));
+    assert.strictEqual(await doc(), now);
+    assert.match(await page.textContent(of(0, '.suggest-tail')), /커서가 있는 문단 뒤에/);
+    await page.click(of(0, '.suggest-insert'));
+    await page.waitForFunction((t) => window.yeobaek.view.state.doc.toString().includes(t), SHADE);
+  },
+
+  async '제목을 눌러 읽는 중에 칸이 튀지 않는다'({ page, of, receive, expand }) {
+    await page.setViewportSize({ width: 1440, height: 500 });
+    await receive();
+    await expand(1);
+    // 그 추천이 이어지는 문단을 고친다: 자리의 글이 달라져 다시 그린다
+    await page.evaluate(() => { const v = window.yeobaek.view; v.focus(); v.dispatch({ selection: { anchor: v.state.doc.toString().indexOf('전화를') } }); });
+    await page.keyboard.type('또 ');
+    await page.click(of(1, 'summary'));
+    await page.click(of(1, 'summary'));
+    const at = () => page.evaluate(() => [document.querySelector('#suggest-scroll').scrollTop, document.activeElement.closest('.suggestion')?.dataset.key]);
+    const was = await at();
+    assert.ok(was[0] > 0 && was[1], JSON.stringify(was));
+    await page.waitForTimeout(5200);
+    assert.deepStrictEqual(await at(), was);
+  },
+
+  async '고쳐 달라고 하고 이어 써도 고친 글을 본 뒤에 바꾼다'({ page, of, receive, arrive, write, drawn }) {
+    await receive();
+    await page.evaluate(() => { window.__t.ms = 2500; });
+    await page.click(of(0, '[data-act="short"]'));
+    await arrive('새로 온 추천');
+    await write(' 이어 쓴다.');
+    await page.waitForFunction(() => /다시 쓴 글이다/.test(document.querySelector('#suggest .suggest-text')?.textContent), null, { timeout: 9000 });
+    await page.waitForTimeout(4500);
+    assert.match(await page.textContent(of(0, '.suggest-text')), /다시 쓴 글이다/);
+    await write(' 더 쓴다.');
+    await drawn('새로 온 추천', 8000);
   },
 
   async '접힌 지난 추천 속의 펴 둔 추천에 걸리지 않고 ⌘2로 이 칸에 온다'({ page, of, receive, expand, next, drawn, focus }) {

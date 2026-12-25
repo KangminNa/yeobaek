@@ -72,6 +72,7 @@ pub(crate) fn begins(now: &str, old: &str) -> bool {
 }
 
 /// 기록에 남은 문단이 지금 몇째 문단인가. 여럿이면 그때의 차례에 가까운 것, 거리가 같으면 뒤의 것(앞에 문단이 끼어들어 밀린다).
+/// 짧은 글(`***`, "응.")은 똑같아도 다른 문단일 수 있어 바로 앞 문단까지 같아야 한다.
 /// 고쳐 써서 알아볼 수 없으면 없다. 짐작하지 않는다
 pub(crate) fn find(pieces: &[Piece], old: &Material) -> Option<usize> {
     // 차례가 없는 것은 그것을 남기기 전의 기록이다
@@ -79,11 +80,37 @@ pub(crate) fn find(pieces: &[Piece], old: &Material) -> Option<usize> {
     let sure = char_len(&old.text) >= SURE_CHARS;
     let same = |i: &usize| {
         let line = &pieces[*i].line;
-        *line == old.text || (sure || far(*i) <= 1) && begins(line, &old.text)
+        match &old.prev {
+            // 똑같은 짧은 줄이 여럿이던 글: 바로 앞 문단까지 같아야 한다
+            Some(p) => {
+                let before = i.checked_sub(1).map_or("", |j| &pieces[j].line);
+                begins(line, &old.text) && begins(before, p) && p.is_empty() == before.is_empty()
+            }
+            None => *line == old.text || (sure || far(*i) <= 1) && begins(line, &old.text),
+        }
     };
     (0..pieces.len())
         .filter(same)
         .min_by_key(|&i| (far(i), Reverse(i)))
+}
+
+/// 짧은 줄인데 똑같은 줄이 또 있는가("응.", `***`)
+pub(crate) fn twin(pieces: &[Piece], i: usize) -> bool {
+    let line = &pieces[i].line;
+    char_len(line) < SURE_CHARS && pieces.iter().filter(|p| p.line == *line).count() > 1
+}
+
+/// 넣을 자리 앞 문단. 그 뒤로 나뉘었으면 그때의 끝이 있는 쪽이다
+pub(crate) fn find_end(pieces: &[Piece], old: &Material) -> Option<usize> {
+    let i = find(pieces, old)?;
+    let Some(end) = old.end.as_deref().filter(|e| !pieces[i].line.contains(e)) else {
+        return Some(i);
+    };
+    Some(
+        (i + 1..pieces.len())
+            .find(|&j| pieces[j].line.contains(end))
+            .unwrap_or(i),
+    )
 }
 
 /// 넣을 자리를 알아보게 보이는 앞 문단의 끝. 낱말 사이에서 자른다
@@ -146,6 +173,8 @@ mod tests {
             text: text.into(),
             card: None,
             at,
+            prev: None,
+            end: None,
         };
         let doc = format!("나는 작년에 왔다.\n\n응.\n\n{long}\n\n나는 이제 안다\n\n응.\n\n……");
         let all = pieces(&doc, 600);

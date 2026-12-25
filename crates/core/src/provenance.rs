@@ -18,7 +18,7 @@ pub const REWRITTEN_BELOW: f32 = 0.6;
 /// 많이 고쳐 썼어도 이만큼 손대지 않고 이어진 조각은 AI가 쓴 문장이다
 const SENTENCE_CHARS: usize = 25;
 /// 되살리기에 쓰려고 기억하는 지운 구간 수
-const GRAVEYARD: usize = 32;
+const GRAVEYARD: usize = 400;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -53,6 +53,8 @@ pub enum Insert {
     As(Origin, Option<i64>),
     /// 되돌리기, 다시하기, 옮기기: 방금 지운 같은 글이 있으면 그 출처를 되살린다
     Restore,
+    /// 붙여넣기: 방금 잘라 낸 같은 글이면 옮긴 것이다. 아니면 밖에서 온 글
+    Paste,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -91,6 +93,19 @@ fn utf16_len(s: &str) -> usize {
 }
 
 const NEWLINE: u16 = b'\n' as u16;
+
+/// 잘라 낸 글(`gone`) 속의 `text` 구간. 앞뒤 줄바꿈은 붙일 때 달라질 수 있다
+fn moved(gone: &str, segs: &[Segment], text: &str) -> Option<Vec<Segment>> {
+    if text.trim().is_empty() || gone.trim_matches('\n') != text {
+        return None;
+    }
+    let mut p = Provenance {
+        segs: segs.to_vec(),
+        ..Default::default()
+    };
+    let from = utf16_len(gone) - utf16_len(gone.trim_start_matches('\n'));
+    Some(p.cut(from, utf16_len(text)))
+}
 
 fn is_blank(unit: u16) -> bool {
     char::from_u32(unit.into()).is_some_and(char::is_whitespace)
@@ -193,6 +208,8 @@ impl Provenance {
             return Err(OutOfRange { pos, len: del });
         }
         let removed = self.cut(pos, del);
+        // 이번에 지운 것을 묻기 전에 찾는다: 새로 친 글을 지우며 앞서 지운 글을 되살리는 ⌘Z가 있다
+        let back = matches!(how, Insert::Restore).then(|| self.restore(inserted));
         if !deleted.is_empty() {
             self.graveyard.push_back((deleted.to_string(), removed));
             if self.graveyard.len() > GRAVEYARD {
@@ -208,7 +225,29 @@ impl Provenance {
                 origin,
                 make,
             }],
-            Insert::Restore => self.restore(inserted),
+            Insert::Restore => back.unwrap_or_default(),
+            Insert::Paste => {
+                let text = inserted.trim_matches('\n');
+                let cut = self
+                    .graveyard
+                    .iter()
+                    .rev()
+                    .find_map(|(t, s)| moved(t, s, text));
+                let paste = |len| Segment {
+                    len,
+                    origin: Origin::Paste,
+                    make: None,
+                };
+                match cut {
+                    Some(segs) => {
+                        let head =
+                            utf16_len(inserted) - utf16_len(inserted.trim_start_matches('\n'));
+                        let tail = utf16_len(inserted) - utf16_len(inserted.trim_end_matches('\n'));
+                        [vec![paste(head)], segs, vec![paste(tail)]].concat()
+                    }
+                    None => vec![paste(utf16_len(inserted))],
+                }
+            }
         };
         self.insert(pos, segs);
         Ok(())
@@ -217,6 +256,28 @@ impl Provenance {
     fn restore(&mut self, text: &str) -> Vec<Segment> {
         if let Some(i) = self.graveyard.iter().rposition(|(t, _)| t == text) {
             return self.graveyard.remove(i).map(|(_, s)| s).unwrap_or_default();
+        }
+        // 한 글자씩 지운 것을 한 번에 되돌렸다: 방금 지운 조각들을 잇는다(Backspace는 나중에 지운 것이 앞이다)
+        for back in [true, false] {
+            let mut all = String::new();
+            for k in (0..self.graveyard.len()).rev() {
+                let t = &self.graveyard[k].0;
+                if back {
+                    all.push_str(t);
+                } else {
+                    all.insert_str(0, t);
+                }
+                if all.len() >= text.len() {
+                    if all != text {
+                        break;
+                    }
+                    let mut parts: Vec<_> = self.graveyard.drain(k..).map(|(_, s)| s).collect();
+                    if back {
+                        parts.reverse();
+                    }
+                    return parts.into_iter().flatten().collect();
+                }
+            }
         }
         vec![Segment {
             len: utf16_len(text),
@@ -495,6 +556,38 @@ mod tests {
         // 처음 보는 글을 되살리면 모른다
         p.apply(0, "", "새 글", Insert::Restore).unwrap();
         assert_eq!(p.spans()[0].origin, Origin::Unknown);
+    }
+
+    #[test]
+    fn moving_a_paragraph_keeps_its_origin() {
+        let ai = Insert::As(Origin::AiWrite, Some(3));
+        let mut p = Provenance::unknown("내 글.");
+        p.apply(4, "", "\n\nAI 글.", ai).unwrap();
+        // 줄바꿈까지 잘라 줄바꿈 없이 붙여도 옮긴 것이다
+        p.apply(4, "\n\nAI 글.", "", HUMAN).unwrap();
+        p.apply(0, "", "AI 글.\n\n", Insert::Paste).unwrap();
+        assert_eq!(origins(&p)[0], (0, 5, Origin::AiWrite));
+        assert_eq!(p.makes_by_line("AI 글.\n\n내 글.")[0].1, 3);
+        // 자른 적 없는 글은 밖에서 온 글이다
+        p.apply(0, "", "딴 글", Insert::Paste).unwrap();
+        assert_eq!(origins(&p)[0], (0, 3, Origin::Paste));
+    }
+
+    #[test]
+    fn one_undo_restores_text_deleted_letter_by_letter() {
+        for typed in ["", "새 말"] {
+            let mut p = Provenance::default();
+            p.apply(0, "", "나무다", Insert::As(Origin::AiWrite, Some(3)))
+                .unwrap();
+            for (at, c) in [(2, "다"), (1, "무"), (0, "나")] {
+                p.apply(at, c, "", HUMAN).unwrap();
+            }
+            if !typed.is_empty() {
+                p.apply(0, "", typed, HUMAN).unwrap();
+            }
+            p.apply(0, typed, "나무다", Insert::Restore).unwrap();
+            assert_eq!(origins(&p), [(0, 3, Origin::AiWrite)], "{typed}");
+        }
     }
 
     #[test]

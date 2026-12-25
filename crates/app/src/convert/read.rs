@@ -57,13 +57,17 @@ pub(super) struct Refs<'a> {
     renumbered: usize,
     /// 맞는 출처가 없는 표시: 적은 그대로, 번호, 그 줄
     unknown: Vec<(String, Vec<usize>, String)>,
+    /// 앱이 넣은 글과 손으로 쓴 글이 섞인 덩이
+    mixed: Vec<bool>,
+    /// 손으로 쓴 글의 번호를 넣은 글의 출처로 이은 곳
+    guessed: Vec<String>,
 }
 
 impl Refs<'_> {
     /// `at`번째 덩이에서 부른 `n`. 앱이 넣은 글이면 함께 넣은 목록, 아니면 바로 아래의 목록, 그다음은 손으로 단 목록이다
     /// (앱이 넣은 글과 그 목록이 내 글과 내 참고 문헌 사이에 있어도 섞이지 않는다). 모두 없으면 아무 목록이나.
     /// 같은 조건이면 그 뒤 첫 목록, 없으면 바로 앞 목록
-    pub(super) fn find(&self, at: usize, n: usize) -> Option<&str> {
+    pub(super) fn find(&self, at: usize, n: usize) -> Option<(usize, &str)> {
         let nearest = |want: &dyn Fn(usize) -> bool| {
             let has =
                 |l: &&(usize, &[(usize, String)])| want(l.0) && l.1.iter().any(|(k, _)| *k == n);
@@ -80,7 +84,15 @@ impl Refs<'_> {
             .or_else(|| nearest(&|l| mine.is_none() && self.owner[l].is_none()))
             .or_else(|| nearest(&|_| true))?;
         let (_, text) = list.1.iter().find(|(k, _)| *k == n)?;
-        Some(text)
+        Some((list.0, text))
+    }
+
+    /// 손으로 쓴 글이 부른 번호를, 아직 본문에 있는 넣은 글의 출처로 이었는가. 앱은 어느 자료를 뜻했는지 모른다
+    fn is_guess(&self, at: usize, list: usize) -> bool {
+        let from = self.owner[list];
+        from.is_some()
+            && (self.owner[at] != from || self.mixed[at])
+            && (0..self.parts.len()).any(|p| p != list && self.owner[p] == from)
     }
 
     pub(super) fn number(&mut self, text: &str) -> usize {
@@ -106,15 +118,25 @@ impl Refs<'_> {
                 Span::Text(t) => Inline::Text(t),
                 Span::Url(u) => Inline::Url(u),
                 Span::Cite(raw, ns) => {
-                    let found: Option<Vec<String>> = ns
+                    let found: Option<Vec<(usize, String)>> = ns
                         .iter()
-                        .map(|n| self.find(at, *n).map(String::from))
+                        .map(|n| self.find(at, *n).map(|(l, t)| (l, t.to_string())))
                         .collect();
                     let Some(found) = found else {
                         return Inline::Text(raw);
                     };
+                    if let Some((_, t)) = found.iter().find(|(l, _)| self.is_guess(at, *l)) {
+                        let say = format!(
+                            "{raw}을 추천 글의 출처({})로 이었습니다. 맞는지 보세요: {}",
+                            short(t),
+                            short(line)
+                        );
+                        if !self.guessed.contains(&say) {
+                            self.guessed.push(say);
+                        }
+                    }
                     let mut new: Vec<usize> = Vec::new();
-                    for t in &found {
+                    for (_, t) in &found {
                         let n = self.number(t);
                         self.cited.insert(n);
                         if !new.contains(&n) {
@@ -164,6 +186,25 @@ fn owners(lines: &[(usize, Part)], made: &[(usize, i64, usize)]) -> Vec<Option<i
         .collect()
 }
 
+/// 덩이마다 앱이 넣은 글과 그 밖의 글(또는 다른 요청의 글)이 섞였는가. 몇 글자 고친 것은 세지 않는다
+fn mixed(text: &str, lines: &[(usize, Part)], made: &[(usize, i64, usize)]) -> Vec<bool> {
+    let rows: Vec<usize> = text
+        .lines()
+        .map(|l| l.chars().filter(|c| !c.is_whitespace()).count())
+        .collect();
+    (0..lines.len())
+        .map(|i| {
+            let (a, b) = (lines[i].0, lines.get(i + 1).map_or(rows.len(), |l| l.0));
+            let all: usize = rows[a.min(b)..b].iter().sum();
+            let mut by: BTreeMap<i64, usize> = BTreeMap::new();
+            for (_, make, n) in made.iter().filter(|m| (a..b).contains(&m.0)) {
+                *by.entry(*make).or_default() += n;
+            }
+            by.into_values().max().is_some_and(|n| all > n + 8)
+        })
+        .collect()
+}
+
 /// `made`는 앱이 넣은 글이 있는 줄과 요청 번호([`yeobaek_core::provenance::Provenance::makes_by_line`])
 pub(super) fn build(
     text: &str,
@@ -173,6 +214,7 @@ pub(super) fn build(
 ) -> Built {
     let lines = doc::parse_lines(text);
     let owner = owners(&lines, made);
+    let mixed = mixed(text, &lines, made);
     let parts: Vec<Part> = lines.into_iter().map(|(_, p)| p).collect();
     let mut refs = Refs {
         parts: &parts,
@@ -190,6 +232,8 @@ pub(super) fn build(
         cited: BTreeSet::new(),
         renumbered: 0,
         unknown: vec![],
+        mixed,
+        guessed: vec![],
     };
     // 목록에 없는 번호와 있는 번호를 함께 부른 곳(`[1, 9]`)이 있으면 번호를 바꾸지 않는다. 그곳의 1이 다른 자료를 가리키게 된다
     let total: usize = refs.lists.iter().map(|l| l.1.len()).sum();
@@ -394,6 +438,7 @@ pub(super) fn build(
         b.before
             .push("출처 목록이 여럿이라 번호를 이었습니다. 번호마다 맞는 자료인지 보세요".into());
     }
+    b.before.append(&mut refs.guessed);
     let uncited = refs.order.len() - refs.cited.len();
     count(
         &mut b.before,

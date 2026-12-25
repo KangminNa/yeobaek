@@ -24,6 +24,8 @@ function fake({ TEXT, HERE, SHADE, CALL }) {
     batches: [],
     /** 두뇌가 답하는 데 걸리는 시간 */
     ms: 150,
+    /** 추천 칸을 다시 받는 데 걸리는 시간 */
+    slow: 0,
     /** 다음 부름은 이 까닭으로 실패한다 */
     fail: '',
     version,
@@ -78,7 +80,10 @@ function fake({ TEXT, HERE, SHADE, CALL }) {
     sources: [{ title: '가로수와 기온', locator: 'https://a.example/1', quote: '그늘은 2.3도 낮았다' }],
   };
   window.__fake.install(async (cmd, args) => {
-    if (cmd === 'suggest_view') return view(args.shown);
+    if (cmd === 'suggest_view') {
+      if (t.slow) await wait(t.slow);
+      return view(args.shown);
+    }
     if (cmd === 'suggest_now') {
       await answer();
       return void t.put(t.next);

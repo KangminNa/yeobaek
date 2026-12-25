@@ -134,6 +134,11 @@ pub struct Material {
     /// 본문 문단이면 몇째 문단인가(0부터). 두뇌로 가지 않는다: 첫머리가 같은 문단이 여럿일 때 앱이 가린다
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub at: Option<usize>,
+    /// 바로 앞 문단의 앞머리와 이 문단의 끝. 이것도 두뇌로 가지 않는다: 짧은 문단과 나뉜 문단을 다시 찾을 때 쓴다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prev: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -234,7 +239,7 @@ pub fn suggest_message(req: &SuggestRequest) -> String {
             basis.join(" "),
             r.after.unwrap_or(0),
             safe(&with_material_numbers(req, &r.text)),
-            safe(&r.ask),
+            safe(&ask_numbers(req, r)),
         ));
     } else if !req.already.is_empty() {
         let list: Vec<String> = req
@@ -255,6 +260,24 @@ fn without_marks(s: &str) -> String {
             // `[2019-2023]`은 출처 번호가 아니다
             Some(ns) if ns.iter().all(|n| *n < 1000) => SOURCED.to_string(),
             _ => c[0].to_string(),
+        })
+        .into_owned()
+}
+
+/// 고쳐 달라는 말 속의 화면 번호도 재료 번호로. 추천 글에 없는 번호는 그대로 둔다
+fn ask_numbers(req: &SuggestRequest, r: &Rewrite) -> String {
+    static NUM: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let Some(at) = r.text.rfind("\n\n[1] ") else {
+        return r.ask.clone();
+    };
+    NUM.get_or_init(|| regex::Regex::new(r"\[\d{1,2}\]").expect("정규식"))
+        .replace_all(&r.ask, |c: &regex::Captures| {
+            let one = with_material_numbers(req, &format!("{}{}", &c[0], &r.text[at..]));
+            if one == UNCHECKED {
+                c[0].to_string()
+            } else {
+                one
+            }
         })
         .into_owned()
 }
@@ -472,7 +495,17 @@ fn written(
         known.extend(settled(&format!("{} {}", m.title, m.text)));
     }
     if let Some(r) = &req.rewrite {
-        known.extend(settled(&format!("{} {}", r.ask, r.text)));
+        known.extend(settled(&r.ask));
+        // 앞의 글이 근거로 삼았다가 이번에 빠진 자료의 숫자는 출처를 잃었다
+        let lost: Vec<String> = r
+            .basis
+            .iter()
+            .filter_map(|n| req.materials.get(n.checked_sub(1)?))
+            .filter(|m| !m.kind.own() && !basis.contains(m))
+            .flat_map(|m| settled(&format!("{} {}", m.title, m.text)))
+            .collect();
+        let own = r.text.rsplit_once("\n\n[1] ").map_or(&*r.text, |t| t.0);
+        known.extend(settled(own).into_iter().filter(|n| !lost.contains(n)));
     }
     let mut text = flag_numbers(&unchecked_citations(&text, &[]), &known);
     if !cited.is_empty() {
@@ -503,7 +536,12 @@ fn without_list(text: &str) -> String {
     let mut lines: Vec<&str> = text.lines().collect();
     while lines.last().is_some_and(|l| {
         let n = l.strip_prefix('[').and_then(|l| l.split_once(']'));
-        l.is_empty() || n.is_some_and(|(n, _)| citation_numbers(n).is_some())
+        // "[4]에 따르면 …했다."는 목록이 아니라 글이다
+        let words = |t: &str| {
+            !t.contains("://")
+                && (t.starts_with(char::is_alphanumeric) || t.ends_with(['.', '!', '?']))
+        };
+        l.is_empty() || n.is_some_and(|(n, t)| citation_numbers(n).is_some() && !words(t))
     }) {
         lines.pop();
     }
@@ -611,27 +649,79 @@ fn settled(s: &str) -> Vec<String> {
         regex::Regex::new(r"[^\s\[\]]*\d[^\s\[\]]*(?:[ \t]+[^\s\[\]]*\d[^\s\[\]]*)*\[확인 필요\]")
             .expect("정규식")
     });
+    static MARK: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    static DATE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let mark =
+        MARK.get_or_init(|| regex::Regex::new(r"\[[\d ,–-]+\]|https?://\S+").expect("정규식"));
+    let date = DATE.get_or_init(|| {
+        regex::Regex::new(r"\b((?:19|20)\d{2})\. ?(\d{1,2})\. ?(\d{1,2})\b").expect("정규식")
+    });
     let s = open.replace_all(s, " ");
-    let mut out = numbers(&s);
+    let s = mark.replace_all(&s, " ");
+    let mut out = values(&date.replace_all(&s, "$1 $2 $3"));
     let plain: Vec<String> = out
         .iter()
         .filter_map(|n| n.strip_prefix('-').map(String::from))
         .collect();
     out.extend(plain);
-    out.extend(amounts().find_iter(&s).map(|m| amount(m.as_str())));
     out
+}
+
+/// 글 속의 수: 만·천이 붙은 수는 값만("1만 2천"의 1과 2는 따로 세지 않는다), 비율과 배수는 단위까지 붙은 꼴도
+fn values(s: &str) -> Vec<String> {
+    static SPREAD: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    static JO: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    static RATIO: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let n = r"\d[\d,]*(?:\.\d+)?";
+    // "3~4만", "20~30%"의 앞 수에도 뒤의 단위를 붙인다
+    let spread = SPREAD.get_or_init(|| {
+        regex::Regex::new(&format!(
+            r"(?i)({n})( ?(?:[-~∼〜～–]|to|에서) ?)({n})( ?(?:[백천][만억조]?|[만억조]|[%％]|퍼센트|배|thousand|million|billion|trillion))"
+        ))
+        .expect("정규식")
+    });
+    // "5조각", "2 조건"의 조는 수가 아니다
+    let jo = JO.get_or_init(|| regex::Regex::new(r"(\d) ?조([각건항])").expect("정규식"));
+    let ratio = RATIO.get_or_init(|| {
+        regex::Regex::new(&format!(
+            r"(?i)({n}) ?(?:([%％]|퍼센트|per ?cent|프로(?:[^가-힣]|[가는로를의도]|$))|배(?:[^가-힣]|[가는로를의도나]|$)|times|-?fold)"
+        ))
+        .expect("정규식")
+    });
+    let s = jo.replace_all(s, "$1 $2");
+    let s = spread.replace_all(&s, "$1$4$2$3$4");
+    let mut out: Vec<String> = numbers(&amounts().replace_all(&s, " "))
+        .iter()
+        .map(|n| bare(n))
+        .collect();
+    out.extend(amounts().find_iter(&s).map(|m| amount(m.as_str())));
+    out.extend(ratio.captures_iter(&s).map(|c| {
+        let unit = if c.get(2).is_some() { "%" } else { "배" };
+        format!("{}{unit}", bare(&c[1].replace(',', "")))
+    }));
+    out
+}
+
+/// 앞의 0과 소수 끝의 0을 뗀다("05", "10.0")
+fn bare(n: &str) -> String {
+    let (sign, n) = n.strip_prefix('-').map_or(("", n), |n| ("-", n));
+    let n = if n.contains('.') {
+        n.trim_end_matches('0').trim_end_matches('.')
+    } else {
+        n
+    };
+    let cut = n.trim_start_matches('0');
+    let zero = if cut.is_empty() || cut.starts_with('.') {
+        "0"
+    } else {
+        ""
+    };
+    format!("{sign}{zero}{cut}")
 }
 
 /// 이 글의 숫자가 모두 아는 것인가
 fn all_known(run: &str, known: &[String]) -> bool {
-    let rest = amounts().replace_all(run, |c: &regex::Captures| {
-        if known.contains(&amount(&c[0])) {
-            " ".to_string()
-        } else {
-            c[0].to_string()
-        }
-    });
-    numbers(&rest).iter().all(|n| known.contains(n))
+    values(run).iter().all(|n| known.contains(n))
 }
 
 /// 재료에 없는 숫자 뒤에 `[확인 필요]`를 단다. 줄 첫머리의 차례 번호("1. ")는 숫자가 아니다. 붙어 있는 숫자들("1978년 7월 14일")에는 한 번만
@@ -714,6 +804,8 @@ pub(crate) mod tests {
             text: text.into(),
             card: None,
             at: None,
+            prev: None,
+            end: None,
         };
         SuggestRequest {
             materials: vec![
@@ -739,6 +831,8 @@ pub(crate) mod tests {
                         locator: "https://forest.example/shade".into(),
                     }),
                     at: None,
+                    prev: None,
+                    end: None,
                     ..m(
                         MaterialKind::Card,
                         "가로수와 기온 (forest.example)",
@@ -1092,6 +1186,61 @@ pub(crate) mod tests {
             flag_numbers(text, &known),
             "2023년 1만 2천 명이 120만 그루를 심었다. 2023년 1만 3천[확인 필요] 명이 [1] 3만큼[확인 필요] 심었다"
         );
+    }
+
+    #[test]
+    fn a_different_size_or_unit_is_not_the_same_number() {
+        let mark =
+            |known: &str, text: &str| flag_numbers(text, &settled(known)).contains(UNCHECKED);
+        for (known, text) in [
+            ("1만 2천 명", "1만 명"),
+            ("30명", "30만 명"),
+            ("3억 원", "3조 원"),
+            ("2.3도", "2.3%"),
+            ("3 billion", "3억"),
+        ] {
+            assert!(mark(known, text), "{known} → {text}");
+        }
+        for (known, text) in [
+            ("조각 5개", "5조각"),
+            ("30％", "30프로"),
+            ("3만~4만 명", "3~4만 명"),
+            ("2019-05-03", "2019. 5. 3"),
+            ("10%", "10.0%"),
+            ("표 1 조건", "표 1 조건"),
+        ] {
+            assert!(!mark(known, text), "{known} → {text}");
+        }
+    }
+
+    #[test]
+    fn rewriting_keeps_screen_numbers_and_marks_lost_sources() {
+        let shown =
+            "그늘 아래는 2.3도 낮았다[1].\n\n[1] 가로수와 기온, https://forest.example/shade";
+        let mut req = request();
+        req.rewrite = Some(Rewrite {
+            basis: vec![4],
+            text: shown.into(),
+            ask: "[1]은 남기고 [2]는 빼 줘".into(),
+            ..Default::default()
+        });
+        assert!(suggest_message(&req).contains("[4]은 남기고 [2]는 빼 줘"));
+        // 근거에서 빠진 자료의 숫자는 출처를 잃었다
+        let s = check_items(
+            &req,
+            vec![raw("가", "나", &[3], 3, "그늘 아래는 2.3도 낮았다.")],
+        );
+        assert_eq!(s.items[0].text, "그늘 아래는 2.3도[확인 필요] 낮았다.");
+        // 이미 표시한 인용에 또 붙이지 않는다
+        let once = unchecked_citations("그렇다(김, 2020).", &[]);
+        assert_eq!(once, "그렇다(김, 2020)[확인 필요].");
+        assert_eq!(unchecked_citations(&once, &[]), once);
+        // 번호로 시작한 문장은 출처 목록이 아니다
+        assert_eq!(
+            without_list("글.\n\n[4]에 따르면 낮았다."),
+            "글.\n\n[4]에 따르면 낮았다."
+        );
+        assert_eq!(without_list("글.\n\n[4] 숲, https://a.kr"), "글.");
     }
 
     #[test]

@@ -156,6 +156,49 @@ fn flush(chunk: &mut Vec<&str>, end: usize, out: &mut Vec<(usize, Part)>) {
         let t = heading(l).map_or(l.trim(), |(_, t)| t);
         REF_TITLES.contains(&t).then(|| t.to_string())
     };
+    // 출처 목록 바로 다음 줄이나 앞 줄에 빈 줄 없이 이어 쓴 글: 목록은 목록이다
+    let runs = |l: &&&str| numbered(l).is_some();
+    let head = lines.iter().take_while(runs).count();
+    let tail = lines.len() - lines.iter().rev().take_while(runs).count();
+    let cut = if head > 0 && head < lines.len() && refs(&lines[..head]).is_some() {
+        head
+    } else if tail > 0
+        && tail < lines.len()
+        && named(lines[tail - 1]).is_none()
+        && refs(&lines[tail..]).is_some()
+    {
+        tail
+    } else {
+        0
+    };
+    if cut > 0 {
+        let mut rest = lines.split_off(cut);
+        let mid = end - rest.len();
+        flush(&mut lines, mid, out);
+        flush(&mut rest, end, out);
+        return;
+    }
+    // 제목을 단 목록은 줄 사이에 빈 줄이 있어도 하나다
+    if let Some((
+        _,
+        Part::Refs {
+            title: Some(_),
+            items,
+        },
+    )) = out.last_mut()
+        && let Some(more) = lines
+            .iter()
+            .map(|l| numbered(l))
+            .collect::<Option<Vec<_>>>()
+        && !more.is_empty()
+        && more
+            .iter()
+            .zip(items.len() + 1..)
+            .all(|((n, _), i)| *n == i)
+    {
+        items.extend(more);
+        return;
+    }
     if lines.len() > 1
         && let Some(title) = named(lines[0])
         && let Some(items) = refs(&lines[1..])
@@ -164,14 +207,18 @@ fn flush(chunk: &mut Vec<&str>, end: usize, out: &mut Vec<(usize, Part)>) {
         out.push((end - lines.len(), Part::Refs { title, items }));
         return;
     }
+    let title = match out.last().map(|(_, p)| p) {
+        Some(Part::Heading(_, t)) => named(t),
+        Some(Part::Para(p)) if p.len() == 1 => named(&p[0]),
+        _ => None,
+    };
+    let first = |l: &[&str]| match l {
+        [l] if title.is_some() => numbered(l).filter(|(n, _)| *n == 1).map(|i| vec![i]),
+        _ => None,
+    };
     if !lines.is_empty()
-        && let Some(items) = refs(&lines)
+        && let Some(items) = refs(&lines).or_else(|| first(&lines))
     {
-        let title = match out.last().map(|(_, p)| p) {
-            Some(Part::Heading(_, t)) => named(t),
-            Some(Part::Para(p)) if p.len() == 1 => named(&p[0]),
-            _ => None,
-        };
         if title.is_some() {
             out.pop();
         }
@@ -303,6 +350,38 @@ mod tests {
         );
         let lines: Vec<usize> = parse_lines(doc).iter().map(|p| p.0).collect();
         assert_eq!(lines, [0, 1, 4, 6, 8, 9, 10, 12]);
+    }
+
+    #[test]
+    fn a_list_stays_a_list_next_to_text_and_under_a_title() {
+        let list = |title: Option<&str>, items: &[&str]| Part::Refs {
+            title: title.map(String::from),
+            items: (1..).zip(s(items)).collect(),
+        };
+        // 목록 바로 다음 줄이나 앞 줄에 이어 썼다
+        let doc =
+            "[1] 가, https://a.kr/1\n이어 쓴 글이다.\n\n앞의 글이다[1].\n[1] 나, https://b.kr/1";
+        assert_eq!(
+            parse_lines(doc),
+            [
+                (0, list(None, &["가, https://a.kr/1"])),
+                (1, Part::Para(s(&["이어 쓴 글이다."]))),
+                (3, Part::Para(s(&["앞의 글이다[1]."]))),
+                (4, list(None, &["나, https://b.kr/1"])),
+            ]
+        );
+        // 제목이 있으면 주소 없는 한 줄도, 줄 사이를 띄운 것도 목록이다
+        let title = Some("참고 문헌");
+        assert_eq!(parse("참고 문헌\n\n[1] 가"), [list(title, &["가"])]);
+        assert_eq!(
+            parse("참고 문헌\n\n[1] 가\n\n[2] 나\n\n끝 글."),
+            [list(title, &["가", "나"]), Part::Para(s(&["끝 글."]))]
+        );
+        // "[1] 이 말은"으로 시작한 문단은 글이다
+        assert_eq!(
+            parse("[1] 이 말은\n글이다."),
+            [Part::Para(s(&["[1] 이 말은", "글이다."]))]
+        );
     }
 
     #[test]

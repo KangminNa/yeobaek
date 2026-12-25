@@ -46,6 +46,8 @@ const HERE_CHARS: usize = 1_500;
 /// 머무는 문단의 앞뒤 이만큼은 긴 글의 앞쪽이라도 길게 보낸다
 const NEAR: usize = 2;
 const ALREADY: usize = 20;
+/// 긴 문단의 끝을 알아보려고 남기는 길이
+const END_CHARS: usize = 40;
 /// 화면과 기록에 남기는 근거의 길이
 const BASIS_CHARS: usize = 160;
 /// 보여 주는 지난 추천의 수
@@ -192,7 +194,7 @@ fn own(m: &Material) -> bool {
 /// 기록에 남은 재료가 지금 재료의 몇 번인가(1부터). 이제 재료에 없으면 끝에 더한다. 고쳐 써서 없어진 문단이면 없음
 fn number(materials: &mut Vec<Material>, pieces: &[Piece], old: &Material) -> Option<usize> {
     let (found, fresh) = if own(old) {
-        let at = place::find(pieces, old)?;
+        let at = place::find_end(pieces, old)?;
         let now = Material {
             text: cut(&pieces[at].line, FULL_CHARS),
             at: Some(at),
@@ -226,13 +228,21 @@ fn blanks(text: &str) -> impl Iterator<Item = &str> {
 impl Session {
     /// 지금까지의 답, 오래된 것부터
     fn suggested(&self) -> Result<Vec<(i64, u64, Stored)>, String> {
-        Ok(self
+        let mut all: Vec<(i64, u64, Stored)> = self
             .store
-            .recent_events(&[kind::SUGGESTED], ALREADY)
+            .recent_events(&[kind::SUGGESTED], 10 * ALREADY)
             .map_err(err)?
             .into_iter()
             .filter_map(|e| Some((e.id, e.at, serde_json::from_str(&e.data).ok()?)))
-            .collect())
+            .collect();
+        // 빈 답과 예전 기록에 섞인 실패는 몫으로 세지 않는다
+        let mut full = 0;
+        let oldest = all.iter().rposition(|a| {
+            full += usize::from(!a.2.items.is_empty());
+            full == ALREADY
+        });
+        all.drain(..oldest.unwrap_or(0));
+        Ok(all)
     }
 
     /// 다시 쓴 추천, 자리마다 쓴 차례로
@@ -411,6 +421,8 @@ impl Session {
             text,
             card: None,
             at: None,
+            prev: None,
+            end: None,
         };
         let mut out = Vec::new();
         for (name, value) in self.purpose_view()?.fields {
@@ -444,8 +456,15 @@ impl Session {
             } else {
                 (MaterialKind::Paragraph, BRIEF_CHARS)
             };
+            let skip = char_len(&p.line).checked_sub(END_CHARS);
+            let long = skip.filter(|s| s + END_CHARS > BASIS_CHARS);
             out.push(Material {
                 at: Some(i),
+                prev: place::twin(pieces, i).then(|| {
+                    i.checked_sub(1)
+                        .map_or(String::new(), |j| cut(&pieces[j].line, BRIEF_CHARS))
+                }),
+                end: long.map(|s| p.line.chars().skip(s).collect()),
                 ..m(kind, "", cut(&p.line, max))
             });
         }
@@ -474,6 +493,8 @@ impl Session {
                     locator: s.locator,
                 }),
                 at: None,
+                prev: None,
+                end: None,
             });
         }
         for h in self.library.iter().take(crate::library::CONTEXT_HITS) {
@@ -705,7 +726,10 @@ fn piece<'a>(pieces: &'a [Piece], old: &Material) -> Option<&'a Piece> {
 
 fn version(pieces: &[Piece], Kept { s, make }: Kept) -> VersionView {
     // 기록에는 문단의 앞머리만 있다. 지금 문단의 끝까지 찾아 그 뒤에 넣는다
-    let after = s.after.and_then(|a| piece(pieces, &a));
+    let after = s
+        .after
+        .and_then(|a| place::find_end(pieces, &a))
+        .map(|i| &pieces[i]);
     let basis = |b: Material| BasisView {
         range: own(&b)
             .then(|| piece(pieces, &b).map(|p| p.range))
@@ -1061,6 +1085,8 @@ mod tests {
             text: text.into(),
             card: None,
             at: None,
+            prev: None,
+            end: None,
         };
         let here = "그해 여름 골목은 유난히 더웠다. 나무가 없어서 그랬을 것이다. 저녁이면 할머니들이 앉아 있던 평상도 함께 사라졌다.";
         let p = s.begin_suggest(None, at(10), false).unwrap();

@@ -356,6 +356,7 @@ ul.predictions { list-style: none; padding: 0; margin: 0; }
 /* 함께 보낼 맥락은 물음 칸에 들어왔을 때만. 보내려면 들어와야 하므로 늘 보고 보낸다 */
 #suggest-panel .ask:not(:focus-within) .context { display: none; }
 #suggest-line { margin: 0 0 8px !important; }
+#suggest-rest { display: block; }
 ul.suggestions, ul.suggest-basis { list-style: none; padding: 0; margin: 0; }
 .suggestion { border-top: 1px solid var(--rule); overflow-wrap: anywhere; }
 #suggest > .suggestion:first-child { border-top: 0; }

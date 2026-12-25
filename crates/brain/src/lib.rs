@@ -710,7 +710,8 @@ fn unchecked_citations(text: &str, kept: &[String]) -> String {
     let url =
         URL.get_or_init(|| regex::Regex::new(r#"https?://[^\s)\]>"'，。]+"#).expect("정규식"));
     let cite = CITE.get_or_init(|| {
-        regex::Regex::new(r"\([^()\n]{1,60}?,\s*(?:19|20)\d{2}[a-z]?\)").expect("정규식")
+        regex::Regex::new(r"(\([^()\n]{1,60}?,\s*(?:19|20)\d{2}[a-z]?\))(?:\[확인 필요\])*")
+            .expect("정규식")
     });
     let text = url.replace_all(text, |c: &regex::Captures| {
         let u = c[0].trim_end_matches(['.', ',', ';', ':']);
@@ -721,7 +722,7 @@ fn unchecked_citations(text: &str, kept: &[String]) -> String {
             format!("[확인 필요]{tail}")
         }
     });
-    cite.replace_all(&text, "$0[확인 필요]").into_owned()
+    cite.replace_all(&text, "$1[확인 필요]").into_owned()
 }
 
 /// 본문의 출처 번호를 바꾼다. `[2]`, `[1, 3]`, `[1][3]` 꼴을 읽는다. 버린 번호는 `[확인 필요]`

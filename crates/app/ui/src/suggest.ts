@@ -3,7 +3,7 @@
 // - 추천 글은 써줘의 미리보기와 같다(점선은 아직 본문이 아니라는 뜻). 같은 요청 번호로 넣고, 앱이 같은 글인지 확인해 AI가 쓴 글로 남긴다.
 // - 넣을 자리는 AI가 이어 쓴 문단 바로 뒤다. 그 문단의 끝을 글 앞에 보인다. 커서가 있는 문단 뒤에 넣을 수도 있다(place.ts).
 // - 넣었는지는 화면이 기억하지 않는다. 앱이 본문의 작성 출처에서 찾는다. 되돌리면 다시 넣을 수 있다.
-// - 새 추천이 와도 읽던 것을 바꿔 끼우지 않고 "새 추천 보기"를 보인다. 저절로 바꾸는 때는 둘뿐이다: 보던 것을 모두 넣거나 치웠을 때,
+// - 새 추천이 와도 읽던 것을 바꿔 끼우지 않고 "새 추천 보기"를 보인다. 저절로 바꾸는 때는 둘뿐이다: 보던 것을 모두 넣거나 치운 뒤에 새것이 왔을 때,
 //   새것이 온 뒤에 글을 더 쓰고 멈췄을 때(keeps). 보이는 것이 그대로인 추천은 다시 그리지 않는다(적던 말과 초점이 남는다).
 // - 자리는 누를 때마다 앱에서 다시 받는다. 그사이 쓴 글만큼 밀렸을 수 있다.
 // - 근거는 모델의 글이 아니라 앱이 보낸 재료다. 바깥 글이 섞이므로 늘 textContent로 넣는다(innerHTML 금지).
@@ -96,6 +96,8 @@ export function createSuggest(d: Desk) {
 
   for (const e of ["pointermove", "pointerdown", "wheel"]) panel.addEventListener(e, () => (touched = Date.now()), { passive: true });
   panel.addEventListener("pointerleave", () => (touched = 0));
+  /** 고쳐 달라고 한 글이 그려진 때. 본 뒤에 더 써야 바꾼다 */
+  let answered = 0;
   /** 고칠 말을 적는 중. 그 추천을 옮기거나 갈면 초점과 조합이 끊긴다 */
   const asking = () => !!document.activeElement?.matches(".suggest-ask");
 
@@ -134,10 +136,13 @@ export function createSuggest(d: Desk) {
     return null;
   }
 
+  /** 고칠 말을 적거나 고친 글을 기다리는 중 */
+  const busyWith = (v: SuggestView) => asking() || v.items.some((s) => stateOf(keyOf(s)).making);
+
   /** 새 추천이 와 있어도 보던 것을 그대로 둘까. 본문을 떠나 있으면 typedAt은 0이다 */
   function keeps(v: SuggestView): boolean {
-    if (asking() || v.items.some((s) => stateOf(keyOf(s)).making)) return true;
-    return v.items.some((s) => !s.placed && !s.off) && (d.typedAt() <= v.newer! || touched > d.typedAt());
+    if (busyWith(v)) return true;
+    return v.items.some((s) => !s.placed && !s.off) && (d.typedAt() <= Math.max(v.newer!, answered) || touched > d.typedAt());
   }
 
   /** 지금 글 기준으로 다시 받는다(AI를 부르지 않는다). 새 추천이 와 있으면 규칙대로 바꾸거나(auto), 그대로 두거나(stay), 그것을 본다(new).
@@ -176,7 +181,23 @@ export function createSuggest(d: Desk) {
     return v.items.some(seen) ? `AI(${v.done.model})가 썼습니다 · ${time(v.done.at)}` : "남은 추천이 없습니다.";
   }
 
+  /** 위의 추천이 바뀌어도 읽던 것(추천이나 대화)은 제자리에 둔다. WebKit에는 스크롤 고정(overflow-anchor)이 없다 */
   function draw() {
+    const box = $("suggest-scroll");
+    const edge = box.getBoundingClientRect().top;
+    // 맨 위에 있으면 새 추천을 보인다. 다만 물음 칸에 있으면 읽던 답이 먼저다
+    const hold = box.scrollTop > 0 || $("ask").contains(document.activeElement);
+    const at = hold ? [...box.querySelectorAll(".suggestion, .turn")].find((e) => e.getBoundingClientRect().bottom > edge) : undefined;
+    const was = at?.getBoundingClientRect().top ?? 0;
+    const key = (at as HTMLElement | undefined)?.dataset.key;
+    const list = at?.parentElement;
+    drawAll();
+    // 지난 추천으로 간 것은 따라가지 않는다(새로 받은 것이 칸 밖에 남는다)
+    const now = at?.isConnected ? at : key && box.querySelector(`[data-key="${key}"]`);
+    if (now && now.parentElement === list && now.getClientRects().length) box.scrollTop += now.getBoundingClientRect().top - was;
+  }
+
+  function drawAll() {
     const v = view;
     if (!v) return;
     const inside = panel.contains(document.activeElement);
@@ -201,7 +222,7 @@ export function createSuggest(d: Desk) {
     const n = current(s);
     const v = s.versions[n];
     const basis = v.basis.map((b) => [b.kind, b.title, b.text, !!b.range, b.card]);
-    const sign = JSON.stringify([v.what, v.why, v.text, v.tail, basis, s.placed, s.off, n, readable(s), u.making, u.failed]);
+    const sign = JSON.stringify([v.what, v.why, v.text, !!v.tail, basis, s.placed, s.off, n, readable(s), u.making, u.failed]);
     const old = drawn.get(key);
     const on = document.activeElement;
     // 고칠 말을 적는 중이면 다음에 간다. 지금 갈면 조합하던 글자가 끊긴다
@@ -211,11 +232,16 @@ export function createSuggest(d: Desk) {
     const box = li.querySelector("details");
     const want = s.placed ? !!u.openPlaced : (u.open ?? open);
     if (box && box.open !== want) box.open = want;
-    if (same) return li;
+    if (same) {
+      // 이어 쓰면 앞 문단의 끝만 달라진다. 그 줄만 바꾼다: 통째로 갈면 초점과 골라 둔 글이 풀린다
+      const tail = li.querySelector("button.suggest-tail")?.lastChild;
+      if (v.tail && tail && tail.textContent !== v.tail) tail.textContent = v.tail;
+      return li;
+    }
     const act = on instanceof HTMLElement && old?.li.contains(on) ? on.dataset.act : undefined;
     old?.li.replaceWith(li);
     drawn.set(key, { sign, li });
-    if (act) (li.querySelector<HTMLElement>(`[data-act="${act}"]`) ?? li.querySelector<HTMLElement>("summary, button"))?.focus();
+    if (act) (li.querySelector<HTMLElement>(`[data-act="${act}"]`) ?? li.querySelector<HTMLElement>("summary, button"))?.focus({ preventScroll: true });
     return li;
   }
 
@@ -233,14 +259,14 @@ export function createSuggest(d: Desk) {
       const back = button("back", "되돌리기", () => void dismiss(key, false), { class: "link", "aria-label": `되돌리기: ${v.what}` });
       return el("li", { class: "suggestion", "data-key": key }, el("p", { class: "suggest-note" }, `치웠습니다: ${v.what} `, back));
     }
-    const head = el("summary", {}, el("strong", { class: "suggest-what" }, v.what), s.placed ? el("span", { class: "suggest-placed" }, "본문에 넣음") : null);
+    const head = el("summary", { "data-act": "title" }, el("strong", { class: "suggest-what" }, v.what), s.placed ? el("span", { class: "suggest-placed" }, "본문에 넣음") : null);
     head.addEventListener("click", () => (u[s.placed ? "openPlaced" : "open"] = !(head.parentElement as HTMLDetailsElement).open));
     const body: (HTMLElement | null)[] = [el("p", { class: "suggest-why" }, v.why)];
 
     if (v.text && !s.placed) {
       const before = v.tail
         ? button("tail", "", () => void visit(key, (w) => w.after), { class: "suggest-tail", title: "이 문단 바로 뒤에 넣습니다. 누르면 그 문단으로 갑니다" })
-        : el("p", { class: "suggest-tail" }, "커서가 있는 문단 뒤에 넣습니다");
+        : el("p", { class: "suggest-tail" }, "커서가 있는 문단 뒤에 넣습니다(커서를 둔 적이 없으면 글 끝에)");
       if (v.tail) before.append(el("span", { class: "tag" }, "내 글"), v.tail);
       const [own, sources] = splitSources(v.text);
       body.push(
@@ -361,9 +387,17 @@ export function createSuggest(d: Desk) {
       const n = mine && current(mine);
       const now = await fresh();
       if (seq !== d.seq()) return;
-      const v = n === undefined || n === null ? undefined : find(now, key)?.versions[n];
+      const s = find(now, key);
+      if (s?.placed) return void (await refresh("stay")); // 빠르게 두 번 눌렀다. 이미 본문에 있다
+      const v = n === undefined || n === null ? undefined : s?.versions[n];
       if (!v?.text || v.make === null) return d.notice("넣지 못했습니다. 잠시 뒤에 다시 눌러 주세요");
-      const p = placeText(d.view.state.doc, atCursor ? null : v.after, d.view.state.selection.main.head, v.text);
+      // 화면이 보이던 자리를 그사이 잃었으면(그 문단을 고쳐 썼다) 커서 자리에 말없이 넣지 않는다
+      if (!atCursor && !v.after && mine!.versions[n!]?.after) {
+        await refresh("stay");
+        return d.notice("그 문단이 바뀌어 넣을 자리를 다시 보였습니다. 보고 다시 눌러 주세요");
+      }
+      const at = d.moved() ? d.view.state.selection.main.head : d.view.state.doc.length;
+      const p = placeText(d.view.state.doc, atCursor ? null : v.after, at, v.text);
       d.view.dispatch({
         changes: { from: p.from, insert: p.insert },
         selection: { anchor: p.select[0], head: p.select[1] },
@@ -402,6 +436,7 @@ export function createSuggest(d: Desk) {
       u.making = false;
       u.failed = error;
       if (error) return draw();
+      answered = Date.now();
       u.at = undefined; // 새로 쓴 글을 보인다
       if (u.ask?.trim() === ask) u.ask = "";
       void refresh("stay").then(draw);
@@ -423,8 +458,9 @@ export function createSuggest(d: Desk) {
   }
 
   go.addEventListener("click", async () => {
-    if (!d.opened() || busy() || !view || view.short) return;
+    if (!d.opened() || !view || go.getAttribute("aria-disabled") === "true") return;
     const seq = d.seq();
+    const from = shown();
     asked = seq;
     failed = "";
     draw();
@@ -440,7 +476,8 @@ export function createSuggest(d: Desk) {
     d.paint("suggest now", () => {
       failed = error;
       draw();
-      void refresh(error || asking() ? "stay" : "new");
+      // 기다리는 사이 다른 묶음이 그려졌으면(저절로 온 것이 먼저 왔다) 그것을 읽는 중이다
+      void refresh(error || shown() !== from || (view && busyWith(view)) ? "stay" : "new");
     });
   });
   more.addEventListener("click", async () => {
@@ -476,7 +513,7 @@ export function createSuggest(d: Desk) {
       ui = new Map();
       drawn = new Map();
       failed = "";
-      touched = 0;
+      touched = answered = 0;
       sync($("suggest"), []);
       $("suggest-past").hidden = true;
       $("suggest-status").textContent = "";

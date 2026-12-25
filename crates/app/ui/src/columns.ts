@@ -52,7 +52,7 @@ export function createColumns(d: Desk) {
   }
 
   for (const [i, s] of SIDES.entries()) {
-    $(TOGGLE[s]).title = `${$(s).ariaLabel} 칸을 여닫습니다 (${MOD}${i + 2})`;
+    $(TOGGLE[s]).title = `${$(s).ariaLabel} 칸을 여닫습니다. ${MOD}${i + 2}: 이 칸으로 가기, 칸 안에서는 닫기`;
     $(TOGGLE[s]).addEventListener("click", () => set(s, !shown().includes(s)));
     $(s).addEventListener("keydown", (e) => {
       if (e.key !== "Escape" || e.isComposing || e.keyCode === 229 || e.defaultPrevented) return;

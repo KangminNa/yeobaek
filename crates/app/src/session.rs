@@ -444,7 +444,7 @@ impl Session {
         };
         match e.via {
             Via::Type | Via::Delete => (kind::EDIT, Insert::As(Origin::Human, None)),
-            Via::Paste => (kind::PASTE, Insert::As(Origin::Paste, None)),
+            Via::Paste => (kind::PASTE, Insert::Paste),
             Via::Drop => (kind::EDIT, Insert::As(Origin::Paste, None)),
             Via::Undo | Via::Redo | Via::Other => (kind::EDIT, Insert::Restore),
             Via::AiWrite => ai(Origin::AiWrite, kind::AI_INSERT),

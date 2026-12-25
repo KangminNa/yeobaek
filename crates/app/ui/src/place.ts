@@ -13,7 +13,7 @@ const LONG = 600;
 export const TODO = /\[(?!\d+\])[^[\]\n]{2,80}\]/;
 const UNCHECKED = "[확인 필요]";
 /** 앱이 글 끝에 단 출처 목록 */
-const SOURCES = /\n\n\[1\] [^]*$/;
+const SOURCES = /\n\n\[1\] (?:(?!\n\n)[^])*$/;
 /** 본문에 있는 그 목록의 첫 줄. 주소로 끝난다(손으로 단 목록은 아니다) */
 const SOURCE_LINE = /^\[1\] .*, https?:\/\/\S+$/;
 
@@ -40,7 +40,7 @@ export function placeText(doc: Text, after: Range | null, cursor: number, text: 
     let end = n + 1;
     while (end <= doc.lines && !words(end)) end++;
     if (end > doc.lines || !SOURCE_LINE.test(doc.line(end).text)) return 0;
-    while (words(end + 1)) end++;
+    while (end < doc.lines && /^\[\d+\] /.test(doc.line(end + 1).text)) end++;
     return end;
   };
 

@@ -888,3 +888,37 @@ fn numbers_follow_the_list_that_came_with_the_text() {
     let want = "1. 숲, <https://a.example/1>\n2. 홍길동, 책 하나\n3. 김철수, 책 둘";
     assert_eq!(list(&s).trim(), want);
 }
+
+/// 손으로 쓴 글의 번호를 앱이 넣은 글의 목록으로 이었으면 그 문장을 짚어 알린다
+#[test]
+fn a_guessed_source_is_named_before_export() {
+    let before = |text: &str, made: &[(usize, i64, usize)]| {
+        convert(
+            text,
+            "제목",
+            Format::Markdown,
+            &PaperInfo::default(),
+            &HashMap::new(),
+            made,
+        )
+        .unwrap()
+        .0
+        .before
+    };
+    let own = "내 주장이다[1].\n\n그늘은 시원하다[1].\n\n[1] 숲, https://a.example/1";
+    let made = [(2, 5, 10), (4, 5, 25)];
+    let said = before(own, &made);
+    let guess: Vec<_> = said
+        .iter()
+        .filter(|b| b.contains("맞는지 보세요: "))
+        .collect();
+    assert_eq!(guess.len(), 1, "{said:?}");
+    assert!(guess[0].contains("숲") && guess[0].contains("내 주장이다"));
+    // 내 목록이 있으면 짐작이 아니다
+    let listed = format!("{own}\n\n참고 문헌\n\n[1] 홍길동");
+    let said = before(&listed, &made);
+    assert!(
+        !said.iter().any(|b| b.contains("추천 글의 출처")),
+        "{said:?}"
+    );
+}
