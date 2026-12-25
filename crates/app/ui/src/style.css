@@ -219,6 +219,12 @@ ol.turns { list-style: none; padding: 0; margin: 0 0 12px; }
 .setup-roles dt { padding-top: 4px; }
 .setup-roles dd { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0; }
 .setup-roles select { padding: 4px; font: inherit; }
+.setup-need { margin: 8px 0 16px; padding: 10px 12px; border: 1px solid var(--ink); border-radius: 4px; }
+.setup-need[hidden] { display: none; }
+.setup-need p { margin: 0; }
+.setup-need button { margin-top: 8px; }
+.setup-nokey { font-weight: 600; }
+.setup-nokey:empty { display: none; }
 .setup-foot { display: flex; justify-content: flex-end; margin-top: 32px; }
 .new-form { display: flex; gap: 6px; }
 .new-form[hidden] { display: none; }

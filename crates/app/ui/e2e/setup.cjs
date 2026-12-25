@@ -49,7 +49,7 @@ const OPENAI = 'sk-proj-OPENSECRET0123456789abcdef';
         const on = key('openai').source === 'keychain';
         const extra = on ? [{ id: 'openai/gpt-x', label: 'OpenAI · gpt-x' }] : [];
         return {
-          choices: [...v.choices, ...extra, { id: 'claude-code/default', label: 'Claude Code · 로그인한 계정의 기본 모델' }],
+          choices: [...v.choices, ...extra, ...(window.__noCli ? [] : [{ id: 'claude-code/default', label: 'Claude Code · 로그인한 계정의 기본 모델' }, { id: 'claude-code/opus', label: 'Claude Code · opus' }])],
           images: on ? [{ id: 'openai/gpt-image-x', label: 'OpenAI · gpt-image-x' }] : [],
           notes: [],
         };
@@ -98,6 +98,14 @@ const OPENAI = 'sk-proj-OPENSECRET0123456789abcdef';
   assert.strictEqual(await page.isDisabled('.setup-step:nth-of-type(3) button'), true, '서재 전에는 가져오기 못 함');
   assert.strictEqual(await page.isDisabled('.setup-step:nth-of-type(5) button'), true, '서재 전에는 글 못 만듦');
 
+  // 1-1) 고른 모델의 키가 없으면 역할마다 말하고, Claude Code가 있으면 단추 하나로 바꾼다(키를 넣으면 사라진다: 2번)
+  const noKey = () => page.$$eval('.setup-nokey', (e) => e.map((x) => x.textContent));
+  await page.waitForSelector('.setup-need >> text=Claude Code로 바꾸기');
+  if (process.argv[2]) await page.screenshot({ path: process.argv[2].replace(/(\.png)?$/, '-need.png') });
+  assert.match(await page.textContent('.setup-need'), /^대화, 자동 수집, 써줘에 고른 모델은 API 키가 없어/);
+  const lack = 'Anthropic API 키가 없어 쓸 수 없습니다';
+  assert.deepStrictEqual(await noKey(), [lack, lack, lack, ''], '고르지 않은 사진은 키가 필요 없다');
+
   // 2) 키: 틀린 꼴은 까닭을 보여준다. 입력칸은 보낼 때마다 비운다
   const A = '[data-provider=anthropic]';
   const O = '[data-provider=openai]';
@@ -113,6 +121,8 @@ const OPENAI = 'sk-proj-OPENSECRET0123456789abcdef';
   assert.match(await page.textContent(`${A} .setup-msg`), /키체인에 저장했습니다/);
   assert.strictEqual(await page.isVisible(`${A} >> text=키체인에서 지우기`), true);
   assert.strictEqual(await page.isVisible(`${O} >> text=키체인에서 지우기`), false);
+  assert.deepStrictEqual(await noKey(), ['', '', '', '']);
+  assert.strictEqual(await page.isVisible('.setup-need'), false, '키를 넣으면 안내가 사라진다');
   // Claude Code는 키 없이 고르는 칸에 나온다(목록은 늦게 온다)
   await page.waitForSelector('select[data-role=chat] option[value="claude-code/default"]', { state: 'attached' });
   assert.strictEqual(await page.$('select option[value="openai/gpt-x"]'), null, 'OpenAI 키가 없으면 그 목록도 없다');
@@ -250,6 +260,39 @@ const OPENAI = 'sk-proj-OPENSECRET0123456789abcdef';
   await page.press('#new-title', 'Enter');
   await page.waitForFunction(() => document.querySelector('#title').textContent.includes('둘째 글'));
   assert.strictEqual(await page.isVisible('#new-form'), false);
+
+  // 10) 키를 지우면 다시 알리고, 단추는 키가 없는 역할만 바꾼다(OpenAI로 고른 대화와 사진은 그대로)
+  await page.click('#settings');
+  await page.waitForSelector('select[data-role=chat] option[value="openai/gpt-x"]', { state: 'attached' });
+  await page.selectOption('select[data-role=chat]', 'openai/gpt-x');
+  await page.waitForFunction(() => window.__calls.filter((c) => c.cmd === 'save_models').length === 3);
+  await page.evaluate(() => (window.__noCli = true));
+  await page.click(`${A} >> text=키체인에서 지우기`);
+  await page.waitForFunction(() => document.querySelector('.setup-need').textContent.includes('찾지 못했습니다'));
+  assert.strictEqual(await page.isVisible('.setup-need button'), false, 'Claude Code가 없으면 단추도 없다');
+  await page.keyboard.press('Escape');
+  await page.evaluate(() => (window.__noCli = false));
+  await page.click('#settings');
+  await page.waitForSelector('.setup-need button:not([hidden])');
+  assert.match(await page.textContent('.setup-need'), /^자동 수집, 써줘에 고른/);
+  await page.click('.setup-need button');
+  await page.waitForFunction(() => document.querySelector('.setup-need').hidden);
+  assert.deepStrictEqual((await calls('save_models')).at(-1).args.models, {
+    chat: 'openai/gpt-x',
+    auto: 'claude-code/default',
+    make: 'claude-code/default',
+    photo: 'openai/gpt-image-x',
+  });
+  assert.strictEqual(await page.inputValue('select[data-role=make]'), 'claude-code/default');
+  assert.strictEqual(await page.evaluate(() => document.activeElement.dataset.role), 'chat', '초점을 잃지 않는다');
+  // 사진은 Claude Code로 바꿀 수 없다: 그 줄에만 말하고 단추로 건드리지 않는다
+  await page.click(`${O} >> text=키체인에서 지우기`);
+  await page.waitForFunction(() => /^대화에 고른/.test(document.querySelector('.setup-need').textContent));
+  assert.match((await noKey())[3], /^OpenAI API 키가 없어/);
+  await page.click('.setup-need button');
+  await page.waitForFunction(() => document.querySelector('.setup-need').hidden);
+  const last = (await calls('save_models')).at(-1).args.models;
+  assert.deepStrictEqual([last.chat, last.photo], ['claude-code/default', 'openai/gpt-image-x']);
 
   await browser.close();
   console.log('ALL OK');

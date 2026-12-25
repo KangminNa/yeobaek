@@ -37,9 +37,7 @@ impl Google {
     pub fn connect(model: impl Into<String>, keys: &dyn KeyStore) -> Result<Self, BrainError> {
         match keys.get(PROVIDER) {
             Ok(Some(k)) => Self::with(BASE, REDIRECT, k, model),
-            _ => Err(BrainError::Unavailable(
-                "Google 키가 없습니다. 설정에서 넣어 주세요".into(),
-            )),
+            _ => Err(crate::keys::missing("Google")),
         }
     }
 

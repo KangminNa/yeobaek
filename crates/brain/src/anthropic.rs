@@ -14,6 +14,7 @@
 
 use std::sync::Arc;
 
+use anthropic::error::RequestError;
 use anthropic::types::messages::{
     ContentBlock, ContentBlockParam, EffortLevel, JsonOutputFormat, Message, MessageContentParam,
     MessageCreateParams, MessageCreateParamsContainer, MessageParam, OutputConfig, StopReason,
@@ -23,7 +24,7 @@ use anthropic::types::models::ModelListParams;
 use anthropic::{ApiErrorKind, CallError, Client};
 use serde_json::json;
 
-use crate::keys::{KeyStore, Secret};
+use crate::keys::{self, KeyStore, Secret};
 use crate::reference::{self, Entry, Finder, INDICATORS, References, Spot};
 use crate::scholar::{self, Indexes, Paper, Scholar};
 use crate::{
@@ -651,10 +652,10 @@ fn usage(message: &Message) -> Usage {
 
 /// SDK 오류를 두뇌 오류로. 메시지에 키가 섞여 나가지 않도록 SDK 오류 글은 종류만 남긴다
 /// 키체인 키 → 환경. 오류 문구에 키는 들어가지 않는다
-pub fn client(keys: &dyn KeyStore) -> Result<Client, BrainError> {
+pub fn client(store: &dyn KeyStore) -> Result<Client, BrainError> {
     // 키체인에 없거나 키체인을 쓸 수 없으면(키체인 서비스가 없는 Linux 등) SDK가 찾는 곳
     // (환경 변수, `ant auth login` 프로필)을 쓴다. 여백은 그 값을 읽지 않는다
-    let built = match keys.get("anthropic") {
+    let built = match store.get("anthropic") {
         Ok(Some(k)) => Client::builder().api_key(k.expose()).build(),
         Ok(None) | Err(_) => Client::from_env(),
     };
@@ -685,6 +686,8 @@ fn map_error(e: CallError) -> BrainError {
             ApiErrorKind::RateLimit => BrainError::RateLimited,
             kind => BrainError::Unavailable(format!("API 오류 {kind:?} ({})", api.status())),
         },
+        // 키체인에도, SDK가 찾는 곳에도 없다. 보내지 않고 실패한다
+        CallError::Request(RequestError::MissingCredentials { .. }) => keys::missing("Anthropic"),
         CallError::Timeout(_) => BrainError::Unavailable("시간 초과".into()),
         CallError::Connection(_) => BrainError::Unavailable("연결 실패".into()),
         other => BrainError::Unavailable(format!("API 오류 {}", kind_name(&other))),
@@ -785,6 +788,32 @@ mod tests {
             matches!(brain(&url).check().unwrap_err(), BrainError::Unavailable(_)),
             "403은 키 탓이 아니다"
         );
+    }
+
+    /// 키가 어디에도 없으면 무엇을 할지 말한다("API 오류 Request"가 아니라)
+    #[test]
+    fn missing_key_says_what_to_do() {
+        let client = Client::builder()
+            .base_url("http://127.0.0.1:9")
+            .max_retries(0)
+            .build()
+            .unwrap();
+        let e = AnthropicBrain::with_client(client, "claude-opus-5-5")
+            .unwrap()
+            .check()
+            .unwrap_err();
+        assert!(matches!(e, BrainError::Blocked(_)), "{e:?}");
+        let e = e.to_string();
+        assert!(e.contains("Anthropic API 키가 없습니다"), "{e}");
+        assert!(e.contains("Claude Code"), "{e}");
+        // 다른 회사도 같은 말로
+        let none = crate::keys::MemoryKeys::default();
+        for e in [
+            crate::openai::OpenAi::connect("m", &none).err().unwrap(),
+            crate::google::Google::connect("m", &none).err().unwrap(),
+        ] {
+            assert!(matches!(e, BrainError::Blocked(_)), "{e:?}");
+        }
     }
 
     fn brain(url: &str) -> AnthropicBrain {

@@ -11,6 +11,8 @@ use std::sync::Mutex;
 
 use serde::Serialize;
 
+use crate::BrainError;
+
 /// 키체인 서비스 이름
 pub const SERVICE: &str = "yeobaek";
 
@@ -146,6 +148,13 @@ pub fn source(store: &dyn KeyStore, provider: &str) -> KeySource {
         return KeySource::Environment;
     }
     KeySource::Missing
+}
+
+/// 그 회사 키가 없어 부르지 못했다. 다시 해도 같으니 사람이 할 일을 말한다
+pub fn missing(name: &str) -> BrainError {
+    BrainError::Blocked(format!(
+        "{name} API 키가 없습니다. 설정에서 키를 넣거나 다른 모델(키 없이 쓰는 Claude Code 등)을 골라 주세요"
+    ))
 }
 
 /// 키를 넣을 수 있는 회사: (키체인 계정 이름, 보여줄 이름, 키 머리)

@@ -48,11 +48,7 @@ impl OpenAi {
     pub fn connect(model: impl Into<String>, keys: &dyn KeyStore) -> Result<Self, BrainError> {
         let key = match keys.get(PROVIDER) {
             Ok(Some(k)) => k,
-            _ => {
-                return Err(BrainError::Unavailable(
-                    "OpenAI 키가 없습니다. 설정에서 넣어 주세요".into(),
-                ));
-            }
+            _ => return Err(crate::keys::missing("OpenAI")),
         };
         Self::with(BASE, key, model)
     }

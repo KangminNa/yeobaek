@@ -29,19 +29,26 @@ export function createSetup(root: HTMLElement, d: SetupDeps) {
   const heading = el("h1", { id: "setup-title" });
   const lead = el("p", { class: "muted" });
 
-  // 1. 모델 연결: 회사마다 키 칸 하나(처음 그릴 때 만든다)
+  // 1. 모델 연결: 고른 모델의 키가 없으면 맨 위에서 알리고, Claude Code가 있으면 한 번에 바꾼다
+  const needText = el("p", { "aria-live": "polite" });
+  const needGo = el("button", { type: "button", class: "primary" }, "Claude Code로 바꾸기") as HTMLButtonElement;
+  const need = el("div", { class: "setup-need" }, needText, needGo);
+  // 회사마다 키 칸 하나(처음 그릴 때 만든다)
   const keyBox = el("div", { class: "setup-keys" });
   const keyRows = new Map<string, KeyRow>();
   /** 회사에서 받은 목록까지 더한 모델(늦게 온다) */
   let fetched: backend.Choice[] | null = null;
   let fetchedImages: backend.Choice[] | null = null;
   const selects = ROLES.map(([role]) => el("select", { "data-role": role }) as HTMLSelectElement);
+  /** 역할마다: 고른 모델의 키가 없다는 말(있으면 비어 있다) */
+  const noKeys = ROLES.map(([role]) => el("span", { class: "setup-nokey", id: `setup-nokey-${role}` }));
+  selects.forEach((s, i) => s.setAttribute("aria-describedby", noKeys[i].id));
   const roles = el(
     "dl",
     { class: "setup-roles" },
     ...ROLES.flatMap(([, name, hint], i) => [
       el("dt", {}, name),
-      el("dd", {}, selects[i], el("span", { class: "muted" }, hint)),
+      el("dd", {}, selects[i], noKeys[i], el("span", { class: "muted" }, hint)),
     ]),
   );
   const modelMsg = el("p", { class: "setup-msg", "aria-live": "polite" });
@@ -122,6 +129,7 @@ export function createSetup(root: HTMLElement, d: SetupDeps) {
       section(
         "1",
         "모델 연결",
+        need,
         keyBox,
         el(
           "p",
@@ -195,7 +203,10 @@ export function createSetup(root: HTMLElement, d: SetupDeps) {
         }),
       );
       sel.disabled = busy;
+      const k = lacks(role);
+      noKeys[i].textContent = k ? `${k.name} API 키가 없어 쓸 수 없습니다` : "";
     });
+    drawNeed();
 
     const lib = v.library ?? libCandidate ?? v.default_library;
     libPath.textContent = lib ?? "폴더를 골라 주세요";
@@ -216,6 +227,32 @@ export function createSetup(root: HTMLElement, d: SetupDeps) {
 
     titleInput.disabled = titleGo.disabled = busy || !v.library;
     close.disabled = !v.library;
+  }
+
+  /** 이 역할로 고른 모델의 회사 키가 없으면 그 회사. Claude Code와 고르지 않은 사진은 키가 필요 없다 */
+  function lacks(role: keyof backend.Models): backend.ProviderKey | undefined {
+    const provider = v!.models[role].split("/")[0];
+    return v!.keys.find((k) => k.provider === provider && k.source === "missing");
+  }
+
+  /** 키가 없어 못 쓰는 글 역할(사진은 Claude Code로 바꿀 수 없어 뺀다) */
+  const lacking = () => ROLES.filter(([role]) => role !== "photo" && lacks(role));
+
+  /** 목록에 있는 첫 Claude Code(로그인한 계정의 기본 모델). 목록이 아직 안 왔으면 없다 */
+  const claudeCode = () => fetched?.find((c) => c.id.startsWith("claude-code/"));
+
+  function drawNeed() {
+    const names = lacking().map(([, name]) => name);
+    need.hidden = !names.length || !fetched; // Claude Code가 있는지 알고 나서 말한다
+    if (need.hidden) return;
+    const cli = claudeCode();
+    needText.textContent =
+      `${names.join(", ")}에 고른 모델은 API 키가 없어 쓸 수 없습니다. ` +
+      (cli
+        ? "키 없이 쓰려면 이 컴퓨터에 로그인해 둔 Claude Code로 바꾸세요."
+        : "키를 넣거나, Claude Code를 설치하고 로그인한 뒤 이 화면을 다시 열어 주세요(지금은 이 컴퓨터에서 찾지 못했습니다).");
+    needGo.hidden = !cli;
+    needGo.disabled = busy;
   }
 
   async function run(f: () => Promise<void>) {
@@ -244,7 +281,7 @@ export function createSetup(root: HTMLElement, d: SetupDeps) {
     if (k.source === "environment")
       return "이 컴퓨터의 환경 변수에 있는 키를 씁니다. 여기에 넣으면 키체인의 키를 먼저 씁니다.";
     return k.provider === "anthropic"
-      ? "Anthropic API 키를 넣어 주세요. 이 컴퓨터의 키체인에만 저장하고, 설정 파일이나 기록에는 남기지 않습니다."
+      ? "Anthropic 모델을 쓰려면 키를 넣어 주세요(선택). 이 컴퓨터의 키체인에만 저장하고, 설정 파일이나 기록에는 남기지 않습니다."
       : `${k.name} 모델을 쓰려면 키를 넣어 주세요(선택). 키체인에만 저장합니다.`;
   }
 
@@ -284,8 +321,8 @@ export function createSetup(root: HTMLElement, d: SetupDeps) {
       });
     });
 
-    del.addEventListener("click", () =>
-      run(async () => {
+    del.addEventListener("click", async () => {
+      await run(async () => {
         try {
           v = await backend.deleteKey(k.provider);
           msg.textContent = "키체인에서 지웠습니다.";
@@ -293,8 +330,9 @@ export function createSetup(root: HTMLElement, d: SetupDeps) {
         } catch (err) {
           msg.textContent = String(err);
         }
-      }),
-    );
+      });
+      if (del.hidden) input.focus(); // 누른 단추가 사라지면 초점도 사라져 Esc가 듣지 않는다
+    });
     return { root, state, input, save, del, msg };
   }
 
@@ -312,20 +350,31 @@ export function createSetup(root: HTMLElement, d: SetupDeps) {
     if (!busy) draw();
   }
 
+  const saveModels = (models: backend.Models) =>
+    run(async () => {
+      try {
+        v = await backend.saveModels(models);
+        modelMsg.textContent = "저장했습니다.";
+      } catch (err) {
+        modelMsg.textContent = String(err);
+      }
+    });
+
   for (const sel of selects)
     sel.addEventListener("change", () => {
-      if (!v) return;
       // run이 먼저 다시 그리면 고른 값이 지워진다. 그 전에 읽는다
-      const models = { ...v.models, [sel.dataset.role as keyof backend.Models]: sel.value };
-      void run(async () => {
-        try {
-          v = await backend.saveModels(models);
-          modelMsg.textContent = "저장했습니다.";
-        } catch (err) {
-          modelMsg.textContent = String(err);
-        }
-      });
+      if (v) void saveModels({ ...v.models, [sel.dataset.role as keyof backend.Models]: sel.value });
     });
+
+  // 키가 없는 역할만 바꾼다. 키가 있는 회사로 고른 역할은 그대로 둔다
+  needGo.addEventListener("click", async () => {
+    const cli = claudeCode();
+    if (!v || !cli) return;
+    const models = { ...v.models };
+    for (const [role] of lacking()) models[role] = cli.id;
+    await saveModels(models);
+    if (need.hidden) selects[0].focus(); // 단추가 사라졌다. 바뀐 자리로
+  });
 
   /** 글씨 칸을 값에 맞춘다(글꼴 이름 칸은 직접 적기일 때만) */
   function drawType(e: backend.Editor) {
