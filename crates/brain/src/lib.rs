@@ -428,6 +428,74 @@ pub enum Dropped {
     Numbers { missing: Vec<String> },
 }
 
+/// 화면에 말할 버린 까닭의 종류. 주소와 글은 싣지 않는다(자세한 것은 기록에 남는다)
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DropKind {
+    /// 이미 카드가 있는 자료(앱이 가린다)
+    Known,
+    /// 사용자 글을 되풀이했다
+    Echo,
+    /// 요약이 너무 길다
+    Long,
+    /// 요약의 숫자가 출처에 없다
+    Numbers,
+    /// 옮긴 구절을 원문에서 찾지 못했다
+    Quote,
+    /// 쪽이 열리지 않았다
+    Closed,
+    /// 읽을 수 없는 형식(PDF 등)
+    Format,
+    /// 이번에 찾은 적이 없는 주소
+    Unseen,
+    /// 철회된 논문
+    Retracted,
+    /// 그 밖에 확인하지 못한 출처
+    Unchecked,
+}
+
+impl Dropped {
+    /// 출처가 여럿이면 첫 출처의 까닭
+    pub fn kind(&self) -> DropKind {
+        match self {
+            Dropped::Guard {
+                block: BlockReason::EchoesDraft { .. },
+            } => DropKind::Echo,
+            Dropped::Guard {
+                block: BlockReason::TooLong { .. },
+            } => DropKind::Long,
+            Dropped::Numbers { .. } => DropKind::Numbers,
+            Dropped::NoSource { failures } => {
+                failures.first().map_or(DropKind::Unchecked, |f| f.kind())
+            }
+        }
+    }
+}
+
+impl SourceFailure {
+    /// 확인하는 쪽이 남긴 글로 가린다. 모르는 글이면 `Unchecked`
+    pub fn kind(&self) -> DropKind {
+        let has = |s: &str| self.why.contains(s);
+        if self.why == UNSEEN {
+            DropKind::Unseen
+        } else if has("철회된 논문") {
+            DropKind::Retracted
+        } else if has(verify::NOT_OPEN) || has(verify::CUT_OFF) {
+            // 구절이 초록에 없어 연 쪽이 막힌 것도 여기다
+            DropKind::Closed
+        } else if has(verify::UNREADABLE) {
+            DropKind::Format
+        } else if has("구절") || has("그 해와 값") {
+            DropKind::Quote
+        } else {
+            DropKind::Unchecked
+        }
+    }
+}
+
+/// 두뇌가 이번에 본 적이 없는 주소를 댔다
+const UNSEEN: &str = "이번 검색 결과에 없던 주소";
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SourceFailure {
     pub url: String,
@@ -508,7 +576,7 @@ pub fn collect(
         let mut backed = String::new();
         for mut s in card.sources.clone() {
             let result = if !seen.contains(&seen_key(&s.url)) {
-                Err("이번 검색 결과에 없던 주소".to_string())
+                Err(UNSEEN.to_string())
             } else {
                 check.confirm(&s.url, &s.quote)
             };
@@ -667,7 +735,7 @@ pub fn make(
         let seen: Vec<String> = made.seen.iter().map(|u| seen_key(u)).collect();
         for mut s in raw {
             let result = if !seen.contains(&seen_key(&s.url)) {
-                Err("이번 검색 결과에 없던 주소".to_string())
+                Err(UNSEEN.to_string())
             } else {
                 check.confirm(&s.url, &s.quote)
             };
@@ -1160,6 +1228,11 @@ mod tests {
             }
             d => panic!("{d:?}"),
         }
+        let kinds: Vec<_> = reasons.iter().map(|d| d.kind()).collect();
+        assert_eq!(
+            kinds,
+            [DropKind::Numbers, DropKind::Retracted, DropKind::Unseen]
+        );
         match reasons[2] {
             Dropped::NoSource { failures } => {
                 assert_eq!(failures[0].why, "이번 검색 결과에 없던 주소")
@@ -1193,6 +1266,7 @@ mod tests {
         assert_eq!(g.kept[1].next, Some(1));
         assert_eq!(g.dropped.len(), 2);
         assert!(matches!(g.dropped[0].1, Dropped::Guard { .. }));
+        assert_eq!(g.dropped[0].1.kind(), DropKind::Echo);
         match &g.dropped[1].1 {
             Dropped::NoSource { failures } => {
                 assert!(failures[0].why.contains("검색 결과에 없던"));

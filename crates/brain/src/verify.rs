@@ -27,6 +27,8 @@ pub(crate) const MAX_QUOTE_CHARS: usize = 400;
 
 /// 쪽이 열리지 않은 까닭의 머리말
 pub(crate) const NOT_OPEN: &str = "링크가 열리지 않습니다";
+pub(crate) const CUT_OFF: &str = "원문을 끝까지 받지 못했습니다";
+pub(crate) const UNREADABLE: &str = "원문을 읽을 수 없는 형식입니다";
 
 pub struct Verifier {
     client: Client,
@@ -102,12 +104,12 @@ impl SourceCheck for Verifier {
             .to_ascii_lowercase();
         let html = ctype.is_empty() || ctype.contains("html");
         if !(html || ctype.starts_with("text/")) {
-            return Err(format!("원문을 읽을 수 없는 형식입니다 ({ctype})"));
+            return Err(format!("{UNREADABLE} ({ctype})"));
         }
         let mut body = Vec::new();
         resp.take(MAX_BYTES)
             .read_to_end(&mut body)
-            .map_err(|_| "원문을 끝까지 받지 못했습니다".to_string())?;
+            .map_err(|_| CUT_OFF.to_string())?;
         let body = String::from_utf8_lossy(&body);
         let title = if html { page_title(&body) } else { None };
         let text = if html {
@@ -435,6 +437,29 @@ pub(crate) mod tests {
         assert!(v.check(&format!("{base}/gone"), quote).is_err());
         assert!(v.check("ftp://example.com/a", quote).is_err());
         assert!(v.check("주소 아님", quote).is_err());
+    }
+
+    /// 화면에 말하는 까닭은 확인하는 쪽이 실제로 남긴 글에서 나온다
+    #[test]
+    fn failures_have_a_kind_to_tell_the_user() {
+        use crate::DropKind::{Closed, Format, Quote, Unchecked};
+        let base = serve(vec![
+            ("/pdf", 200, "application/pdf", "%PDF".into()),
+            ("/a", 200, "text/html", PAGE.into()),
+        ]);
+        let v = local();
+        let quote = "models always use the middle well";
+        for (url, quote, kind) in [
+            (format!("{base}/pdf"), quote, Format),
+            (format!("{base}/missing"), quote, Closed),
+            (format!("{base}/a"), quote, Quote),
+            (format!("{base}/a"), "짧다", Quote),
+            ("주소 아님".to_string(), quote, Unchecked),
+        ] {
+            let why = v.check(&url, quote).unwrap_err();
+            let f = crate::SourceFailure { url, why };
+            assert_eq!(f.kind(), kind, "{f:?}");
+        }
     }
 
     #[test]

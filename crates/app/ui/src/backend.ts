@@ -48,9 +48,24 @@ export interface Card {
   created_at_ms: number;
 }
 
+/** 찾은 카드를 버린 까닭(brain의 DropKind) */
+export type DropKind =
+  | "known"
+  | "echo"
+  | "long"
+  | "numbers"
+  | "quote"
+  | "closed"
+  | "format"
+  | "unseen"
+  | "retracted"
+  | "unchecked";
+
 /** 수집이 끝났다는 알림(앱이 보낸다) */
 export interface CollectedNote {
   added: number;
+  /** 버린 카드의 까닭과 수, 많은 것부터(수집만) */
+  dropped?: [DropKind, number][];
   error: string | null;
   /** 어느 글의 일이었나. 모아 둔 새 글(RSS)에서 온 것이면 null */
   path: string | null;

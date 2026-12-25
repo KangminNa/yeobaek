@@ -7,7 +7,9 @@ import type {
   Card,
   CardKind,
   ClaimView,
+  CollectedNote,
   ContextItem,
+  DropKind,
   Gate,
   ItemKind,
   Now,
@@ -44,6 +46,30 @@ function holdText(why: string): string {
   if (why === "busy") return "자료를 찾는 중입니다. 1분 넘게 걸릴 수 있습니다";
   if (why === "over_budget") return "오늘 저절로 찾을 몫을 다 써서 쉽니다. 대화와 써줘는 됩니다";
   return `멈춤: ${why.replace(/^stopped: /, "")}`;
+}
+
+const DROP_TEXT: Record<DropKind, string> = {
+  known: "이미 모은 자료",
+  echo: "내 글과 같은 말",
+  long: "요약이 너무 김",
+  numbers: "출처에 없는 숫자",
+  quote: "원문에서 구절을 찾지 못함",
+  closed: "쪽이 열리지 않음",
+  format: "읽을 수 없는 형식(PDF 등)",
+  unseen: "찾은 적 없는 주소",
+  retracted: "철회된 논문",
+  unchecked: "출처를 확인하지 못함",
+};
+
+/** 지난 자동 수집의 결과 한 줄. 버린 것이 있으면 몇 개를 왜 뺐는지도 말한다 */
+export function collectResult(note: CollectedNote): string {
+  if (note.error) return `지난 수집은 실패했습니다. ${note.error.replace(/^자동 수집: /, "")}`;
+  const dropped = note.dropped ?? [];
+  const total = dropped.reduce((sum, [, k]) => sum + k, 0);
+  const added = note.added > 0 ? `자료 ${note.added}개를 더했습니다` : "새로 더할 자료가 없었습니다";
+  if (total === 0) return `지난 수집: ${added}`;
+  const why = dropped.map(([kind, k]) => (dropped.length > 1 ? `${DROP_TEXT[kind]} ${k}` : DROP_TEXT[kind])).join(", ");
+  return `지난 수집: ${added}. 찾은 것 가운데 ${total}개는 뺐습니다(${why})`;
 }
 
 function row(label: string, ...value: Child[]): HTMLElement[] {

@@ -6,7 +6,7 @@ use std::sync::atomic::Ordering;
 
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State};
-use yeobaek_brain::BrainError;
+use yeobaek_brain::{BrainError, DropKind};
 
 use crate::collect::Job;
 use crate::commands::library::{current_library, try_search};
@@ -20,7 +20,9 @@ use crate::{library, suggest};
 #[derive(Clone, Serialize)]
 pub(crate) struct CollectedNote {
     added: usize,
-    /// 사용자가 알아야 할 실패(연결 끊김 등). 출처가 확인되지 않아 버린 카드는 여기 오지 않는다
+    /// 버린 카드의 까닭과 수, 많은 것부터(수집만). 주소와 글은 싣지 않는다
+    dropped: Vec<(DropKind, usize)>,
+    /// 사용자가 알아야 할 실패(연결 끊김 등). 버린 카드는 `dropped`에 센다
     error: Option<String>,
     /// 어느 글의 일이었나. 그사이 다른 글을 열었으면 화면은 결과를 말하지 않는다. 새 글(RSS)이면 비어 있다
     path: Option<PathBuf>,
@@ -52,6 +54,7 @@ pub(crate) fn poll_feeds(app: &AppHandle) {
             "collected",
             CollectedNote {
                 added,
+                dropped: vec![],
                 error: None,
                 path: None,
                 hold: state.collector.hold(Job::Collect, &today()),
@@ -107,7 +110,7 @@ pub(crate) fn spawn_suggest(app: AppHandle, p: suggest::PendingSuggest) {
         let added = with_same(state, &p.path, "추천을", |s| {
             s.finish_suggest(&p, &result, None, now_ms())
         });
-        (added.unwrap_or(0), result.err())
+        (added.unwrap_or(0), vec![], result.err())
     });
 }
 
@@ -149,41 +152,41 @@ pub(crate) fn spawn_review(app: AppHandle, p: PendingReview) {
             s.add_review(&p, &result, now_ms())
         })
         .inspect_err(|e| eprintln!("{e}"));
-        (added.unwrap_or(0), result.err())
+        (added.unwrap_or(0), vec![], result.err())
     });
 }
 
 pub(crate) fn spawn_collect(app: AppHandle, p: Pending) {
     spawn_job(app, Job::Collect, p.path.clone(), move |state| {
         let result = state.collector.run(&p, &today());
-        let (mut added, due) = with_same(state, &p.path, "카드를", |s| {
-            let added = s.add_gathered(&p, &result, now_ms())?;
-            Ok((added, s.take_predicted_due()))
+        let (mut got, due) = with_same(state, &p.path, "카드를", |s| {
+            let got = s.add_gathered(&p, &result, now_ms())?;
+            Ok((got, s.take_predicted_due()))
         })
         .inspect_err(|e| eprintln!("{e}"))
         .unwrap_or_default();
         // 새로 예측한 주제는 서재에서도 모델 없이 찾아 그 예측에 묶는다(색인이 바쁘면 건너뛴다)
         for ask in &due {
-            added += add_from_library(state, &p.path, ask).unwrap_or(0);
+            got.added += add_from_library(state, &p.path, ask).unwrap_or(0);
         }
-        (added, result.err())
+        (got.added, got.dropped, result.err())
     });
 }
 
 /// 저절로 하는 일 하나를 잠금 밖에서 돌리고 끝나면 화면에 알린다. 같은 일이 이미 돌고 있으면 하지 않는다.
-/// `f`는 두뇌를 부른 뒤 세션을 다시 잠가 결과를 넣고, 더해진 수와 실패를 돌려준다
+/// `f`는 두뇌를 부른 뒤 세션을 다시 잠가 결과를 넣고, 더해진 수, 버린 까닭, 실패를 돌려준다
 fn spawn_job(
     app: AppHandle,
     job: Job,
     path: PathBuf,
-    f: impl FnOnce(&AppState) -> (usize, Option<BrainError>) + Send + 'static,
+    f: impl FnOnce(&AppState) -> (usize, Vec<(DropKind, usize)>, Option<BrainError>) + Send + 'static,
 ) {
     if !app.state::<AppState>().collector.start(job) {
         return;
     }
     std::thread::spawn(move || {
         let state = app.state::<AppState>();
-        let (added, error) = f(&state);
+        let (added, dropped, error) = f(&state);
         state.collector.finish(job);
         let (event, name) = match job {
             Job::Collect => ("collected", "자동 수집"),
@@ -193,6 +196,7 @@ fn spawn_job(
         let error = error.map(|e| format!("{name}: {e}"));
         let note = CollectedNote {
             added,
+            dropped,
             error,
             path: Some(path),
             hold: state.collector.hold(Job::Collect, &today()),

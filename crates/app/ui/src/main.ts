@@ -26,7 +26,7 @@ import { $, type Desk } from "./desk";
 import { applyEditor } from "./editor-style";
 import { aiMake, type Edit } from "./input";
 import { createLibrary } from "./library";
-import { renderCards, renderNow, renderPredictions, searchClick, sourceClick } from "./panel";
+import { collectResult, renderCards, renderNow, renderPredictions, searchClick, sourceClick } from "./panel";
 import { createPurpose } from "./purpose";
 import { createReading } from "./reading";
 import { recorder } from "./recorder";
@@ -519,11 +519,6 @@ function notice(s: string) {
   noticedAt = s ? Date.now() : 0;
   noticeStale = false;
   $("notice").textContent = s;
-}
-
-function collectResult(note: backend.CollectedNote): string {
-  if (note.error) return `지난 수집은 실패했습니다. ${note.error.replace(/^자동 수집: /, "")}`;
-  return note.added > 0 ? `지난 수집: 자료 ${note.added}개를 더했습니다` : "지난 수집: 새로 더할 자료가 없었습니다";
 }
 
 void backend

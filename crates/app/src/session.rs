@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 use serde_json::{Value, json};
 use yeobaek_brain::proxy::Routed;
-use yeobaek_brain::{BrainError, CollectPacket, Gathered, Usage};
+use yeobaek_brain::{BrainError, CollectPacket, DropKind, Gathered, Usage};
 use yeobaek_core::card::{Card, CardKind, CardStatus, Source};
 use yeobaek_core::claim::Mark;
 use yeobaek_core::edit::{Edit, Tracker, Via, sentence_at};
@@ -60,6 +60,13 @@ pub struct Status {
 }
 
 /// 차면 보내기 한 번에 두뇌로 갈 것과, 돌아왔을 때 쓸 것
+/// 수집 한 번의 결과: 쌓은 카드 수와 버린 카드의 까닭
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct GatherCount {
+    pub added: usize,
+    pub dropped: Vec<(DropKind, usize)>,
+}
+
 #[derive(Debug, Clone)]
 pub struct Pending {
     /// 어느 글의 묶음인가. 돌아왔을 때 다른 글이 열려 있으면 버린다
@@ -678,13 +685,13 @@ impl Session {
     }
 
     /// 수집 결과를 쌓는다. 같은 주소의 카드는 다시 쌓지 않는다. 버린 카드와 실패도 기록한다.
-    /// 새로 쌓은 카드 수를 돌려준다
+    /// 새로 쌓은 카드 수와, 버린 카드의 까닭과 수(많은 것부터)를 돌려준다
     pub fn add_gathered(
         &mut self,
         p: &Pending,
         result: &Result<Routed<Gathered>, BrainError>,
         at_ms: u64,
-    ) -> Result<usize, String> {
+    ) -> Result<GatherCount, String> {
         let routed = match result {
             Ok(r) => r,
             Err(e) => {
@@ -695,7 +702,7 @@ impl Session {
                         &json!({ "why": e.to_string(), "reason": p.reason }).to_string(),
                     )
                     .map_err(err)?;
-                return Ok(0);
+                return Ok(GatherCount::default());
             }
         };
         let who = format!("{}/{}", routed.brain, routed.model);
@@ -704,9 +711,11 @@ impl Session {
         let mut known = self.store.card_locators().map_err(err)?;
         let mut rows: Vec<(u64, &str, String)> = Vec::new();
         let mut added = 0;
+        let mut whys: BTreeMap<DropKind, usize> = BTreeMap::new();
         for (i, c) in routed.answer.kept.iter().enumerate() {
             if c.sources.iter().any(|s| known.contains(&s.url)) {
                 let data = json!({ "model": who, "card": c, "why": "already_collected" });
+                *whys.entry(DropKind::Known).or_default() += 1;
                 rows.push((at_ms, kind::BLOCKED, data.to_string()));
                 continue;
             }
@@ -747,6 +756,7 @@ impl Session {
             added += 1;
         }
         for (c, why) in &routed.answer.dropped {
+            *whys.entry(why.kind()).or_default() += 1;
             let data = json!({ "model": who, "card": c, "why": why });
             rows.push((at_ms, kind::BLOCKED, data.to_string()));
         }
@@ -755,7 +765,9 @@ impl Session {
             rows.push((at_ms, kind::BLOCKED, data.to_string()));
         }
         self.store.append_events(rows).map_err(err)?;
-        Ok(added)
+        let mut dropped: Vec<(DropKind, usize)> = whys.into_iter().collect();
+        dropped.sort_by_key(|&(_, n)| std::cmp::Reverse(n));
+        Ok(GatherCount { added, dropped })
     }
 
     /// "모은 것"의 카드, 최근 것부터. 빗나간 예측에 묶인 카드는 맨 뒤에 둔다
@@ -1614,7 +1626,9 @@ pub(crate) mod tests {
             Some(&dir.join("auto-usage.db")),
         );
         let result = collector.run(&p, "2026-12-19");
-        assert_eq!(s.add_gathered(&p, &result, 11_000).unwrap(), 2);
+        let got = s.add_gathered(&p, &result, 11_000).unwrap();
+        assert_eq!(got.added, 2);
+        assert_eq!(got.dropped, [(DropKind::Known, 1), (DropKind::Unseen, 1)]);
 
         // 곧 다룰 주제를 위해 찾은 카드는 예측 아래에 접혀 "모은 것"에 없다
         let cards = s.cards().unwrap();
@@ -1640,13 +1654,15 @@ pub(crate) mod tests {
         assert_eq!(cards[0].sources[0].locator, format!("{base}/mock"));
         assert!(cards[0].trigger_reason.contains("\"signals\""));
         assert_eq!(s.store().event_count(kind::CARD_ADDED).unwrap(), 2);
-        // 되풀이 카드(차단 함수)와 지어낸 주소(출처 확인)
+        // 앞 카드와 같은 자료(되풀이한 문장이 짧아 차단 함수는 지났다)와 지어낸 주소(출처 확인)
         assert_eq!(s.store().event_count(kind::BLOCKED).unwrap(), 2);
         assert_eq!(s.store().event_count(kind::SAVE).unwrap(), 0);
         assert_eq!(collector.used_on("2026-12-19").searches, 1);
 
         // 같은 자료는 다시 쌓지 않는다. 같은 주제는 다시 예측하지 않는다
-        assert_eq!(s.add_gathered(&p, &result, 12_000).unwrap(), 0);
+        let got = s.add_gathered(&p, &result, 12_000).unwrap();
+        assert_eq!(got.added, 0);
+        assert_eq!(got.dropped, [(DropKind::Known, 3), (DropKind::Unseen, 1)]);
         assert_eq!(s.cards().unwrap().len(), 1);
         assert_eq!(s.store().predictions().unwrap().len(), 1);
         assert!(s.take_predicted_due().is_empty());
@@ -1662,6 +1678,55 @@ pub(crate) mod tests {
         assert!(pv.recent[0].hit);
         assert_eq!(s.store().event_count(kind::PREDICTION_HIT).unwrap(), 1);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// 열리지 않은 쪽 둘과 숫자 하나: 많은 까닭이 앞에 온다
+    #[test]
+    fn dropped_reasons_are_counted_most_first() {
+        use yeobaek_brain::{Dropped, SourceFailure};
+        let mut s = ready_session();
+        s.record(&[], Some(clock(10_000))).unwrap();
+        let p = s.take_collect(clock(10_000), None).unwrap().unwrap();
+        let card = |url: &str, why: Dropped| {
+            let source = yeobaek_brain::SourceDraft {
+                title: "자료".into(),
+                url: url.into(),
+                quote: "구절".into(),
+            };
+            let draft = yeobaek_brain::CardDraft {
+                kind: CardKind::Evidence,
+                about: "자료".into(),
+                summary: "요약".into(),
+                sources: vec![source],
+                next: None,
+            };
+            (draft, why)
+        };
+        let closed = |url: &str| {
+            let why = "링크가 열리지 않습니다 (HTTP 403)".into();
+            let failures = vec![SourceFailure {
+                url: url.into(),
+                why,
+            }];
+            card(url, Dropped::NoSource { failures })
+        };
+        let missing = vec!["35".to_string()];
+        let answer = Gathered {
+            dropped: vec![
+                closed("https://a.example"),
+                card("https://b.example", Dropped::Numbers { missing }),
+                closed("https://c.example"),
+            ],
+            ..Default::default()
+        };
+        let routed = Routed {
+            answer,
+            brain: "mock".into(),
+            model: "echo".into(),
+        };
+        let got = s.add_gathered(&p, &Ok(routed), 11_000).unwrap();
+        assert_eq!(got.added, 0);
+        assert_eq!(got.dropped, [(DropKind::Closed, 2), (DropKind::Numbers, 1)]);
     }
 
     #[test]
@@ -1695,7 +1760,10 @@ pub(crate) mod tests {
             crate::collect::Collector::new(mock_config("nowhere/x"), Some(&dir.join("u.db")));
         let result = collector.run(&p, "2026-12-19");
         assert!(result.is_err());
-        assert_eq!(s.add_gathered(&p, &result, 11_000).unwrap(), 0);
+        assert_eq!(
+            s.add_gathered(&p, &result, 11_000).unwrap(),
+            GatherCount::default()
+        );
         assert_eq!(s.store().event_count(kind::COLLECT_FAILED).unwrap(), 1);
         assert!(
             collector

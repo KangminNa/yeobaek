@@ -140,6 +140,15 @@ const LAYOUTS = {
   await emit({});
   await page.waitForTimeout(100);
   assert.match(await next(), /새로 더할 자료가 없었습니다/);
+  await emit({ dropped: [['quote', 2], ['known', 1]] });
+  await page.waitForTimeout(100);
+  assert.match(await next(), /새로 더할 자료가 없었습니다\. 찾은 것 가운데 3개는 뺐습니다\(원문에서 구절을 찾지 못함 2, 이미 모은 자료 1\)$/);
+  if (process.argv[2]) await page.locator('#now').screenshot({ path: process.argv[2].replace('.png', '-now.png') });
+  await emit({ added: 1, dropped: [['format', 1]] });
+  await page.waitForTimeout(100);
+  assert.match(await next(), /자료 1개를 더했습니다\. 찾은 것 가운데 1개는 뺐습니다\(읽을 수 없는 형식\(PDF 등\)\)$/);
+  await emit({});
+  await page.waitForTimeout(100);
   await emit({ added: 3, path: null });
   await emit({ added: 3, path: '/서재/글/다른 글/본문.txt', hold: 'over_budget' });
   await page.waitForTimeout(100);
