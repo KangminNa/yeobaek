@@ -2,7 +2,8 @@
 //!
 //! - 초점 낱말: 최근 문단에서 많이 나온 키워드
 //! - 망설인 곳: 최근 썼다 지운 표현과 그 자리의 문장
-//! - 목적과의 거리: 목적의 낱말 중 최근 문단에 나온 것과 안 나온 것. "다루지 않을 것"의 낱말이 나왔는지도
+//! - 목적과의 거리: 목적의 낱말 중 글 전체에 나온 것과 아직 안 나온 것.
+//!   "다루지 않을 것"의 낱말은 최근 문단에 나왔을 때만 알린다(이미 지나온 글을 계속 알리지 않는다)
 //! - 오늘 쓴 양: 오늘 친 글자 수(붙여넣기 제외)와 본문 글자 수
 //! - 다음 수집까지: 쌓인 무게와 기준, 기다리는 조건
 //!
@@ -21,8 +22,8 @@ use crate::trigger::{Decision, Gate};
 /// 초점 낱말은 마지막 몇 문단에서 본다
 pub const FOCUS_PARAGRAPHS: usize = 2;
 pub const FOCUS_WORDS: usize = 5;
-/// 목적과 비교할 때는 조금 더 넓게 본다
-pub const PURPOSE_PARAGRAPHS: usize = 3;
+/// "다루지 않을 것"은 마지막 몇 문단에서 본다
+pub const AVOID_PARAGRAPHS: usize = 3;
 
 /// 목적에서 "무엇을 쓰나"를 말하는 칸. 분량·마감은 낱말 비교에 쓰지 않는다
 const PURPOSE_TOPIC_FIELDS: &[&str] = &[
@@ -49,11 +50,11 @@ pub struct Now {
 pub struct PurposeFit {
     /// 목적에 낱말을 비교할 칸이 채워져 있나
     pub has_topic: bool,
-    /// 목적 낱말 중 최근 문단에 나온 것
+    /// 목적 낱말 중 글에 나온 것
     pub covered: Vec<String>,
     /// 아직 안 나온 것
     pub missing: Vec<String>,
-    /// "다루지 않을 것"에 적었는데 최근 문단에 나온 낱말
+    /// "다루지 않을 것"에 적었는데 나온 낱말("지금"에서는 최근 문단만)
     pub avoided: Vec<String>,
 }
 
@@ -87,10 +88,14 @@ pub struct Input<'a> {
 }
 
 pub fn compute(i: &Input) -> Now {
+    let recent = last_paragraphs(i.doc, AVOID_PARAGRAPHS);
     Now {
         focus: keyword::top(&last_paragraphs(i.human, FOCUS_PARAGRAPHS), FOCUS_WORDS),
         hesitations: i.hesitations.iter().rev().cloned().collect(),
-        purpose: purpose_fit(i.purpose, &last_paragraphs(i.doc, PURPOSE_PARAGRAPHS)),
+        purpose: PurposeFit {
+            avoided: purpose_fit(i.purpose, &recent).avoided,
+            ..purpose_fit(i.purpose, i.doc)
+        },
         today: Today {
             typed: i.typed_today,
             doc_chars: char_len(i.doc),
@@ -109,9 +114,8 @@ fn last_paragraphs(doc: &str, n: usize) -> String {
     ps[ps.len().saturating_sub(n)..].join("\n\n")
 }
 
-/// 목적의 낱말이 `text`에 나왔나. "지금"은 최근 문단에, 글만 읽기(11-2)는 모델이 읽어 낸 글에 쓴다
+/// 목적의 낱말이 `text`에 나왔나. "지금"과 추천은 글 전체에, 글만 읽기(11-2)는 모델이 읽어 낸 글에 쓴다
 pub fn purpose_fit(p: &Purpose, text: &str) -> PurposeFit {
-    let recent = text;
     let field_words = |names: &[&str]| -> Vec<String> {
         let mut seen = HashSet::new();
         names
@@ -121,13 +125,17 @@ pub fn purpose_fit(p: &Purpose, text: &str) -> PurposeFit {
             .filter(|k| seen.insert(k.clone()))
             .collect()
     };
-    let here: HashSet<String> = keyword::keywords(recent).into_iter().collect();
+    let here = Written::new(text);
 
     let topic = field_words(PURPOSE_TOPIC_FIELDS);
-    let (covered, missing) = topic.iter().cloned().partition(|k| here.contains(k));
-    let avoided = field_words(&[PURPOSE_AVOID_FIELD])
-        .into_iter()
-        .filter(|k| here.contains(k))
+    let found = here.find(&topic);
+    let (covered, missing) = topic.iter().cloned().partition(|k| found.contains(k));
+    let avoid = field_words(&[PURPOSE_AVOID_FIELD]);
+    let found = here.find(&avoid);
+    let avoided = avoid
+        .iter()
+        .filter(|k| found.contains(k))
+        .cloned()
         .collect();
     PurposeFit {
         has_topic: !topic.is_empty(),
@@ -135,6 +143,52 @@ pub fn purpose_fit(p: &Purpose, text: &str) -> PurposeFit {
         missing,
         avoided,
     }
+}
+
+/// 글에 나온 낱말. 같은 낱말의 다른 꼴 둘을 같게 본다: "들"("사람들"과 "사람"), 띄어쓰기("재택 근무"와 "재택근무").
+/// 낱말의 앞부분만 같은 것은 다른 낱말이다("도시"와 "도시락")
+struct Written {
+    words: HashSet<String>,
+    /// 이웃한 두 낱말을 붙인 것
+    joined: HashSet<String>,
+}
+
+impl Written {
+    fn new(text: &str) -> Self {
+        let words: Vec<String> = keyword::keywords(text)
+            .iter()
+            .map(|w| singular(w).to_string())
+            .collect();
+        Self {
+            joined: words.windows(2).map(|w| w.concat()).collect(),
+            words: words.into_iter().collect(),
+        }
+    }
+
+    /// `keys`(목적에 적힌 차례) 가운데 글에 나온 것
+    fn find<'a>(&self, keys: &'a [String]) -> HashSet<&'a String> {
+        let mut out: HashSet<&String> = keys
+            .iter()
+            .filter(|k| {
+                let k = singular(k);
+                self.words.contains(k) || self.joined.contains(k)
+            })
+            .collect();
+        for pair in keys.windows(2) {
+            let one = format!("{}{}", pair[0], singular(&pair[1]));
+            if self.words.contains(&one) {
+                out.extend(pair);
+            }
+        }
+        out
+    }
+}
+
+/// 끝의 "들"을 뗀다. 남는 것이 한 글자면 다른 낱말이다("아들")
+fn singular(word: &str) -> &str {
+    word.strip_suffix('들')
+        .filter(|w| char_len(w) >= 2)
+        .unwrap_or(word)
 }
 
 #[cfg(test)]
@@ -193,6 +247,44 @@ mod tests {
         assert!(n.purpose.covered.contains(&"문맥".to_string()));
         assert!(n.purpose.missing.contains(&"인코딩".to_string()));
         assert_eq!(n.purpose.avoided, vec!["학습", "데이터"]);
+    }
+
+    #[test]
+    fn covered_looks_at_the_whole_doc_but_avoided_only_at_recent_paragraphs() {
+        let p = purpose();
+        let first = "위치 인코딩이 문제다. 학습 데이터는 뺀다.";
+        let doc = format!("{first}\n\n둘째 문단.\n\n셋째 문단.\n\n넷째 문단.");
+        let n = now(&doc, &p);
+        for w in ["위치", "인코딩"] {
+            assert!(n.purpose.covered.contains(&w.to_string()), "{w}");
+            assert!(!n.purpose.missing.contains(&w.to_string()), "{w}");
+        }
+        assert!(n.purpose.missing.contains(&"손실".to_string()));
+        assert!(n.purpose.avoided.is_empty(), "지나온 문단");
+    }
+
+    #[test]
+    fn plural_and_spacing_are_the_same_word() {
+        let fit = |topic: &str, doc: &str| {
+            let fields = [("한 문장으로".to_string(), topic.to_string())];
+            purpose_fit(
+                &Purpose::parse(&render("", PurposeKind::Essay, &fields)),
+                doc,
+            )
+        };
+        for (topic, doc) in [
+            ("사람", "사람들이 걷는다."),
+            ("사람들", "사람이 걷는다."),
+            ("재택근무", "재택 근무를 한다."),
+            ("재택 근무", "재택근무를 한다."),
+        ] {
+            let f = fit(topic, doc);
+            assert!(f.has_topic && f.missing.is_empty(), "{topic}: {f:?}");
+        }
+        for (topic, doc) in [("도시", "도시락을 먹는다."), ("아들", "아이가 온다.")]
+        {
+            assert!(fit(topic, doc).covered.is_empty(), "{topic}");
+        }
     }
 
     #[test]
