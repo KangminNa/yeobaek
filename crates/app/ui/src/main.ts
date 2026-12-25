@@ -26,7 +26,8 @@ import { $, type Desk } from "./desk";
 import { applyEditor } from "./editor-style";
 import { aiMake, type Edit } from "./input";
 import { createLibrary } from "./library";
-import { purposeForm, renderCards, renderNow, renderPredictions, renderPurpose, searchClick, sourceClick } from "./panel";
+import { renderCards, renderNow, renderPredictions, searchClick, sourceClick } from "./panel";
+import { createPurpose } from "./purpose";
 import { createReading } from "./reading";
 import { recorder } from "./recorder";
 import { createReview } from "./review";
@@ -61,7 +62,6 @@ let opened = false;
 let docPath = "";
 /** 다른 글을 여는 중. 그동안 쓴 글은 어느 쪽에도 남지 않으므로 받지 않는다 */
 let opening = false;
-let purpose: backend.PurposeView | null = null;
 /** 글을 열 때마다 는다. 묻는 사이 다른 글을 열었으면 온 답을 그리지 않는다 */
 let openSeq = 0;
 /** 글을 연 뒤 커서를 옮기거나 썼다 */
@@ -383,7 +383,7 @@ async function openPath(path: string, before?: () => Promise<void>) {
     showNow(doc.now);
     renderCards($("cards"), doc.cards);
     renderPredictions($("predictions"), $("predict-status"), doc.predictions);
-    showPurpose(doc.purpose);
+    purpose.show(doc.purpose);
     $("purpose-edit").hidden = false;
     $("reading-section").hidden = false;
     suggest.clear();
@@ -426,36 +426,21 @@ const lost = createLost($("lost"), {
   },
 });
 
-function showPurpose(v: backend.PurposeView) {
-  purpose = v;
-  renderPurpose($("purpose"), v);
-}
-
-function editPurpose() {
-  if (!purpose) return;
-  const back = () => {
-    showPurpose(purpose!);
+const purpose = createPurpose({
+  saved: (status) => {
+    if (status.now) showNow(status.now);
+  },
+  failed: notice,
+  closed: () => {
     view.focus();
-  };
-  $("purpose").replaceChildren(
-    purposeForm(
-      purpose,
-      async (kind, fields) => {
-        try {
-          const saved = await backend.savePurpose(kind, fields);
-          purpose = saved.purpose;
-          if (saved.status.now) showNow(saved.status.now);
-          back();
-          void reading.refresh(); // 목적 칸이 바뀌었다
-          void suggest.refresh(); // 목적이 생겼으면 이제 추천할 수 있다
-        } catch (e) {
-          notice(`목적을 저장하지 못했습니다: ${e}`);
-        }
-      },
-      back,
-    ),
-  );
-  ($("purpose").querySelector("textarea") as HTMLTextAreaElement | null)?.focus();
+    purposeChanged();
+  },
+});
+
+/** 목적 칸이 바뀌었다: 나란히 놓은 목적을 다시 그리고, 목적이 생겼으면 이제 추천할 수 있다 */
+function purposeChanged() {
+  void reading.refresh();
+  void suggest.refresh();
 }
 
 /** 저장했으면(또는 열린 글이 없으면) true.
@@ -498,11 +483,12 @@ async function autosave() {
   await save();
 }
 
-/** 이 글을 떠나도 되는가(닫기, 다른 글 열기). 고친 글이면 묻지 않고 저장하고, 저장하지 못했을 때만 묻는다 */
+/** 이 글을 떠나도 되는가(닫기, 다른 글 열기). 고친 글과 적던 목적은 묻지 않고 저장하고, 저장하지 못했을 때만 묻는다 */
 async function leave(closing: boolean): Promise<boolean> {
   await flush(null);
-  while (dirty) { // 저장하는 사이에 더 친 글도 저장한다
-    if (await save()) continue;
+  while (dirty || purpose.unsaved()) { // 저장하는 사이에 더 친 글도 저장한다
+    const kept = !dirty || (await save());
+    if ((await purpose.save()) && kept) continue;
     const answer = await backend.askUnsaved(closing);
     if (answer !== "retry") return answer === "leave";
   }
@@ -607,7 +593,7 @@ view.scrollDOM.addEventListener("scroll", () => writer?.place());
 window.addEventListener("resize", () => writer?.place());
 
 $("open").addEventListener("click", () => void openPicked());
-$("purpose-edit").addEventListener("click", editPurpose);
+$("purpose-edit").addEventListener("click", purpose.edit);
 // 카드의 출처: 브라우저로 열거나 주소를 복사한다. 검색 단추: 그 낱말로 브라우저에서 검색한다
 $("panel").addEventListener("click", (e) => {
   const words = searchClick(e.target);
@@ -625,10 +611,12 @@ window.addEventListener("keydown", (e) => {
   // 로마자면 글자로(자판 배열이 달라도), 한글 자판이면 자리로 본다
   if (/^[a-z]$/i.test(e.key) ? e.key.toLowerCase() !== "s" : e.code !== "KeyS") return;
   e.preventDefault();
-  if (!opening) void save();
+  if (opening) return;
+  void save();
+  if (purpose.unsaved()) void purpose.save().then((ok) => ok && purposeChanged());
 });
 window.addEventListener("beforeunload", (e) => {
-  if (dirty) e.preventDefault();
+  if (dirty || purpose.unsaved()) e.preventDefault();
 });
 
 createLibrary($("library"), desk);

@@ -148,15 +148,23 @@ const GENRES: [string, PurposeKind][] = [
   ["", "essay"],
 ];
 
-/**
- * 목적 고치기 양식. 글 종류를 바꿔도 쓴 칸은 지우지 않는다(양식 밖 칸으로 남는다).
- * 저장하면 onSave(kind, fields), 취소하면 onCancel.
- */
+export interface PurposeValue {
+  kind: PurposeKind;
+  fields: [string, string][];
+}
+
+export interface PurposeForm {
+  el: HTMLElement;
+  /** 지금 적힌 것 */
+  value: () => PurposeValue;
+}
+
+/** 목적 고치기 양식. 글 종류를 바꿔도 쓴 칸은 지우지 않는다(양식 밖 칸으로 남는다). 저장은 purpose.ts가 한다 */
 export function purposeForm(
   view: PurposeView,
-  onSave: (kind: PurposeKind, fields: [string, string][]) => void,
+  onSave: () => void,
   onCancel: () => void,
-): HTMLElement {
+): PurposeForm {
   const values = new Map(view.fields);
   let kind = view.kind;
   const fieldsBox = el("div", { class: "fields" });
@@ -212,11 +220,11 @@ export function purposeForm(
   ) as HTMLFormElement;
   form.addEventListener("submit", (e) => {
     e.preventDefault();
-    onSave(kind, [...values.entries()]);
+    onSave();
   });
   const now = GENRES.find(([g]) => g === (listed ? genre : ""))!;
   pick(...now);
-  return form;
+  return { el: form, value: () => ({ kind, fields: [...values.entries()] }) };
 }
 
 const KIND_TEXT: Record<CardKind, string> = {

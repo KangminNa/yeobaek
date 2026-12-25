@@ -27,13 +27,15 @@ pub const COMMON_FIELDS: &[&str] = &[
 pub const PAPER_FIELDS: &[&str] = &["연구 질문", "기여"];
 pub const ESSAY_FIELDS: &[&str] = &["계기", "독자가 느낄 것"];
 
+const HEAD: &str = "# 목적\n\n빈칸은 비워둬도 됩니다. 채운 칸만 씁니다.\n";
+
 /// 빈 목적 파일
 pub fn template(kind: PurposeKind) -> String {
     let extra = match kind {
         PurposeKind::Paper => PAPER_FIELDS,
         PurposeKind::Essay => ESSAY_FIELDS,
     };
-    let mut out = String::from("# 목적\n\n빈칸은 비워둬도 됩니다. 채운 칸만 씁니다.\n");
+    let mut out = String::from(HEAD);
     for f in COMMON_FIELDS.iter().chain(extra) {
         out.push_str("\n## ");
         out.push_str(f);
@@ -64,9 +66,21 @@ pub fn field_names(kind: PurposeKind) -> Vec<&'static str> {
     COMMON_FIELDS.iter().chain(extra).copied().collect()
 }
 
-/// 칸 값으로 목적 파일을 쓴다. 양식에 없는 칸이라도 채워져 있으면 끝에 남긴다
+/// 첫 칸(`## `) 앞의 글. 사용자가 파일에 직접 적은 메모일 수 있다
+fn preamble(raw: &str) -> &str {
+    let mut end = 0;
+    for line in raw.split_inclusive('\n') {
+        if line.starts_with("## ") {
+            break;
+        }
+        end += line.len();
+    }
+    raw[..end].trim_end()
+}
+
+/// 칸 값으로 목적 파일을 쓴다. 첫 칸 앞의 글은 `old`(지금 파일)의 것을 그대로 둔다. 양식에 없는 칸이라도 채워져 있으면 끝에 남긴다
 /// (논문 ↔ 글로 바꿔도 쓴 내용을 잃지 않는다)
-pub fn render(kind: PurposeKind, values: &[(String, String)]) -> String {
+pub fn render(old: &str, kind: PurposeKind, values: &[(String, String)]) -> String {
     let names = field_names(kind);
     let value = |n: &str| {
         values
@@ -75,7 +89,10 @@ pub fn render(kind: PurposeKind, values: &[(String, String)]) -> String {
             .map(|(_, v)| v.trim())
             .unwrap_or("")
     };
-    let mut out = String::from("# 목적\n\n빈칸은 비워둬도 됩니다. 채운 칸만 씁니다.\n");
+    let mut out = match preamble(old) {
+        head if head.trim().is_empty() => HEAD.to_string(),
+        head => format!("{head}\n"),
+    };
     let mut push = |name: &str, v: &str| {
         out.push_str("\n## ");
         out.push_str(name);
@@ -158,7 +175,8 @@ mod tests {
     #[test]
     fn render_matches_template_when_blank() {
         for k in [PurposeKind::Paper, PurposeKind::Essay] {
-            assert_eq!(render(k, &[]), template(k));
+            assert_eq!(render("", k, &[]), template(k));
+            assert_eq!(render(&template(k), k, &[]), template(k));
         }
     }
 
@@ -171,19 +189,36 @@ mod tests {
             ),
             ("연구 질문".to_string(), "왜 앞부분을 놓치나?".to_string()),
         ];
-        let raw = render(PurposeKind::Paper, &values);
+        let raw = render("", PurposeKind::Paper, &values);
         assert_eq!(kind_of(&raw), PurposeKind::Paper);
         assert_eq!(
             Purpose::parse(&raw).get("연구 질문"),
             Some("왜 앞부분을 놓치나?")
         );
         // 글로 바꿔도 연구 질문은 남는다
-        let essay = render(PurposeKind::Essay, &values);
+        let essay = render(&raw, PurposeKind::Essay, &values);
         assert_eq!(
             Purpose::parse(&essay).get("연구 질문"),
             Some("왜 앞부분을 놓치나?")
         );
         assert!(essay.contains("## 계기"));
+    }
+
+    #[test]
+    fn words_above_the_first_field_stay() {
+        let values = vec![("한 문장으로".to_string(), "새 문장".to_string())];
+        let kind = PurposeKind::Essay;
+        let old =
+            "# 목적\n\n마감 전에 선생님께 먼저 보인다.\n### 메모\n\n## 한 문장으로\n\n옛 문장\n";
+        let new = render(old, kind, &values);
+        assert!(
+            new.starts_with("# 목적\n\n마감 전에 선생님께 먼저 보인다.\n### 메모\n\n## 글 종류\n")
+        );
+        assert!(new.contains("새 문장") && !new.contains("옛 문장"));
+        assert_eq!(render(&new, kind, &values), new, "다시 저장해도 그대로");
+        // 칸 없이 글만 적은 파일
+        let plain = render("그냥 적은 글", kind, &values);
+        assert!(plain.starts_with("그냥 적은 글\n\n## 글 종류\n"));
     }
 
     #[test]

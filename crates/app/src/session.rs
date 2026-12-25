@@ -348,8 +348,11 @@ impl Session {
         values: &[(String, String)],
         clock: Clock,
     ) -> Result<(PurposeView, Status), String> {
-        let raw = purpose::render(kind, values);
-        write_atomically(&purpose_path(&self.path), &raw)?;
+        let file = purpose_path(&self.path);
+        // 여는 사이에 밖에서 적은 메모도 남게 지금 파일을 본다
+        let old = std::fs::read_to_string(&file).unwrap_or_else(|_| self.purpose.raw.clone());
+        let raw = purpose::render(&old, kind, values);
+        write_atomically(&file, &raw)?;
         let changed = self
             .store
             .add_purpose_version(clock.now_ms, &raw)
@@ -1256,6 +1259,25 @@ pub(crate) mod tests {
                 .iter()
                 .any(|(n, val)| n == "한 문장으로" && val == "위치 인코딩이 원인이다")
         );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// 글을 연 뒤에 목적 파일 맨 위에 적은 메모도 저장해도 남는다
+    #[test]
+    fn purpose_save_keeps_a_memo_written_outside() {
+        let dir = temp_dir("purpose-memo");
+        let file = dir.join("본문.txt");
+        std::fs::write(&file, "").unwrap();
+        let (mut s, _) = Session::open(&file).unwrap();
+        let values = vec![("계기".to_string(), "지난여름".to_string())];
+        s.save_purpose(PurposeKind::Essay, &values, clock(10))
+            .unwrap();
+        let at = purpose_path(&file);
+        let noted = format!("먼저 볼 것\n{}", std::fs::read_to_string(&at).unwrap());
+        std::fs::write(&at, &noted).unwrap();
+        s.save_purpose(PurposeKind::Essay, &values, clock(20))
+            .unwrap();
+        assert_eq!(std::fs::read_to_string(&at).unwrap(), noted);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

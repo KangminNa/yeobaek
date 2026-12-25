@@ -145,6 +145,7 @@ mod tests {
 
     fn purpose() -> Purpose {
         Purpose::parse(&render(
+            "",
             PurposeKind::Paper,
             &[
                 (
