@@ -31,6 +31,7 @@ import { createReview } from "./review";
 import { createSetup } from "./setup";
 import { createSources } from "./sources";
 import { createSuggest } from "./suggest";
+import { textOnly } from "./text-only";
 import { createWriter } from "./write";
 
 const FLUSH_MS = 1_000;
@@ -201,11 +202,21 @@ function newState(doc: string): EditorState {
             return true;
           },
         },
+        // 쓰는 칸이 열린 채 본문으로 돌아와 있어도 Esc로 닫는다(답을 기다리는 중이면 그만둔다)
+        {
+          key: "Escape",
+          run: (v) => {
+            if (!writer?.isOpen() || v.composing) return false;
+            writer.close();
+            return true;
+          },
+        },
         ...defaultKeymap,
         ...historyKeymap,
       ]),
       EditorView.lineWrapping,
       cardDrop(blocks.chooseCardKind),
+      textOnly(notice),
       contextMarks,
       blocks.extension,
       review.extension(),

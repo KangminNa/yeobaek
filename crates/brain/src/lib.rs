@@ -11,6 +11,8 @@ use serde::{Deserialize, Serialize};
 use yeobaek_core::card::CardKind;
 use yeobaek_core::guard::{self, BlockReason, GuardConfig, Item, ItemKind, Verdict};
 
+use own::Cited;
+
 pub mod anthropic;
 pub mod block;
 pub mod cli;
@@ -25,6 +27,7 @@ pub mod keys;
 pub mod manage;
 pub mod mock;
 pub mod openai;
+mod own;
 pub mod proxy;
 pub mod reading;
 pub mod reference;
@@ -636,8 +639,9 @@ pub fn review(
 /// 써줘 + 출처 확인. 빈 답은 형식 오류다(미리보기로 띄울 것이 없다).
 ///
 /// 찾아 쓰기(`research`)면 출처마다 이번 검색 결과에 있던 주소인지, `check`(링크, 인용 구절)를 지나는지 본다.
-/// 통과한 출처만 1번부터 다시 번호를 매기고, 통과하지 못한 번호는 본문에서 `[확인 필요]`로 바꾼다.
-/// 끝에 출처 목록(`[1] 제목, 주소`)을 붙인다. 목록도 넣는 글의 일부다(넣기 전에 사용자가 본다)
+/// 통과한 출처만 다시 번호를 매기고, 통과하지 못한 번호는 본문에서 `[확인 필요]`로 바꾼다.
+/// 끝에 출처 목록(`[1] 제목, 주소`)을 붙인다. 목록도 넣는 글의 일부다(넣기 전에 사용자가 본다).
+/// 고칠 글과 앞 미리보기에 이미 있던 번호, 주소, 저자·연도, 출처 목록은 그대로 둔다([`own::Own`])
 pub fn make(
     brain: &mut dyn Brain,
     req: &MakeRequest,
@@ -648,15 +652,13 @@ pub fn make(
     }
     let mut made = brain.make(req)?;
     let raw = std::mem::take(&mut made.sources);
-    if !req.research {
-        // 찾지 않았으니 확인한 출처가 없다: 번호·주소·저자 연도 인용은 모두 확인 필요
-        made.text = unchecked_citations(&renumber(made.text.trim(), &[]), &[]);
-    } else {
+    let own = own::Own::of(req);
+    // 두뇌의 새 번호 → `made.sources`의 몇 번째(1부터), 버리면 None. 찾지 않았으면 새 번호는 모두 확인 필요
+    let mut map: Vec<Option<usize>> = Vec::new();
+    if req.research {
         check.known(&made.papers);
         check.known_entries(&made.entries);
         let seen: Vec<String> = made.seen.iter().map(|u| seen_key(u)).collect();
-        // 두뇌 번호(1부터) → 새 번호(1부터), 버리면 None
-        let mut map: Vec<Option<usize>> = Vec::new();
         for mut s in raw {
             let result = if !seen.contains(&seen_key(&s.url)) {
                 Err("이번 검색 결과에 없던 주소".to_string())
@@ -687,20 +689,11 @@ pub fn make(
                 }
             }
         }
-        let kept: Vec<String> = made.sources.iter().map(|s| seen_key(&s.url)).collect();
-        let mut text = unchecked_citations(&renumber(made.text.trim(), &map), &kept);
-        if !made.sources.is_empty() {
-            text.push_str("\n\n");
-            let list: Vec<String> = made
-                .sources
-                .iter()
-                .enumerate()
-                .map(|(i, s)| format!("[{}] {}, {}", i + 1, s.title.trim(), s.url.trim()))
-                .collect();
-            text.push_str(&list.join("\n"));
-        }
-        made.text = text;
     }
+    if made.text.trim().is_empty() {
+        return Err(BrainError::Malformed("빈 답이 왔습니다".into()));
+    }
+    made.text = own.settle(made.text.trim(), &map, &made.sources);
     if made.text.trim().is_empty() {
         return Err(BrainError::Malformed("빈 답이 왔습니다".into()));
     }
@@ -709,16 +702,14 @@ pub fn make(
 
 /// 확인하지 않은 출처 표시: 확인한 출처(`kept`의 `seen_key`) 밖의 주소는 `[확인 필요]`로 바꾸고,
 /// 저자·연도 인용(`(김 외, 2020)`, `(Smith et al., 2020)`) 뒤에는 `[확인 필요]`를 붙인다
-fn unchecked_citations(text: &str, kept: &[String]) -> String {
-    static URL: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+/// `own`(고칠 글, 앞 미리보기)에 표시 없이 있던 저자·연도는 그대로 둔다
+fn unchecked_citations(text: &str, kept: &[String], own: &str) -> String {
     static CITE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-    let url =
-        URL.get_or_init(|| regex::Regex::new(r#"https?://[^\s)\]>"'，。]+"#).expect("정규식"));
     let cite = CITE.get_or_init(|| {
         regex::Regex::new(r"(\([^()\n]{1,60}?,\s*(?:19|20)\d{2}[a-z]?\))(?:\[확인 필요\])*")
             .expect("정규식")
     });
-    let text = url.replace_all(text, |c: &regex::Captures| {
+    let text = url_re().replace_all(text, |c: &regex::Captures| {
         let u = c[0].trim_end_matches(['.', ',', ';', ':']);
         let tail = &c[0][u.len()..];
         if kept.contains(&seen_key(u)) {
@@ -727,11 +718,41 @@ fn unchecked_citations(text: &str, kept: &[String]) -> String {
             format!("[확인 필요]{tail}")
         }
     });
-    cite.replace_all(&text, "$1[확인 필요]").into_owned()
+    cite.replace_all(&text, |c: &regex::Captures| {
+        let marked = format!("{}[확인 필요]", &c[1]);
+        if own.contains(&c[1]) && !own.contains(&marked) {
+            c[0].to_string()
+        } else {
+            marked
+        }
+    })
+    .into_owned()
 }
 
-/// 본문의 출처 번호를 바꾼다. `[2]`, `[1, 3]`, `[1][3]` 꼴을 읽는다. 버린 번호는 `[확인 필요]`
+fn url_re() -> &'static regex::Regex {
+    static URL: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    URL.get_or_init(|| regex::Regex::new(r#"https?://[^\s)\]>"'，。]+"#).expect("정규식"))
+}
+
+/// 글 속의 주소들. 뒤에 붙은 구두점은 뺀다
+fn links(text: &str) -> impl Iterator<Item = &str> {
+    url_re()
+        .find_iter(text)
+        .map(|m| m.as_str().trim_end_matches(['.', ',', ';', ':']))
+}
+
+/// 본문의 출처 번호를 바꾼다. 버린 번호는 `[확인 필요]`
 fn renumber(text: &str, map: &[Option<usize>]) -> String {
+    relabel(text, |n| {
+        n.checked_sub(1)
+            .and_then(|i| map.get(i).copied().flatten())
+            .map_or(Cited::Lost, Cited::Number)
+    })
+}
+
+/// 본문의 출처 번호마다 `label`이 정한 대로 적는다. `[2]`, `[1, 3]`, `[1][3]` 꼴을 읽는다.
+/// 한 대괄호의 번호가 모두 그대로면 대괄호도 적은 그대로 둔다
+fn relabel(text: &str, mut label: impl FnMut(usize) -> Cited) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(open) = rest.find('[') {
@@ -745,20 +766,26 @@ fn renumber(text: &str, map: &[Option<usize>]) -> String {
         let nums = yeobaek_core::doc::citation_numbers(inner);
         match nums {
             Some(ns) if !inner.trim().is_empty() => {
-                let mut new: Vec<usize> = Vec::new();
-                let mut lost = false;
-                for n in ns {
-                    match n.checked_sub(1).and_then(|i| map.get(i).copied().flatten()) {
-                        Some(m) if !new.contains(&m) => new.push(m),
-                        Some(_) => {}
-                        None => lost = true,
+                let cited: Vec<(usize, Cited)> = ns.into_iter().map(|n| (n, label(n))).collect();
+                if cited.iter().all(|(_, c)| *c == Cited::Keep) {
+                    out.push_str(&rest[open..open + close + 2]);
+                } else {
+                    let mut new: Vec<String> = Vec::new();
+                    for (n, c) in cited {
+                        let one = match c {
+                            Cited::Keep => format!("[{n}]"),
+                            Cited::Number(m) => format!("[{m}]"),
+                            Cited::Inline(s) => s,
+                            Cited::Lost => continue,
+                        };
+                        if !new.contains(&one) {
+                            new.push(one);
+                        }
                     }
-                }
-                for m in &new {
-                    out.push_str(&format!("[{m}]"));
-                }
-                if lost && new.is_empty() {
-                    out.push_str("[확인 필요]");
+                    if new.is_empty() {
+                        new.push("[확인 필요]".into());
+                    }
+                    out.push_str(&new.concat());
                 }
             }
             _ => {
@@ -882,14 +909,16 @@ mod tests {
         assert_eq!(
             unchecked_citations(
                 "보라 https://ok.example/a. 또 https://bad.example/x, 끝",
-                &kept
+                &kept,
+                ""
             ),
             "보라 https://ok.example/a. 또 [확인 필요], 끝"
         );
         assert_eq!(
             unchecked_citations(
                 "앞선 연구(김 외, 2020)와 (Smith et al., 2019a). 2020년(올해)",
-                &[]
+                &[],
+                ""
             ),
             "앞선 연구(김 외, 2020)[확인 필요]와 (Smith et al., 2019a)[확인 필요]. 2020년(올해)"
         );

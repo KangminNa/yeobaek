@@ -3,7 +3,7 @@
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, TryLockError};
 
 use tauri::{AppHandle, Manager, State};
 use yeobaek_brain::config::{self, Config};
@@ -97,7 +97,8 @@ pub(crate) struct Lane {
     role: Role,
     /// 모델과 몇 번째 설정인가(키만 바뀌어도 는다)
     models: Mutex<(Models, u64)>,
-    /// 연결과 그 연결을 만든 설정의 번호. 두뇌를 부르는 동안 잠겨 있다
+    /// 연결과 그 연결을 만든 설정의 번호. 두뇌를 부르는 동안 잠겨 있다.
+    /// 그동안 또 부르면 기다리지 않고 따로 이어 부른다([`Lane::with`])
     proxy: Mutex<Option<(Proxy, u64)>>,
 }
 
@@ -128,15 +129,20 @@ impl Lane {
             .map_err(|e| BrainError::Unavailable(e.to_string()))
     }
 
+    /// 앞의 부탁이 아직 돌고 있으면(화면에서는 이미 그만둔 것일 수 있다) 그 끝을 기다리지 않는다
     pub(crate) fn with<T>(
         &self,
         f: impl FnOnce(&mut Proxy) -> Result<T, BrainError>,
     ) -> Result<T, BrainError> {
-        let mut guard = self
-            .proxy
-            .lock()
-            .map_err(|e| BrainError::Unavailable(e.to_string()))?;
         let (models, version) = self.current()?;
+        let mut guard = match self.proxy.try_lock() {
+            Ok(g) => g,
+            Err(TryLockError::WouldBlock) => {
+                let mut own = Some(Proxy::connect_role(&models, self.role)?);
+                return guarded(&mut own, f);
+            }
+            Err(e) => return Err(BrainError::Unavailable(e.to_string())),
+        };
         if guard.as_ref().is_none_or(|(_, v)| *v != version) {
             *guard = None;
             *guard = Some((Proxy::connect_role(&models, self.role)?, version));
@@ -330,5 +336,22 @@ pub(crate) mod tests {
             || lane.reconfigure(&models("mock/new")),
         );
         assert_eq!(lane.suggest(&request()).unwrap().model, "new");
+    }
+
+    /// 그만둔 부탁이 아직 돌고 있어도 다음 부탁은 바로 간다
+    #[test]
+    fn a_new_call_does_not_wait_for_a_running_one() {
+        let lane = Lane::new(Role::Make, &models("mock/echo"));
+        changes_while_busy(
+            |busy| {
+                lane.with(|_| {
+                    busy();
+                    Ok(())
+                })
+                .unwrap()
+            },
+            || assert_eq!(lane.suggest(&request()).unwrap().model, "echo"),
+        );
+        assert_eq!(lane.suggest(&request()).unwrap().model, "echo");
     }
 }

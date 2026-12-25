@@ -507,7 +507,7 @@ fn written(
         let own = r.text.rsplit_once("\n\n[1] ").map_or(&*r.text, |t| t.0);
         known.extend(settled(own).into_iter().filter(|n| !lost.contains(n)));
     }
-    let mut text = flag_numbers(&unchecked_citations(&text, &[]), &known);
+    let mut text = flag_numbers(&unchecked_citations(&text, &[], ""), &known);
     if !cited.is_empty() {
         text.push_str("\n\n");
         let list: Vec<String> = cited
@@ -1232,9 +1232,9 @@ pub(crate) mod tests {
         );
         assert_eq!(s.items[0].text, "그늘 아래는 2.3도[확인 필요] 낮았다.");
         // 이미 표시한 인용에 또 붙이지 않는다
-        let once = unchecked_citations("그렇다(김, 2020).", &[]);
+        let once = unchecked_citations("그렇다(김, 2020).", &[], "");
         assert_eq!(once, "그렇다(김, 2020)[확인 필요].");
-        assert_eq!(unchecked_citations(&once, &[]), once);
+        assert_eq!(unchecked_citations(&once, &[], ""), once);
         // 번호로 시작한 문장은 출처 목록이 아니다
         assert_eq!(
             without_list("글.\n\n[4]에 따르면 낮았다."),

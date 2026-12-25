@@ -37,6 +37,7 @@ pub const MAKE_SYSTEM: &str = "\
 - previous가 있으면 앞 미리보기를 instruction대로 다시 고친다.
 - 목적과 고정한 결정은 사용자가 정한 기준이다. 어긋나는 주장을 쓰지 않는다. '다루지 않을 것'은 다루지 않는다.
 - 숫자, 인용, 출처는 cards에 있는 것만 쓴다. 없는 자료를 지어내지 않는다. 필요하면 [확인 필요]라고 적는다.
+- target과 previous에 이미 있는 출처 번호([1]), 주소, 출처 목록은 지우거나 바꾸지 않는다.
 - 사용자가 쓴 언어와 문체(높임, 문장 길이)를 따른다.";
 
 /// 찾아 쓰기(웹 검색을 켠 써줘)에 덧붙이는 지시. 검색 결과에는 인용이 붙어 구조화 출력을 쓸 수 없으므로(400)
@@ -46,7 +47,7 @@ pub const MAKE_RESEARCH: &str = "
 찾아 쓰기:
 - 필요한 사실과 숫자는 search_papers(있으면)로 논문부터, 통계는 get_statistics(있으면), 뜻과 배경은 search_references(있으면)로 찾고, 그것으로 받칠 수 없는 것만 웹 검색으로 찾는다. cards에 있는 자료도 쓸 수 있다.
 - 답은 JSON 하나뿐이다: {\"text\": 본문에 넣을 글, \"sources\": [{\"title\": 쪽 제목, \"url\": 주소, \"quote\": 원문 구절}]}
-- text 안에서 자료를 쓴 문장 끝에 [1]처럼 sources의 번호(1부터)를 단다. 출처 목록은 text에 쓰지 않는다(앱이 붙인다).
+- text 안에서 자료를 쓴 문장 끝에 [1]처럼 sources의 번호(1부터. number_from이 있으면 그 수부터 차례로)를 단다. 새 자료의 목록은 text에 쓰지 않는다(앱이 붙인다).
 - url은 이번 검색 결과에 나온 주소만 쓴다(도구로 찾은 것은 그 결과의 url). quote는 그 쪽 원문(논문은 초록, 통계와 책은 text의 한 줄 전체)에 실제로 있는 구절을 한 글자도 바꾸지 않고 20~200자로 옮긴다.
 - 숫자는 quote에 있는 숫자만 쓴다.
 - 확인한 자료로 받칠 수 없는 주장은 쓰지 않거나 [확인 필요]라고 단다.";
@@ -329,6 +330,10 @@ pub fn make_message(req: &MakeRequest) -> String {
     if let Some(p) = &req.previous {
         section(&mut out, "previous_instruction", &p.instruction);
         section(&mut out, "previous", &p.text);
+    }
+    let first = crate::own::Own::of(req).first_new();
+    if req.research && first > 1 {
+        section(&mut out, "number_from", &first.to_string());
     }
     section(&mut out, "instruction", &req.instruction);
     out

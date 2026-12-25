@@ -152,6 +152,8 @@ ol.turns { list-style: none; padding: 0; margin: 0 0 12px; }
   border-radius: 6px;
   font-size: 13px;
   line-height: 1.6;
+  max-height: calc(100vh - 16px);
+  overflow-y: auto;
 }
 .write[hidden] { display: none; }
 .write-title { display: flex; align-items: center; justify-content: space-between; margin: 0 0 6px; color: var(--muted); font-size: 12px; }
@@ -164,6 +166,8 @@ ol.turns { list-style: none; padding: 0; margin: 0 0 12px; }
 .ask-ai { position: fixed; z-index: 9; padding: 2px 8px; border: 1px solid var(--ink); border-radius: 4px; background: #fff; font-size: 12px; cursor: pointer; }
 .ask-ai[hidden] { display: none; }
 .write-preview {
+  max-height: 40vh;
+  overflow-y: auto;
   margin-bottom: 8px;
   padding: 8px 10px;
   border: 1px dashed var(--muted);
@@ -179,6 +183,7 @@ ol.turns { list-style: none; padding: 0; margin: 0 0 12px; }
 .write-actions button.primary { background: var(--ink); color: #fff; border-color: var(--ink); }
 .write-actions button:disabled { opacity: 0.4; cursor: default; }
 .write textarea { width: 100%; font: inherit; padding: 6px; border: 1px solid var(--rule); border-radius: 4px; resize: vertical; }
+.write textarea:read-only { color: var(--muted); }
 .write .quick { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
 
 /* 첫 실행·설정: 창 전체를 덮는 한 쪽. 네 칸을 차례로 */
