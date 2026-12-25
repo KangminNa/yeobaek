@@ -19,10 +19,10 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
-use crate::BrainError;
 use crate::by_web;
 use crate::engine::{Backend, Call, Raw};
 use crate::sources::{self, Registry};
+use crate::{BrainError, Usage};
 
 pub const PROVIDER: &str = "claude-code";
 const TIMEOUT: Duration = Duration::from_secs(300);
@@ -34,6 +34,8 @@ pub struct Cli {
     model: String,
     timeout: Duration,
     sources: Arc<Registry>,
+    /// 지난 부름에 든 양([`Backend::spent`])
+    spent: Usage,
 }
 
 impl Cli {
@@ -48,6 +50,7 @@ impl Cli {
             model: model.into(),
             timeout,
             sources: sources::shared(),
+            spent: Usage::default(),
         }
     }
 
@@ -168,6 +171,10 @@ struct Reader {
     seen: Vec<String>,
     /// 연 주소와, 열지 못했으면 까닭
     opened: Vec<(String, Option<String>)>,
+    /// 여기까지 든 양. 마지막 줄이 오면 그 줄의 값으로 바꾼다
+    used: Usage,
+    /// 세는 중인 답의 번호와 그 양(한 답이 여러 줄로 온다)
+    message: (String, Usage),
     /// assistant 줄의 실패 종류 이름(`authentication_failed` 등)
     error: String,
     done: Option<Result<Raw, BrainError>>,
@@ -235,7 +242,55 @@ fn let_finish(mut child: Child, keep: impl Send + 'static) {
     });
 }
 
+/// `usage` 칸의 토큰. 웹 검색은 따로 센다([`Reader::total`])
+fn tokens(u: &Value) -> Usage {
+    let n = |k: &str| u[k].as_u64().unwrap_or(0);
+    Usage {
+        input: n("input_tokens") + n("cache_creation_input_tokens"),
+        output: n("output_tokens"),
+        cache_read: n("cache_read_input_tokens"),
+        searches: 0,
+    }
+}
+
 impl Reader {
+    /// 답 하나(assistant 줄)에 든 양과 WebSearch 부른 수를 더한다. 끝까지 못 받은 부름은 이것으로 센다
+    /// (출력 토큰은 이 줄에 조금만 적혀 있어 실제보다 적다)
+    fn count(&mut self, message: &Value) {
+        let id = message["id"].as_str().unwrap_or("");
+        let now = tokens(&message["usage"]);
+        if id.is_empty() || self.message.0 != id {
+            self.message = (id.into(), Usage::default());
+        }
+        let old = std::mem::replace(&mut self.message.1, now);
+        self.used.input += now.input.saturating_sub(old.input);
+        self.used.output += now.output.saturating_sub(old.output);
+        self.used.cache_read += now.cache_read.saturating_sub(old.cache_read);
+        let content = message["content"].as_array().into_iter().flatten();
+        self.used.searches += content
+            .filter(|c| c["type"] == "tool_use" && c["name"] == "WebSearch")
+            .count() as u64;
+    }
+
+    /// 마지막 줄의 값. 실패한 줄에도 있다. WebSearch는 CLI가 다른 모델에 따로 시켜서
+    /// `usage`에는 0으로 오고 `modelUsage`에 모델마다 적힌다. 셋 가운데 큰 값을 쓴다
+    fn total(&mut self, result: &Value) {
+        let n = |x: &Value| x.as_u64().unwrap_or(0);
+        let by_model: u64 = result["modelUsage"]
+            .as_object()
+            .into_iter()
+            .flat_map(|m| m.values())
+            .map(|m| n(&m["webSearchRequests"]))
+            .sum();
+        let searches = n(&result["usage"]["server_tool_use"]["web_search_requests"])
+            .max(by_model)
+            .max(self.used.searches);
+        if result["usage"].is_object() {
+            self.used = tokens(&result["usage"]);
+        }
+        self.used.searches = searches;
+    }
+
     fn line(&mut self, line: &str, structured: bool) {
         let Ok(v) = serde_json::from_str::<Value>(line) else {
             return;
@@ -245,6 +300,7 @@ impl Reader {
                 if let Some(e) = v["error"].as_str() {
                     self.error = e.into();
                 }
+                self.count(&v["message"]);
                 for c in v["message"]["content"].as_array().into_iter().flatten() {
                     if c["type"] == "tool_use"
                         && c["name"] == "WebFetch"
@@ -284,6 +340,7 @@ impl Reader {
                 }
             }
             Some("result") => {
+                self.total(&v);
                 if v["is_error"] == true || v["subtype"] != "success" {
                     self.done = Some(Err(failure(&v, &self.error)));
                     return;
@@ -301,20 +358,13 @@ impl Reader {
                 } else {
                     v["result"].as_str().unwrap_or("").to_string()
                 };
-                let u = &v["usage"];
-                let n = |x: &Value| x.as_u64().unwrap_or(0);
                 let mut seen = std::mem::take(&mut self.seen);
                 seen.sort();
                 seen.dedup();
                 self.done = Some(Ok(Raw {
                     text,
                     seen,
-                    usage: crate::Usage {
-                        input: n(&u["input_tokens"]) + n(&u["cache_creation_input_tokens"]),
-                        output: n(&u["output_tokens"]),
-                        cache_read: n(&u["cache_read_input_tokens"]),
-                        searches: n(&u["server_tool_use"]["web_search_requests"]),
-                    },
+                    usage: self.used,
                 }));
             }
             _ => {}
@@ -388,6 +438,7 @@ impl Backend for Cli {
                 }
             }
         };
+        self.spent = reader.used;
         // 답이 실패해도 자료원에 물은 것은 물은 것이다
         for (url, failed) in &reader.opened {
             if let Some(id) = by_web::searched(&self.sources, url) {
@@ -397,6 +448,10 @@ impl Backend for Cli {
         }
         let_finish(child, (rx, dir));
         out
+    }
+
+    fn spent(&mut self) -> Usage {
+        std::mem::take(&mut self.spent)
     }
 }
 
@@ -680,6 +735,81 @@ mod tests {
             .unwrap_err();
         assert_eq!(e, BrainError::Unavailable("시간 초과".into()));
         assert!(t.elapsed() < Duration::from_secs(3));
+    }
+
+    /// WebSearch는 다른 모델이 따로 찾아서 `usage`에는 0으로, `modelUsage`에 모델마다 적힌다(진짜 CLI에서 본 꼴)
+    #[test]
+    fn searches_done_by_another_model_are_counted() {
+        let mut r = Reader::default();
+        r.line(
+            &json!({"type": "result", "subtype": "success", "is_error": false, "result": "글",
+                "usage": {"input_tokens": 6, "cache_creation_input_tokens": 4, "output_tokens": 3,
+                          "server_tool_use": {"web_search_requests": 0}},
+                "modelUsage": {"main": {"inputTokens": 10, "webSearchRequests": 0},
+                               "helper": {"inputTokens": 9000, "webSearchRequests": 2},
+                               "other": {"webSearchRequests": 1}}})
+            .to_string(),
+            false,
+        );
+        let raw = r.done.unwrap().unwrap();
+        assert_eq!(
+            raw.usage,
+            Usage {
+                input: 10,
+                output: 3,
+                cache_read: 0,
+                searches: 3
+            }
+        );
+    }
+
+    /// 답을 못 받아도 쓴 양은 남는다: 형식이 틀린 답, 실패한 답, 시간 초과
+    #[test]
+    fn failed_calls_still_say_what_they_used() {
+        let say = |id: &str, out: u64, content: Value| {
+            json!({"type": "assistant", "message": {"id": id, "content": content,
+                "usage": {"input_tokens": 2, "cache_creation_input_tokens": 100, "cache_read_input_tokens": 30, "output_tokens": out}}})
+        };
+        let search = json!([{"type": "tool_use", "id": "t1", "name": "WebSearch", "input": {}}]);
+        let lines = [
+            // 한 답이 두 줄로 온다. 양은 한 번만 센다
+            say("m1", 5, json!([{"type": "text", "text": "찾는다"}])),
+            say("m1", 5, search),
+            say("m2", 7, json!([])),
+        ];
+        let used = |input, output, cache_read, searches| Usage {
+            input,
+            output,
+            cache_read,
+            searches,
+        };
+        let packet = CollectPacket::default();
+
+        // 형식이 틀린 답과 실패한 답: 마지막 줄의 값
+        for last in [
+            result(json!({"structured_output": null})),
+            result(json!({"is_error": true, "api_error_status": 529})),
+            result(json!({"structured_output": {"cards": "아님"}})),
+        ] {
+            let d = TempDir::new("test").unwrap();
+            let mut all = lines.to_vec();
+            all.push(last);
+            let mut b = Engine(Cli::with(
+                fake(d.path(), &all),
+                "default",
+                Duration::from_secs(10),
+            ));
+            assert!(b.collect(&packet).is_err());
+            assert_eq!(b.spent(), used(5, 3, 2, 1));
+            assert_eq!(b.spent(), Usage::default(), "한 번만 꺼낸다");
+        }
+
+        // 답 없이 끝났다: 그때까지 온 줄을 더한 값
+        let d = TempDir::new("test").unwrap();
+        let p = fake(d.path(), &lines);
+        let mut b = Engine(Cli::with(p, "default", Duration::from_secs(10)));
+        assert!(b.collect(&packet).is_err());
+        assert_eq!(b.spent(), used(204, 12, 60, 1));
     }
 
     /// 진짜 Claude Code 2.1.358이 실패할 때 낸 줄의 꼴이다. 여섯 가지 모두 `subtype`은 `success`다

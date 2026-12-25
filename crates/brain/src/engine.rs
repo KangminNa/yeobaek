@@ -52,6 +52,10 @@ pub trait Backend: Send {
     fn name(&self) -> &str;
     fn model(&self) -> &str;
     fn run(&mut self, call: &Call) -> Result<Raw, BrainError>;
+    /// 지난 부름에 든 양을 꺼낸다(실패했어도). 꺼내면 비운다. 답을 버려도 쓴 양은 세려고 둔다
+    fn spent(&mut self) -> Usage {
+        Usage::default()
+    }
     /// 그림 하나(이미지 모델만)
     fn paint(&mut self, _prompt: &str) -> Result<crate::block::Painted, BrainError> {
         Err(crate::not_a_painter())
@@ -85,6 +89,10 @@ impl<B: Backend> Brain for Engine<B> {
 
     fn model(&self) -> &str {
         self.0.model()
+    }
+
+    fn spent(&mut self) -> Usage {
+        self.0.spent()
     }
 
     fn collect(&mut self, packet: &CollectPacket) -> Result<Collected, BrainError> {

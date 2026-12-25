@@ -10,9 +10,9 @@ use std::time::Duration;
 use reqwest::blocking::Client;
 use serde_json::{Value, json};
 
-use crate::BrainError;
 use crate::engine::{Backend, Call, Raw, http_error};
 use crate::keys::{KeyStore, Secret};
+use crate::{BrainError, Usage};
 
 pub const PROVIDER: &str = "openai";
 const BASE: &str = "https://api.openai.com";
@@ -24,6 +24,8 @@ pub struct OpenAi {
     base: String,
     key: Secret,
     model: String,
+    /// 지난 부름에 든 양([`Backend::spent`])
+    spent: Usage,
 }
 
 pub(crate) fn http() -> Result<Client, BrainError> {
@@ -61,6 +63,7 @@ impl OpenAi {
             base: base.trim_end_matches('/').to_string(),
             key,
             model: model.into(),
+            spent: Usage::default(),
         })
     }
 
@@ -172,13 +175,34 @@ pub(crate) fn read_json(r: reqwest::blocking::Response) -> Result<Value, BrainEr
     Ok(v)
 }
 
+/// 든 양. 답을 버리게 되어도 센다
+fn used(v: &Value) -> Usage {
+    let u = &v["usage"];
+    let searches = v["output"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|i| i["type"] == "web_search_call")
+        .count();
+    Usage {
+        input: u["input_tokens"].as_u64().unwrap_or(0),
+        output: u["output_tokens"].as_u64().unwrap_or(0),
+        cache_read: u["input_tokens_details"]["cached_tokens"]
+            .as_u64()
+            .unwrap_or(0),
+        searches: searches as u64,
+    }
+}
+
 /// Responses 답을 글, 본 주소, 사용량으로
 fn parse(v: &Value) -> Result<Raw, BrainError> {
-    let mut raw = Raw::default();
+    let mut raw = Raw {
+        usage: used(v),
+        ..Default::default()
+    };
     for item in v["output"].as_array().into_iter().flatten() {
         match item["type"].as_str() {
             Some("web_search_call") => {
-                raw.usage.searches += 1;
                 for s in item["action"]["sources"].as_array().into_iter().flatten() {
                     if let Some(u) = s["url"].as_str() {
                         raw.seen.push(u.to_string());
@@ -216,12 +240,6 @@ fn parse(v: &Value) -> Result<Raw, BrainError> {
     }
     raw.seen.sort();
     raw.seen.dedup();
-    let u = &v["usage"];
-    raw.usage.input = u["input_tokens"].as_u64().unwrap_or(0);
-    raw.usage.output = u["output_tokens"].as_u64().unwrap_or(0);
-    raw.usage.cache_read = u["input_tokens_details"]["cached_tokens"]
-        .as_u64()
-        .unwrap_or(0);
     Ok(raw)
 }
 
@@ -243,7 +261,13 @@ impl Backend for OpenAi {
             .body(self.body(call).to_string())
             .send()
             .map_err(send_error)?;
-        parse(&read_json(r)?)
+        let v = read_json(r)?;
+        self.spent = used(&v);
+        parse(&v)
+    }
+
+    fn spent(&mut self) -> Usage {
+        std::mem::take(&mut self.spent)
     }
 
     fn paint(&mut self, prompt: &str) -> Result<crate::block::Painted, BrainError> {
@@ -372,7 +396,8 @@ mod tests {
     #[test]
     fn refusals_truncation_and_errors() {
         let refusal = json!({"status": "completed", "output": [{"type": "message", "content": [{"type": "refusal", "refusal": "no"}]}]});
-        let cut = json!({"status": "incomplete", "incomplete_details": {"reason": "max_output_tokens"}, "output": []});
+        let cut = json!({"status": "incomplete", "incomplete_details": {"reason": "max_output_tokens"},
+            "output": [{"type": "web_search_call"}], "usage": {"input_tokens": 9, "output_tokens": 4}});
         // 오류 글에 키가 섞여 와도 옮기지 않는다
         let err = json!({"error": {"message": format!("bad key {KEY}"), "type": "invalid_request_error", "code": null}});
         let (url, _s) = serve(vec![
@@ -390,6 +415,16 @@ mod tests {
         };
         assert_eq!(b.0.run(&call), Err(BrainError::Refused));
         assert!(matches!(b.0.run(&call), Err(BrainError::Malformed(_))));
+        // 버린 답에 든 양도 센다
+        assert_eq!(
+            b.spent(),
+            Usage {
+                input: 9,
+                output: 4,
+                searches: 1,
+                ..Default::default()
+            }
+        );
         assert_eq!(b.0.run(&call), Err(BrainError::Unauthorized));
         let e = b.0.run(&call).unwrap_err().to_string();
         assert!(

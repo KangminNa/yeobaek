@@ -9,10 +9,10 @@ use reqwest::blocking::Client;
 use reqwest::redirect::Policy;
 use serde_json::{Value, json};
 
-use crate::BrainError;
 use crate::engine::{Backend, Call, Raw, http_error};
 use crate::keys::{KeyStore, Secret};
 use crate::openai::{http, send_error};
+use crate::{BrainError, Usage};
 
 pub const PROVIDER: &str = "google";
 const BASE: &str = "https://generativelanguage.googleapis.com";
@@ -29,6 +29,8 @@ pub struct Google {
     redirect: String,
     key: Secret,
     model: String,
+    /// 지난 부름에 든 양([`Backend::spent`])
+    spent: Usage,
 }
 
 impl Google {
@@ -59,6 +61,7 @@ impl Google {
             redirect: redirect.to_string(),
             key,
             model: model.into(),
+            spent: Usage::default(),
         })
     }
 
@@ -167,6 +170,21 @@ fn read(r: reqwest::blocking::Response) -> Result<Value, BrainError> {
     Err(http_error(status, reason.or(err["status"].as_str())))
 }
 
+/// 든 양. 답을 버리게 되어도 센다
+fn used(v: &Value) -> Usage {
+    let u = &v["usageMetadata"];
+    let n = |k: &str| u[k].as_u64().unwrap_or(0);
+    Usage {
+        input: n("promptTokenCount"),
+        // 생각 토큰도 출력으로 값을 낸다
+        output: n("candidatesTokenCount") + n("thoughtsTokenCount"),
+        cache_read: n("cachedContentTokenCount"),
+        searches: v["candidates"][0]["groundingMetadata"]["webSearchQueries"]
+            .as_array()
+            .map_or(0, |a| a.len() as u64),
+    }
+}
+
 /// 글, 경유 주소 목록, 사용량
 fn parse(v: &Value) -> Result<(Raw, Vec<String>), BrainError> {
     if v["promptFeedback"]["blockReason"].is_string() {
@@ -185,7 +203,10 @@ fn parse(v: &Value) -> Result<(Raw, Vec<String>), BrainError> {
         }
         Some(_) => return Err(BrainError::Malformed("답이 끝까지 오지 않았습니다".into())),
     }
-    let mut raw = Raw::default();
+    let mut raw = Raw {
+        usage: used(v),
+        ..Default::default()
+    };
     for p in c["content"]["parts"].as_array().into_iter().flatten() {
         if p["thought"] == true {
             continue;
@@ -202,15 +223,6 @@ fn parse(v: &Value) -> Result<(Raw, Vec<String>), BrainError> {
         .filter_map(|ch| ch["web"]["uri"].as_str())
         .map(String::from)
         .collect();
-    raw.usage.searches = g["webSearchQueries"]
-        .as_array()
-        .map_or(0, |a| a.len() as u64);
-    let u = &v["usageMetadata"];
-    let n = |k: &str| u[k].as_u64().unwrap_or(0);
-    raw.usage.input = n("promptTokenCount");
-    // 생각 토큰도 출력으로 값을 낸다
-    raw.usage.output = n("candidatesTokenCount") + n("thoughtsTokenCount");
-    raw.usage.cache_read = n("cachedContentTokenCount");
     Ok((raw, uris))
 }
 
@@ -235,7 +247,9 @@ impl Backend for Google {
             .body(self.body(call).to_string())
             .send()
             .map_err(send_error)?;
-        let (mut raw, uris) = parse(&read(r)?)?;
+        let v = read(r)?;
+        self.spent = used(&v);
+        let (mut raw, uris) = parse(&v)?;
         let mut uris: Vec<String> = uris;
         uris.dedup();
         raw.seen = uris
@@ -246,6 +260,10 @@ impl Backend for Google {
         raw.seen.sort();
         raw.seen.dedup();
         Ok(raw)
+    }
+
+    fn spent(&mut self) -> Usage {
+        std::mem::take(&mut self.spent)
     }
 
     fn paint(&mut self, prompt: &str) -> Result<crate::block::Painted, BrainError> {
@@ -419,7 +437,8 @@ mod tests {
     #[test]
     fn refusals_truncation_and_errors() {
         let blocked = json!({"promptFeedback": {"blockReason": "SAFETY"}});
-        let cut = json!({"candidates": [{"finishReason": "MAX_TOKENS", "content": {"parts": []}}]});
+        let cut = json!({"candidates": [{"finishReason": "MAX_TOKENS", "content": {"parts": []}}],
+            "usageMetadata": {"promptTokenCount": 9, "thoughtsTokenCount": 4}});
         let bad_key = json!({"error": {"code": 400, "message": format!("key {KEY} bad"), "status": "INVALID_ARGUMENT",
             "details": [{"@type": "type.googleapis.com/google.rpc.ErrorInfo", "reason": "API_KEY_INVALID"}]}});
         let other =
@@ -433,6 +452,16 @@ mod tests {
         let mut g = Google::with(&url, REDIRECT, Secret::new(KEY), "m").unwrap();
         assert_eq!(g.run(&call(false)), Err(BrainError::Refused));
         assert!(matches!(g.run(&call(false)), Err(BrainError::Malformed(_))));
+        // 버린 답에 든 양도 센다
+        assert_eq!(
+            g.spent(),
+            Usage {
+                input: 9,
+                output: 4,
+                searches: 0,
+                ..Default::default()
+            }
+        );
         assert_eq!(g.run(&call(false)), Err(BrainError::Unauthorized));
         let e = g.run(&call(false)).unwrap_err().to_string();
         assert!(e.contains("INTERNAL") && !e.contains("AIza"), "{e}");

@@ -57,6 +57,8 @@ pub struct AnthropicBrain {
     scholar: Option<Arc<dyn Scholar>>,
     /// 백과·책·통계
     finder: Option<Arc<dyn Finder>>,
+    /// 지난 부름에 든 양([`Brain::spent`])
+    spent: Usage,
 }
 
 impl AnthropicBrain {
@@ -117,6 +119,7 @@ impl AnthropicBrain {
             rt,
             scholar: None,
             finder: None,
+            spent: Usage::default(),
         })
     }
 
@@ -139,6 +142,16 @@ impl AnthropicBrain {
             })
     }
 
+    /// 메시지 하나를 보내고, 쓴 양을 더해 둔다
+    fn send(&mut self, params: &MessageCreateParams) -> Result<Message, BrainError> {
+        let message = self
+            .rt
+            .block_on(async { self.client.messages().create(params).await })
+            .map_err(map_error)?;
+        self.spent.add(&usage(&message));
+        Ok(message)
+    }
+
     fn call(&mut self, user: String) -> Result<Reply, BrainError> {
         let params =
             MessageCreateParams::new(self.model.clone(), [MessageParam::user(user)], MAX_TOKENS)
@@ -148,10 +161,7 @@ impl AnthropicBrain {
                         .effort(self.effort.clone())
                         .format(JsonOutputFormat::new(wire::schema())),
                 );
-        let message = self
-            .rt
-            .block_on(async { self.client.messages().create(&params).await })
-            .map_err(map_error)?;
+        let message = self.send(&params)?;
         read(&message)
     }
 
@@ -165,10 +175,7 @@ impl AnthropicBrain {
                         .effort(self.effort.clone())
                         .format(JsonOutputFormat::new(wire::review_schema())),
                 );
-        let message = self
-            .rt
-            .block_on(async { self.client.messages().create(&params).await })
-            .map_err(map_error)?;
+        let message = self.send(&params)?;
         stopped(&message)?;
         Ok(Reviewed {
             critiques: wire::parse_review(&final_text(&message))?,
@@ -186,10 +193,7 @@ impl AnthropicBrain {
                         .effort(self.effort.clone())
                         .format(JsonOutputFormat::new(crate::block::block_schema())),
                 );
-        let message = self
-            .rt
-            .block_on(async { self.client.messages().create(&params).await })
-            .map_err(map_error)?;
+        let message = self.send(&params)?;
         stopped(&message)?;
         Ok(crate::block::BlockMade {
             draft: crate::block::parse_block(&final_text(&message))?,
@@ -212,10 +216,7 @@ impl AnthropicBrain {
                         .effort(self.effort.clone())
                         .format(JsonOutputFormat::new(schema)),
                 );
-        let message = self
-            .rt
-            .block_on(async { self.client.messages().create(&params).await })
-            .map_err(map_error)?;
+        let message = self.send(&params)?;
         stopped(&message)?;
         Ok((final_text(&message), usage(&message)))
     }
@@ -230,10 +231,7 @@ impl AnthropicBrain {
             )
             .system(wire::MAKE_SYSTEM)
             .output_config(OutputConfig::new().effort(self.effort.clone()));
-            let message = self
-                .rt
-                .block_on(async { self.client.messages().create(&params).await })
-                .map_err(map_error)?;
+            let message = self.send(&params)?;
             stopped(&message)?;
             return Ok(Made {
                 text: final_text(&message),
@@ -294,10 +292,7 @@ impl AnthropicBrain {
         let mut paper_searches = 0;
         let mut tool_rounds = 0;
         loop {
-            let message = self
-                .rt
-                .block_on(async { self.client.messages().create(&params).await })
-                .map_err(map_error)?;
+            let message = self.send(&params)?;
             total.add(&usage(&message));
             seen_urls(&message, &mut seen);
             let more = matches!(
@@ -544,6 +539,10 @@ impl Brain for AnthropicBrain {
 
     fn model(&self) -> &str {
         &self.model
+    }
+
+    fn spent(&mut self) -> Usage {
+        std::mem::take(&mut self.spent)
     }
 
     fn collect(&mut self, packet: &CollectPacket) -> Result<Collected, BrainError> {
@@ -997,9 +996,12 @@ mod tests {
     #[test]
     fn refusal_is_reported_not_rerouted() {
         let (url, server) = serve_once(200, message("", "refusal"));
-        let e = brain(&url).ask(&AskRequest::default()).unwrap_err();
+        let mut b = brain(&url);
+        let e = b.ask(&AskRequest::default()).unwrap_err();
         server.join().unwrap();
         assert_eq!(e, BrainError::Refused);
+        // 버린 답에 든 양도 센다
+        assert_eq!(b.spent().input, 1200);
     }
 
     #[test]

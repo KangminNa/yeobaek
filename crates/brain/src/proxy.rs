@@ -173,9 +173,8 @@ impl Proxy {
         req: &AskRequest,
         sink: &mut dyn UsageSink,
     ) -> Result<Routed, BrainError> {
-        let answer = crate::ask(self.chat.as_mut(), req, &self.guard)?;
-        let usage = answer.usage;
-        finish(self.chat.as_ref(), answer, &usage, sink)
+        let run = |b: &mut dyn Brain| crate::ask(b, req, &self.guard);
+        counted(self.chat.as_mut(), sink, |a| a.usage, run)
     }
 
     /// 써줘. 차단 함수를 지나지 않는다(미리보기 → 넣기 → 작성 출처를 지난다).
@@ -186,9 +185,8 @@ impl Proxy {
         check: &dyn SourceCheck,
         sink: &mut dyn UsageSink,
     ) -> Result<Routed<Made>, BrainError> {
-        let made = crate::make(self.make.as_mut(), req, check)?;
-        let usage = made.usage;
-        finish(self.make.as_ref(), made, &usage, sink)
+        let run = |b: &mut dyn Brain| crate::make(b, req, check);
+        counted(self.make.as_mut(), sink, |a| a.usage, run)
     }
 
     /// 블록. 써줘 두뇌로 부른다(사용자가 부른 것). 숫자와 인용은 근거와 맞춰 보고, 사용량을 남긴다
@@ -197,9 +195,8 @@ impl Proxy {
         req: &crate::block::BlockRequest,
         sink: &mut dyn UsageSink,
     ) -> Result<Routed<crate::block::Checked>, BrainError> {
-        let checked = crate::make_block(self.make.as_mut(), req)?;
-        let usage = checked.usage;
-        finish(self.make.as_ref(), checked, &usage, sink)
+        let run = |b: &mut dyn Brain| crate::make_block(b, req);
+        counted(self.make.as_mut(), sink, |a| a.usage, run)
     }
 
     /// 검토(반박). 자동 수집 두뇌로 부른다(검토 보기를 켜면 멈출 때 돈다). 차단 함수를 지나고, 사용량을 남긴다
@@ -208,9 +205,8 @@ impl Proxy {
         req: &ReviewRequest,
         sink: &mut dyn UsageSink,
     ) -> Result<Routed<Judged>, BrainError> {
-        let judged = crate::review(self.auto.as_mut(), req, &self.guard)?;
-        let usage = judged.usage;
-        finish(self.auto.as_ref(), judged, &usage, sink)
+        let run = |b: &mut dyn Brain| crate::review(b, req, &self.guard);
+        counted(self.auto.as_mut(), sink, |a| a.usage, run)
     }
 
     /// 맥락 없이 읽기(글만으로 전해지는가). 대화 두뇌로 부른다(사용자가 부를 때만). 차단 함수를 지나고, 사용량을 남긴다
@@ -219,9 +215,8 @@ impl Proxy {
         req: &crate::reading::ReadRequest,
         sink: &mut dyn UsageSink,
     ) -> Result<Routed<crate::reading::Reading>, BrainError> {
-        let reading = crate::reading::read(self.chat.as_mut(), req, &self.guard)?;
-        let usage = reading.usage;
-        finish(self.chat.as_ref(), reading, &usage, sink)
+        let run = |b: &mut dyn Brain| crate::reading::read(b, req, &self.guard);
+        counted(self.chat.as_mut(), sink, |a| a.usage, run)
     }
 
     /// 쓸거리 추천과 그 글. `auto`면 자동 수집 두뇌, 아니면(사용자가 눌렀으면) 써줘 두뇌
@@ -236,9 +231,8 @@ impl Proxy {
         } else {
             self.make.as_mut()
         };
-        let got = crate::suggest::suggest(brain, req, &self.guard)?;
-        let usage = got.usage;
-        finish(brain, got, &usage, sink)
+        let run = |b: &mut dyn Brain| crate::suggest::suggest(b, req, &self.guard);
+        counted(brain, sink, |a| a.usage, run)
     }
 
     /// 말로 자료원 관리. 대화 두뇌로 부르고 제안만 돌려준다
@@ -247,9 +241,8 @@ impl Proxy {
         req: &crate::manage::ManageRequest,
         sink: &mut dyn UsageSink,
     ) -> Result<Routed<crate::manage::Plan>, BrainError> {
-        let plan = crate::manage::manage(self.chat.as_mut(), req)?;
-        let usage = plan.usage;
-        finish(self.chat.as_ref(), plan, &usage, sink)
+        let run = |b: &mut dyn Brain| crate::manage::manage(b, req);
+        counted(self.chat.as_mut(), sink, |a| a.usage, run)
     }
 
     /// 차면 보내기. `draft`는 차단 함수의 비교용이고 두뇌로 가지 않는다.
@@ -261,24 +254,34 @@ impl Proxy {
         check: &dyn SourceCheck,
         sink: &mut dyn UsageSink,
     ) -> Result<Routed<Gathered>, BrainError> {
-        let gathered = crate::collect(self.auto.as_mut(), packet, draft, &self.guard, check)?;
-        let usage = gathered.usage;
-        finish(self.auto.as_ref(), gathered, &usage, sink)
+        let run = |b: &mut dyn Brain| crate::collect(b, packet, draft, &self.guard, check);
+        counted(self.auto.as_mut(), sink, |a| a.usage, run)
     }
 }
 
+/// 두뇌를 부르고 든 양을 남긴다. 실패한 부름도 쓴 만큼 남긴다: 답을 버려도 하루 한도에서는 빠져야 한다.
 /// 사용량 기록이 실패해도 답은 돌려준다. 이미 돈을 낸 답을 버리지 않는다. 실패는 표준 오류로 알린다
-fn finish<T>(
-    brain: &dyn Brain,
-    answer: T,
-    usage: &Usage,
+fn counted<T>(
+    brain: &mut dyn Brain,
     sink: &mut dyn UsageSink,
+    usage: impl FnOnce(&T) -> Usage,
+    run: impl FnOnce(&mut dyn Brain) -> Result<T, BrainError>,
 ) -> Result<Routed<T>, BrainError> {
-    if let Err(e) = sink.record(brain.name(), brain.model(), usage) {
+    // 앞 부름의 것이 남아 있으면 버린다(그때 이미 셌다)
+    brain.spent();
+    let result = run(brain);
+    let used = match &result {
+        Ok(answer) => usage(answer),
+        Err(_) => brain.spent(),
+    };
+    // 부르기 전에 실패한 것(연결 안 됨 등)은 남길 것이 없다
+    if (result.is_ok() || used != Usage::default())
+        && let Err(e) = sink.record(brain.name(), brain.model(), &used)
+    {
         eprintln!("사용량을 기록하지 못했습니다: {e}");
     }
     Ok(Routed {
-        answer,
+        answer: result?,
         brain: brain.name().to_string(),
         model: brain.model().to_string(),
     })
@@ -347,6 +350,49 @@ mod tests {
         assert_eq!(sink.0.len(), 1);
         assert_eq!(sink.0[0].0, "mock");
         assert_eq!(sink.0[0].2.input, 10);
+    }
+
+    /// 실패한 부름도 쓴 만큼 남는다. 부르기 전에 실패하면 남길 것이 없고, 앞 부름의 것을 다시 세지 않는다
+    #[test]
+    fn failed_calls_are_recorded_once() {
+        use crate::engine::{Backend, Call, Raw};
+        struct Bad(Vec<(&'static str, u64)>, Usage);
+        impl Backend for Bad {
+            fn name(&self) -> &str {
+                "bad"
+            }
+            fn model(&self) -> &str {
+                "m"
+            }
+            fn run(&mut self, _: &Call) -> Result<Raw, BrainError> {
+                let (text, input) = self.0.remove(0);
+                if input == 0 {
+                    // 진짜 연결처럼 앞 부름의 양을 그대로 둔 채 실패한다
+                    return Err(BrainError::Unavailable("연결 실패".into()));
+                }
+                self.1.input = input;
+                Ok(Raw {
+                    text: text.into(),
+                    usage: self.1,
+                    ..Default::default()
+                })
+            }
+            fn spent(&mut self) -> Usage {
+                std::mem::take(&mut self.1)
+            }
+        }
+        let good = r#"{"items":[]}"#;
+        let answers = vec![("형식 밖", 7), (good, 5), ("", 0)];
+        let chat = Box::new(Engine(Bad(answers, Usage::default())));
+        let mock = || ModelRef::parse("mock/echo").unwrap().connect().unwrap();
+        let mut p = Proxy::with_brains(chat, mock(), mock());
+        let mut sink = Recorded::default();
+        assert!(p.ask(&AskRequest::default(), &mut sink).is_err());
+        assert!(p.ask(&AskRequest::default(), &mut sink).is_ok());
+        assert!(p.ask(&AskRequest::default(), &mut sink).is_err());
+        let inputs: Vec<u64> = sink.0.iter().map(|r| r.2.input).collect();
+        assert_eq!(inputs, [7, 5]);
+        assert_eq!((sink.0[0].0.as_str(), sink.0[0].1.as_str()), ("bad", "m"));
     }
 
     #[test]

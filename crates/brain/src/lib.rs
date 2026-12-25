@@ -348,6 +348,10 @@ pub trait Brain: Send {
             "이 두뇌는 자료원을 다루지 않습니다".into(),
         ))
     }
+    /// 지난 부름에 든 양을 꺼낸다(실패했어도). 꺼내면 비운다. 답을 버려도 쓴 양은 세려고 둔다
+    fn spent(&mut self) -> Usage {
+        Usage::default()
+    }
     /// 사진 블록의 그림. 이미지 모델만 한다. 밖에서는 [`make_block`]으로 부른다
     fn paint(&mut self, _prompt: &str) -> Result<block::Painted, BrainError> {
         Err(not_a_painter())
