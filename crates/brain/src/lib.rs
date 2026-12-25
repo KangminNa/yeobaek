@@ -15,6 +15,7 @@ use own::Cited;
 
 pub mod anthropic;
 pub mod block;
+pub mod by_web;
 pub mod cli;
 pub mod config;
 pub mod custom;
@@ -411,6 +412,8 @@ pub struct Confirmed {
     pub facts: String,
     /// 확인한 주소(논문이면 색인의 주소). 있으면 두뇌가 댄 주소 대신 쓴다
     pub url: Option<String>,
+    /// 원래 기록의 줄. 있으면 두뇌가 옮긴 구절 대신 쓴다(통계: "2024: 0.748" → 나라와 지표 이름까지 있는 줄)
+    pub quote: Option<String>,
 }
 
 /// 버린 카드와 그 이유
@@ -516,6 +519,9 @@ pub fn collect(
                     }
                     if let Some(u) = c.url {
                         s.url = u;
+                    }
+                    if let Some(q) = c.quote {
+                        s.quote = q;
                     }
                     backed.push_str(&format!(" {} {}", s.quote, c.facts));
                     good.push(s);
@@ -678,6 +684,9 @@ pub fn make(
                         }
                         if let Some(u) = c.url {
                             s.url = u;
+                        }
+                        if let Some(q) = c.quote {
+                            s.quote = q;
                         }
                         made.sources.push(s);
                         map.push(Some(made.sources.len()));

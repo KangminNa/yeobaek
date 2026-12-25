@@ -65,7 +65,7 @@ export function createSources(root: HTMLElement, closed: () => void) {
       el(
         "p",
         { class: "muted" },
-        "여백이 자료를 찾으러 가는 곳입니다. 보내는 것은 짧은 검색어와 자료의 번호·주소뿐이고, 본문은 보내지 않습니다. 지금은 Anthropic 모델이 자료를 모을 때만 이곳들을 검색하고, 다른 모델은 웹 검색으로 찾습니다.",
+        "여백이 자료를 찾으러 가는 곳입니다. 보내는 것은 짧은 검색어와 자료의 번호·주소뿐이고, 본문은 보내지 않습니다. Claude Code와 Anthropic API 모델이 자료를 모을 때 이곳들을 먼저 찾고, 다른 회사 모델은 웹 검색으로만 찾습니다. 키가 필요한 등록한 곳은 Claude Code가 찾지 못합니다(키를 AI에게 보여주지 않습니다).",
       ),
       el(
         "p",

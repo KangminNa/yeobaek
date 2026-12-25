@@ -120,7 +120,7 @@ impl SourceCheck for Verifier {
             Ok(crate::Confirmed {
                 facts: title.clone(),
                 title: Some(title),
-                url: None,
+                ..Default::default()
             })
         } else {
             Err("인용 구절이 원문에 없습니다".into())

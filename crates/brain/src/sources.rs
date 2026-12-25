@@ -337,7 +337,12 @@ impl Registry {
     ) -> Result<T, String> {
         self.allow(id, call)?;
         let result = f();
-        let error = result.as_ref().err().map(String::as_str);
+        self.record(id, call, result.as_ref().err().map(String::as_str));
+        result
+    }
+
+    /// 장부에 적는다. 두뇌가 자기 웹 도구로 찾은 것([`crate::by_web`])은 부른 뒤에야 안다
+    pub fn record(&self, id: &str, call: Call, error: Option<&str>) {
         let kept = self
             .ledger
             .lock()
@@ -346,7 +351,6 @@ impl Registry {
         if let Err(e) = kept {
             eprintln!("자료원 장부에 적지 못했습니다: {e}");
         }
-        result
     }
 }
 

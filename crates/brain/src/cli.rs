@@ -5,6 +5,7 @@
 //! - MCP 서버는 붙이지 않는다(`--strict-mcp-config`), 세션을 남기지 않는다(`--no-session-persistence`).
 //! - 사용자의 Claude Code 설정(hooks, CLAUDE.md, 권한)을 불러오지 않는다(`--setting-sources ""`). 로그인은 그대로.
 //! - 작업 폴더는 빈 임시 폴더다. 어느 프로젝트의 지시 파일도 읽히지 않는다.
+//! - 켜 둔 자료원은 검색 주소를 알려주어 WebFetch로 열게 하고, 끈 곳은 막는다([`crate::by_web`]).
 //! - 본 주소는 도구 결과에 나온 주소와, 오류 없이 끝난 WebFetch의 주소다.
 //! - CLI가 낸 오류 글은 옮기지 않는다. 종류 이름과 상태 번호로만 까닭을 가른다([`failure`]).
 //! - 답을 받아도 CLI를 바로 끊지 않는다. 뒤에서 로그인을 갱신하거나 기록을 치우는 중일 수 있다([`let_finish`]).
@@ -12,14 +13,16 @@
 use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
 use crate::BrainError;
+use crate::by_web;
 use crate::engine::{Backend, Call, Raw};
+use crate::sources::{self, Registry};
 
 pub const PROVIDER: &str = "claude-code";
 const TIMEOUT: Duration = Duration::from_secs(300);
@@ -30,6 +33,7 @@ pub struct Cli {
     program: PathBuf,
     model: String,
     timeout: Duration,
+    sources: Arc<Registry>,
 }
 
 impl Cli {
@@ -43,6 +47,7 @@ impl Cli {
             program,
             model: model.into(),
             timeout,
+            sources: sources::shared(),
         }
     }
 
@@ -73,9 +78,21 @@ impl Cli {
         if call.search {
             a.push("--allowedTools".into());
             a.push("WebSearch,WebFetch".into());
+            let off: Vec<String> = by_web::blocked(&self.sources)
+                .iter()
+                .map(|h| format!("WebFetch(domain:{h})"))
+                .collect();
+            if !off.is_empty() {
+                a.push("--disallowedTools".into());
+                a.push(off.join(","));
+            }
         }
         a.push("--system-prompt".into());
-        a.push(call.system.clone());
+        a.push(if call.search {
+            format!("{}{}", call.system, by_web::note(&self.sources))
+        } else {
+            call.system.clone()
+        });
         if self.model != "default" && !self.model.is_empty() {
             a.push("--model".into());
             a.push(self.model.clone());
@@ -109,6 +126,28 @@ fn urls(text: &str, out: &mut Vec<String>) {
     }
 }
 
+/// Crossref의 답은 주소 없이 DOI만 준다. 논문 주소로 바꿔 본 주소에 넣는다
+fn dois(text: &str, out: &mut Vec<String>) {
+    let re = regex::Regex::new(r#"\b10\.\d{4,9}/[^\s"'<>)\]}`*,]+"#).unwrap();
+    out.extend(re.find_iter(text).map(|m| {
+        format!(
+            "https://doi.org/{}",
+            m.as_str().trim_end_matches(['.', ';', ':'])
+        )
+    }));
+}
+
+/// WebFetch는 서버의 거절(429, 404)을 도구 오류가 아니라 글로 돌려준다
+fn refused(text: &str) -> Option<String> {
+    let code: String = text
+        .trim_start()
+        .strip_prefix("The server returned HTTP ")?
+        .chars()
+        .take_while(char::is_ascii_digit)
+        .collect();
+    Some(format!("HTTP {code}"))
+}
+
 fn tool_text(content: &Value) -> String {
     match content {
         Value::String(s) => s.clone(),
@@ -127,6 +166,8 @@ struct Reader {
     /// WebFetch 도구 호출 id → 주소
     fetches: Vec<(String, String)>,
     seen: Vec<String>,
+    /// 연 주소와, 열지 못했으면 까닭
+    opened: Vec<(String, Option<String>)>,
     /// assistant 줄의 실패 종류 이름(`authentication_failed` 등)
     error: String,
     done: Option<Result<Raw, BrainError>>,
@@ -216,14 +257,30 @@ impl Reader {
             }
             Some("user") => {
                 for c in v["message"]["content"].as_array().into_iter().flatten() {
-                    if c["type"] != "tool_result" || c["is_error"] == true {
+                    if c["type"] != "tool_result" {
                         continue;
                     }
                     let id = c["tool_use_id"].as_str().unwrap_or("");
-                    if let Some((_, u)) = self.fetches.iter().find(|(i, _)| i == id) {
-                        self.seen.push(u.clone());
+                    let url = self.fetches.iter().find(|(i, _)| i == id).map(|(_, u)| u);
+                    let text = tool_text(&c["content"]);
+                    let failed = if c["is_error"] == true {
+                        Some("열지 못함".to_string())
+                    } else {
+                        url.and_then(|_| refused(&text))
+                    };
+                    if let Some(u) = url {
+                        self.opened.push((u.clone(), failed.clone()));
                     }
-                    urls(&tool_text(&c["content"]), &mut self.seen);
+                    if failed.is_some() {
+                        continue;
+                    }
+                    if let Some(u) = url {
+                        self.seen.push(u.clone());
+                        if u.starts_with(crate::scholar::CROSSREF) {
+                            dois(&text, &mut self.seen);
+                        }
+                    }
+                    urls(&text, &mut self.seen);
                 }
             }
             Some("result") => {
@@ -331,6 +388,13 @@ impl Backend for Cli {
                 }
             }
         };
+        // 답이 실패해도 자료원에 물은 것은 물은 것이다
+        for (url, failed) in &reader.opened {
+            if let Some(id) = by_web::searched(&self.sources, url) {
+                self.sources
+                    .record(&id, sources::Call::Search, failed.as_deref());
+            }
+        }
         let_finish(child, (rx, dir));
         out
     }
@@ -510,6 +574,73 @@ mod tests {
         assert!(args.contains(&"--json-schema"));
         let m = args.iter().position(|a| *a == "--model").unwrap();
         assert_eq!(args[m + 1], "sonnet");
+    }
+
+    /// 켜 둔 자료원은 주소를 알려주고, 끈 곳은 막고, 찾은 것은 장부에 센다
+    #[test]
+    fn sources_are_searched_with_the_web_tools() {
+        use crate::sources::{ARXIV, CROSSREF, SourceConfig, WIKIPEDIA};
+        let d = TempDir::new("test").unwrap();
+        let open = |id: &str, url: &str| json!({"type": "tool_use", "id": id, "name": "WebFetch", "input": {"url": url}});
+        let got = |id: &str, text: &str| json!({"type": "tool_result", "tool_use_id": id, "content": text});
+        let wiki = "https://ko.wikipedia.org/w/api.php?gsrsearch=a";
+        let p = fake(
+            d.path(),
+            &[
+                json!({"type": "assistant", "message": {"content": [
+                    open("t1", "https://api.crossref.org/works?query.bibliographic=a"),
+                    open("t2", wiki),
+                    open("t3", "https://ko.wikipedia.org/wiki/%EA%B0%80"),
+                ]}}),
+                json!({"type": "user", "message": {"content": [
+                    got("t1", "- **DOI:** 10.1162/tacl_a_00638, 2024. 다음 10.5555/x."),
+                    got("t2", "The server returned HTTP 429 Too Many Requests.\nRetry-After: 1"),
+                    got("t3", "10.9999/not-crossref"),
+                ]}}),
+                result(json!({"structured_output": {"cards": [], "next": []}})),
+            ],
+        );
+        let mut cli = Cli::with(p, "default", Duration::from_secs(10));
+        cli.sources = Arc::default();
+        cli.sources.configure(
+            [(
+                ARXIV.to_string(),
+                SourceConfig {
+                    on: false,
+                    ..Default::default()
+                },
+            )]
+            .into(),
+        );
+        let sources = cli.sources.clone();
+        let mut b = Engine(cli);
+        let c = b.collect(&CollectPacket::default()).unwrap();
+        assert!(
+            c.seen
+                .contains(&"https://doi.org/10.1162/tacl_a_00638".into())
+        );
+        assert!(c.seen.contains(&"https://doi.org/10.5555/x".into()));
+        assert!(
+            !c.seen.iter().any(|u| u == wiki || u.contains("9999")),
+            "{:?}",
+            c.seen
+        );
+        let count = |id: &str| sources.today(id).unwrap();
+        assert_eq!(
+            (count(CROSSREF).searches, count(WIKIPEDIA).searches),
+            (1, 1)
+        );
+        assert_eq!(count(WIKIPEDIA).last.unwrap().error.unwrap(), "HTTP 429");
+        let args = std::fs::read_to_string(d.path().join("args")).unwrap();
+        assert!(
+            args.contains("https://api.crossref.org/works?") && !args.contains("arxiv.org/api")
+        );
+        assert!(args.contains("--disallowedTools\nWebFetch(domain:arxiv.org),"));
+
+        // 찾지 않는 부름에는 자료원이 없다
+        b.ask(&AskRequest::default()).ok();
+        let args = std::fs::read_to_string(d.path().join("args")).unwrap();
+        assert!(!args.contains("crossref") && !args.contains("--disallowedTools"));
     }
 
     #[test]
@@ -749,6 +880,66 @@ mod tests {
         assert!(!r.claims.is_empty(), "주장을 하나도 남기지 못했다");
         for c in &r.claims {
             assert!(find_quote(draft, &c.quote).is_some());
+        }
+    }
+
+    /// 진짜 CLI가 켜 둔 자료원을 찾고, 찾은 것이 출처 확인까지 지나는지 본다.
+    /// `cargo test -p yeobaek-brain real_cli_sources -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn real_cli_sources() {
+        let model = std::env::var("YEOBAEK_CLI_MODEL").unwrap_or_else(|_| "haiku".into());
+        let run = |genre: &str, text: &str| {
+            let p = CollectPacket {
+                purpose: format!("## 글 종류\n\n{genre}\n"),
+                recent: vec![text.into()],
+                focus: vec![text.into()],
+                ..Default::default()
+            };
+            let t = Instant::now();
+            let check = crate::scholar::Checker::standard(false).unwrap();
+            let g = crate::collect(
+                &mut Engine(Cli::new(model.clone())),
+                &p,
+                text,
+                &Default::default(),
+                &check,
+            );
+            (g.unwrap(), t.elapsed())
+        };
+        let cases = [
+            (
+                "논문",
+                "언어 모델은 긴 입력의 가운데에 놓인 정보를 잘 쓰지 못한다.",
+            ),
+            (
+                "블로그",
+                "한국의 합계출산율은 해마다 내려가 세계에서 가장 낮은 축에 든다.",
+            ),
+            (
+                "수필",
+                "청계천을 걸으면 이 물길이 한때 덮여 있었다는 것이 믿기지 않는다.",
+            ),
+        ];
+        std::thread::scope(|s| {
+            let runs = cases.map(|(g, t)| (g, s.spawn(move || run(g, t))));
+            for (genre, r) in runs {
+                let (g, took) = r.join().unwrap();
+                println!("== {genre} {}초 {:?}", took.as_secs(), g.usage);
+                for c in &g.kept {
+                    println!("남음 {:?} {}: {}", c.kind, c.about, c.summary);
+                    for s in &c.sources {
+                        println!("   {} | {} | {}", s.title, s.url, s.quote);
+                    }
+                }
+                for (c, why) in &g.dropped {
+                    println!("버림 {}: {why:?} {:?}", c.about, c.sources);
+                }
+            }
+        });
+        let sources = sources::shared();
+        for i in sources::BUILTIN {
+            println!("{}: {:?}", i.name, sources.today(i.id).unwrap());
         }
     }
 

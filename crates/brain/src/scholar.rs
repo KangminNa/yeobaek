@@ -609,6 +609,12 @@ impl SourceCheck for Checker {
                 url: Some(e.url),
                 facts: e.title.clone(),
                 title: Some(e.title),
+                quote: None,
+            });
+        }
+        if let Some((country, indicator)) = crate::reference::figures_at(url) {
+            return self.sources.call(sources::WORLDBANK, Call::Lookup, || {
+                crate::reference::confirm_figures(&country, &indicator, quote)
             });
         }
         let Some(id) = paper_id(url) else {
@@ -643,6 +649,7 @@ impl SourceCheck for Checker {
                 paper.title,
                 paper.year.map(|y| y.to_string()).unwrap_or_default()
             ),
+            quote: None,
         })
     }
 
@@ -1135,6 +1142,7 @@ pub(crate) mod tests {
                 title: Some("통계 & 자료".into()),
                 facts: "통계 & 자료".into(),
                 url: None,
+                quote: None,
             }
         );
     }

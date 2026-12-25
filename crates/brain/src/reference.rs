@@ -25,7 +25,7 @@ const ENTRIES: usize = 4;
 /// 두뇌에게 돌려주는 글 길이
 const TEXT_CHARS: usize = 1_500;
 /// 통계는 값이 있는 최근 몇 해
-const YEARS: usize = 10;
+pub(crate) const YEARS: usize = 10;
 
 const WIKI_KO: &str = "https://ko.wikipedia.org";
 const WIKI_EN: &str = "https://en.wikipedia.org";
@@ -406,6 +406,77 @@ fn statistics_entry(v: &Value, indicator: &str) -> Result<Option<Entry>, String>
     }))
 }
 
+/// 세계은행 API 주소면 (나라, 지표)
+pub(crate) fn figures_at(url: &str) -> Option<(String, String)> {
+    let url = Url::parse(url.trim()).ok()?;
+    if url.host_str() != Url::parse(WORLDBANK).ok()?.host_str() {
+        return None;
+    }
+    let mut p = url.path_segments()?;
+    let mut word = |ok: fn(char) -> bool| -> Option<String> {
+        let s = p.next()?;
+        (!s.is_empty() && s.len() <= 40 && s.chars().all(ok)).then(|| s.to_string())
+    };
+    let plain = |c: char| c.is_ascii_alphanumeric();
+    if word(plain)? != "v2" || word(plain)? != "country" {
+        return None;
+    }
+    let country = word(plain)?;
+    if word(plain)? != "indicator" {
+        return None;
+    }
+    let indicator = word(|c| c.is_ascii_alphanumeric() || c == '.')?;
+    Some((country, indicator))
+}
+
+/// 두뇌가 옮긴 해와 값이 맞는지 세계은행에 다시 묻는다. 하루 횟수와 켜고 끄기는 부르는 쪽이 본다
+pub(crate) fn confirm_figures(
+    country: &str,
+    indicator: &str,
+    quote: &str,
+) -> Result<crate::Confirmed, String> {
+    let at = Fetch::new(WORLDBANK, Duration::from_secs(1)).map_err(|e| e.to_string())?;
+    let mut url = at.url(&format!("/v2/country/{country}/indicator/{indicator}"))?;
+    url.query_pairs_mut()
+        .extend_pairs([("format", "json"), ("mrnev", &YEARS.to_string())]);
+    figures_in(&json(at.get(url)?)?, indicator, quote)
+}
+
+/// 구절에 해와 값이 함께 있는 줄만 받친다
+fn figures_in(v: &Value, indicator: &str, quote: &str) -> Result<crate::Confirmed, String> {
+    let entry = statistics_entry(v, indicator)?.ok_or("그 나라나 지표의 통계가 없습니다")?;
+    let said = crate::scholar::numbers(quote);
+    let has = |s: &str| said.iter().any(|n| n == s);
+    let mut lines = Vec::new();
+    let mut facts = entry.title.clone();
+    for r in v[1].as_array().into_iter().flatten() {
+        let (Some(date), Some(value)) = (r["date"].as_str(), r["value"].as_number()) else {
+            continue;
+        };
+        let (raw, short) = (value.to_string(), figure(value));
+        if !has(date) || !(has(&raw) || has(&short)) {
+            continue;
+        }
+        lines.extend(
+            entry
+                .text
+                .lines()
+                .find(|l| l.contains(&format!(", {date}: ")))
+                .map(str::to_string),
+        );
+        facts.push_str(&format!(" {raw}"));
+    }
+    if lines.is_empty() {
+        return Err("그 해와 값이 통계에 없습니다".into());
+    }
+    Ok(crate::Confirmed {
+        title: Some(entry.title),
+        url: Some(entry.url),
+        quote: Some(lines.join("\n")),
+        facts,
+    })
+}
+
 /// 정수는 그대로, 소수는 둘째 자리까지
 fn figure(n: &serde_json::Number) -> String {
     match (n.as_i64(), n.as_f64()) {
@@ -475,6 +546,63 @@ impl References {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn figures_quoted_by_the_ai_are_checked_against_the_numbers() {
+        let at = |u: &str| figures_at(u);
+        assert_eq!(
+            at(
+                "https://api.worldbank.org/v2/country/KR/indicator/SP.DYN.TFRT.IN?format=json&mrnev=10"
+            ),
+            Some(("KR".into(), "SP.DYN.TFRT.IN".into()))
+        );
+        for no in [
+            "https://data.worldbank.org/indicator/SP.DYN.TFRT.IN?locations=KR",
+            "https://api.worldbank.org/v2/country/KR",
+            "https://api.worldbank.org/v2/country/K%2FR/indicator/X",
+            "https://evil.example/v2/country/KR/indicator/X",
+        ] {
+            assert_eq!(at(no), None, "{no}");
+        }
+        let row = |date: &str, value: f64| {
+            serde_json::json!({ "indicator": { "value": "Fertility rate" },
+                "country": { "id": "KR", "value": "Korea, Rep." }, "date": date, "value": value })
+        };
+        let v = serde_json::json!([{ "page": 1 }, [row("2024", 0.748), row("2023", 0.721)]]);
+        let ask = |q: &str| figures_in(&v, "SP.DYN.TFRT.IN", q);
+        for q in [
+            "2024: 0.748",
+            "\"date\":\"2024\",\"value\":0.748",
+            "2024: 0.75",
+        ] {
+            let c = ask(q).unwrap();
+            assert_eq!(
+                c.quote.as_deref(),
+                Some("Korea, Rep., Fertility rate, 2024: 0.75")
+            );
+            assert!(
+                c.url
+                    .unwrap()
+                    .starts_with("https://data.worldbank.org/indicator/SP.DYN.TFRT.IN")
+            );
+            assert!(
+                c.facts.contains("0.748"),
+                "받은 그대로의 값도 요약의 숫자를 받친다"
+            );
+        }
+        assert_eq!(
+            ask("2024: 0.748, 2023: 0.721")
+                .unwrap()
+                .quote
+                .unwrap()
+                .lines()
+                .count(),
+            2
+        );
+        for wrong in ["2023: 0.748", "0.748", "2024", "2024: 0.9"] {
+            assert!(ask(wrong).is_err(), "{wrong}");
+        }
+    }
     use crate::sources::SourceConfig;
     use crate::verify::tests::serve;
     use serde_json::json;
