@@ -54,6 +54,8 @@ describe("editsOf: 트랜잭션 → 편집", () => {
       viaOf(s.update({ changes: { from: 0, insert: "x" }, userEvent }));
     expect(ev("input.type")).toBe("type");
     expect(ev("input.paste")).toBe("paste");
+    expect(ev("input.replace")).toBe("replace");
+    expect(ev("input.replace.all")).toBe("replace");
     expect(ev("delete.backward")).toBe("delete");
     expect(ev("undo")).toBe("undo");
     expect(ev(undefined)).toBeNull();

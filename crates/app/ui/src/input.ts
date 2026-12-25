@@ -3,7 +3,7 @@
 
 import { Annotation, type Transaction } from "@codemirror/state";
 
-export type Via = "type" | "delete" | "paste" | "drop" | "undo" | "redo" | "other" | "ai_write" | "ai_edit" | "block";
+export type Via = "type" | "delete" | "paste" | "drop" | "undo" | "redo" | "other" | "replace" | "ai_write" | "ai_edit" | "block";
 
 /** 써줘 미리보기를 넣는 트랜잭션에 요청 번호를 단다. 앱이 미리보기와 같은 글인지 확인한다 */
 export const aiMake = Annotation.define<number>();
@@ -24,6 +24,7 @@ export function viaOf(tr: Transaction): Via | null {
   if (tr.isUserEvent("input.block")) return "block";
   if (tr.isUserEvent("input.ai.edit")) return "ai_edit";
   if (tr.isUserEvent("input.ai")) return "ai_write";
+  if (tr.isUserEvent("input.replace")) return "replace";
   if (tr.isUserEvent("input.paste")) return "paste";
   if (tr.isUserEvent("input.drop")) return "drop";
   if (tr.isUserEvent("undo")) return "undo";

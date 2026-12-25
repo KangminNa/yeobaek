@@ -68,6 +68,17 @@ button { font: inherit; color: inherit; }
 .lost-text { max-height: 24vh; overflow: auto; margin: 2px 0 8px; padding-left: 10px; border-left: 2px solid var(--rule); white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
 .lost-go { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 12px; }
 .editor .cm-editor.cm-focused { outline: none; }
+/* 본문에서 찾기·바꾸기 */
+.editor .cm-panels { background: #fff; color: var(--ink); }
+.editor .cm-panels-top { border-bottom: 1px solid var(--rule); }
+.find { display: grid; gap: 6px; max-width: var(--edit-width, 720px); margin: 0 auto; padding: 8px 32px; font: 13px/1.6 system-ui, -apple-system, "Apple SD Gothic Neo", "Noto Sans KR", sans-serif; }
+.find-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 0; }
+.find input { flex: 1; min-width: 120px; padding: 3px 8px; font: inherit; border: 1px solid var(--rule); border-radius: 4px; }
+.find button { padding: 3px 10px; border: 1px solid var(--rule); border-radius: 4px; background: #fff; cursor: pointer; white-space: nowrap; }
+.find button:disabled { opacity: 0.4; cursor: default; }
+.find-count { min-width: 3em; color: var(--muted); text-align: right; white-space: nowrap; }
+.editor .cm-searchMatch { background: #dcdcdc; }
+.editor .cm-searchMatch-selected, .editor .cm-searchMatch-selected * { background: var(--ink); color: #fff; }
 /* 쓰는 화면의 글씨는 설정에서 바꾼다(editor-style.ts). 패널과 다른 화면은 시스템 글꼴 그대로 */
 .editor .cm-scroller { font-family: var(--edit-font, inherit); line-height: var(--edit-line, 1.9); }
 .editor .cm-content { max-width: var(--edit-width, 720px); margin: 0 auto; padding: 48px 32px 30vh; font-size: var(--edit-size, 17px); }

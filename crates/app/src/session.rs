@@ -530,7 +530,7 @@ impl Session {
             }
         };
         match e.via {
-            Via::Type | Via::Delete => (kind::EDIT, Insert::As(Origin::Human, None)),
+            Via::Type | Via::Delete | Via::Replace => (kind::EDIT, Insert::As(Origin::Human, None)),
             Via::Paste => (kind::PASTE, Insert::Paste),
             Via::Drop => (kind::EDIT, Insert::As(Origin::Paste, None)),
             Via::Undo | Via::Redo | Via::Other => (kind::EDIT, Insert::Restore),
@@ -1185,6 +1185,19 @@ pub(crate) mod tests {
         assert_eq!(st.weight, 3.0);
         assert_eq!(s.store().event_count(kind::EDIT).unwrap(), 2);
         assert_eq!(s.store().event_count(kind::PARAGRAPH_DONE).unwrap(), 1);
+    }
+
+    /// 찾아 바꾼 말은 사람이 고른 말이다
+    #[test]
+    fn replaced_words_belong_to_the_writer() {
+        let mut s = session("");
+        s.record(&[edit(0, 0, "", "가로수 길", Via::Paste)], None)
+            .unwrap();
+        s.record(&[edit(1, 0, "가로수", "나무", Via::Replace)], None)
+            .unwrap();
+        assert!(s.human_doc().starts_with("나무"), "{:?}", s.human_doc());
+        assert!(!s.human_doc().contains('길'));
+        assert_eq!(s.store().event_count(kind::EDIT).unwrap(), 1);
     }
 
     #[test]

@@ -28,6 +28,8 @@ pub enum Via {
     Undo,
     Redo,
     Other,
+    /// 찾아 바꾸기. 사람이 고른 말이지만 낱말을 한꺼번에 갈아 끼운 것이라, 지운 말을 망설임으로 세지 않는다
+    Replace,
     /// 써줘 미리보기를 넣음
     AiWrite,
     /// 선택한 글을 써줘 미리보기로 바꿈
@@ -346,6 +348,30 @@ mod tests {
         t.apply(&typed(0, 2, "y")).unwrap();
         assert_eq!(t.doc(), "😀y가");
         assert!(t.apply(&typed(0, 1, "z")).is_err(), "이모지 가운데");
+    }
+
+    /// 긴 말을 여러 곳에서 바꿔도 망설인 곳이 생기지 않는다(같은 편집을 쳐서 하면 생긴다)
+    #[test]
+    fn find_and_replace_is_not_hesitation() {
+        let run = |via| {
+            let mut t = tracker("재생에너지 발전소. 재생에너지 발전소.");
+            let mut out = Vec::new();
+            for pos in [11, 0] {
+                let e = Edit {
+                    at_ms: 0,
+                    pos,
+                    deleted: "재생에너지 발전소".into(),
+                    inserted: "풍력".into(),
+                    via,
+                    make: None,
+                };
+                out.extend(t.apply(&e).unwrap());
+            }
+            out.extend(t.idle());
+            (out.len(), t.hesitations().len(), t.doc().to_string())
+        };
+        assert_eq!(run(Via::Replace), (0, 0, "풍력. 풍력.".into()));
+        assert_eq!(run(Via::Type).1, 2);
     }
 
     #[test]

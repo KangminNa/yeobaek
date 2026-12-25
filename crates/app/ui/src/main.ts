@@ -24,6 +24,7 @@ import { contextMarks } from "./context-mark";
 import { createConvert } from "./convert";
 import { $, type Desk } from "./desk";
 import { applyEditor } from "./editor-style";
+import { finder, openFind } from "./find";
 import { aiMake, type Edit } from "./input";
 import { createLibrary } from "./library";
 import { collectResult, renderCards, renderNow, renderPredictions, searchClick, sourceClick } from "./panel";
@@ -216,6 +217,7 @@ function newState(doc: string): EditorState {
         ...defaultKeymap,
         ...historyKeymap,
       ]),
+      finder,
       EditorView.lineWrapping,
       cardDrop(blocks.chooseCardKind),
       textOnly(notice),
@@ -609,6 +611,13 @@ window.addEventListener("keydown", (e) => {
   if (opening) return;
   void save();
   if (purpose.unsaved()) void purpose.save().then((ok) => ok && purposeChanged());
+});
+// 찾기도 초점이 옆 칸에 있거나 한글을 조합하는 중에 듣는다
+window.addEventListener("keydown", (e) => {
+  if (!(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey) return;
+  if (/^[a-z]$/i.test(e.key) ? e.key.toLowerCase() !== "f" : e.code !== "KeyF") return;
+  e.preventDefault();
+  if (opened && !document.querySelector("main")!.inert) openFind(view);
 });
 window.addEventListener("beforeunload", (e) => {
   if (dirty || purpose.unsaved()) e.preventDefault();
