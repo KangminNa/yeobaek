@@ -209,7 +209,7 @@ export function createSetup(root: HTMLElement, d: SetupDeps) {
       ? `가져오기가 켜져 있습니다. 가져온 말 ${s.imported_turns.toLocaleString("ko-KR")}개. 앱을 열 때 새 대화를 더 가져옵니다.`
       : s.found === 0
         ? "이 컴퓨터에서 Claude Code 대화를 찾지 못했습니다. 건너뛰어도 됩니다."
-        : `Claude Code 대화 ${s.found}개(프로젝트 ${s.projects}개)를 찾았습니다. 가져오면 예전 대화 맥락을 여백에서 쓸 수 있습니다. 내 말과 모델의 말을 나눠 서재의 세션 폴더에 사본을 두고, 키·토큰·비밀번호처럼 보이는 글은 지웁니다. 원래 파일은 읽기만 합니다.`;
+        : `Claude Code 대화 ${s.found}개(프로젝트 ${s.projects}개)를 찾았습니다. 가져오면 예전 대화 맥락을 여백에서 쓸 수 있습니다. 내 말과 모델의 말을 나눠 서재의 세션 폴더에 사본을 두고, 키·토큰·비밀번호처럼 보이는 글은 지우지만 놓칠 수 있습니다. 원래 파일은 읽기만 합니다.`;
     sessGo.textContent = s.enabled ? "새 대화 가져오기" : "가져오기";
     sessGo.disabled = busy || !v.library || s.found === 0;
     if (!v.library && s.found > 0) sessMsg.textContent = "서재를 먼저 골라 주세요.";
@@ -427,7 +427,7 @@ export function createSetup(root: HTMLElement, d: SetupDeps) {
         const r = await backend.importSessions();
         const parts = [`대화 ${r.sessions}개에서 말 ${r.turns.toLocaleString("ko-KR")}개를 가져왔습니다`];
         if (r.unchanged) parts.push(`${r.unchanged}개는 그대로라 건너뜀`);
-        if (r.redacted) parts.push(`비밀처럼 보이는 글 ${r.redacted}곳을 지움`);
+        if (r.sessions) parts.push(r.redacted ? `비밀처럼 보이는 글 ${r.redacted}곳을 지움` : "지운 비밀 없음");
         if (r.failed.length) parts.push(`${r.failed.length}개는 읽지 못함`);
         sessMsg.textContent = parts.join(" · ") + ".";
         v = await backend.setupView();

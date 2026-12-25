@@ -72,7 +72,7 @@ const OPENAI = 'sk-proj-OPENSECRET0123456789abcdef';
       if (cmd === 'import_sessions') {
         v.sessions.enabled = true;
         v.sessions.imported_turns = 120;
-        return { sessions: 3, unchanged: 0, turns: 120, redacted: 2, failed: [] };
+        return { sessions: 3, unchanged: 0, turns: 120, redacted: window.__clean ? 0 : 2, failed: [] };
       }
       if (cmd === 'new_doc') {
         if (args.title.includes('<')) throw `제목에 쓸 수 없는 글자가 있습니다: '<'`;
@@ -159,6 +159,7 @@ const OPENAI = 'sk-proj-OPENSECRET0123456789abcdef';
   assert.match(await page.textContent('.setup-step:nth-of-type(2) .setup-msg'), /서재로 씁니다/);
 
   // 5) 지난 대화 가져오기(선택)
+  assert.match(await page.textContent('.setup-step:nth-of-type(3) .setup-state'), /지우지만 놓칠 수 있습니다/);
   assert.match(await page.textContent('.setup-step:nth-of-type(3) .setup-state'), /대화 3개\(프로젝트 2개\)/);
   await page.click('.setup-step:nth-of-type(3) button');
   await page.waitForFunction(() => document.querySelector('.setup-step:nth-of-type(3) .setup-msg').textContent.includes('가져왔습니다'));
@@ -167,6 +168,10 @@ const OPENAI = 'sk-proj-OPENSECRET0123456789abcdef';
     '대화 3개에서 말 120개를 가져왔습니다 · 비밀처럼 보이는 글 2곳을 지움.',
   );
   assert.match(await page.textContent('.setup-step:nth-of-type(3) .setup-state'), /가져오기가 켜져 있습니다. 가져온 말 120개/);
+  // 지운 것이 없어도 말한다: 비밀을 적은 기억이 있으면 놓쳤다는 뜻이다
+  await page.evaluate(() => (window.__clean = true));
+  await page.click('.setup-step:nth-of-type(3) button');
+  await page.waitForFunction(() => document.querySelector('.setup-step:nth-of-type(3) .setup-msg').textContent.includes('지운 비밀 없음'));
   if (process.argv[2]) await page.screenshot({ path: process.argv[2], fullPage: true });
 
   // 6) 첫 글: 쓸 수 없는 제목은 까닭, 맞으면 화면이 닫히고 그 글이 열린다

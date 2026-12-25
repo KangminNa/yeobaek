@@ -154,7 +154,7 @@ impl Session {
         let text = raw.replace("\r\n", "\n").replace('\r', "\n");
         let db = db_path(path)?;
         if let Some(dir) = db.parent() {
-            std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+            yeobaek_store::make_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         }
         let store = Store::open(&db).map_err(|e| format!("기록을 열지 못했습니다: {e}"))?;
         let purpose_raw = std::fs::read_to_string(purpose_path(path)).unwrap_or_default();
@@ -1043,7 +1043,7 @@ fn write_synced(mut f: std::fs::File, bytes: &[u8]) -> std::io::Result<()> {
 /// 옛 판 하나를 글 옆 `.yeobaek/판/<파일>.<시각>.txt`에 쓴다. 이미 있는 판은 덮지 않는다
 fn write_version(file: &Path, bytes: &[u8], at_ms: u64) -> Result<PathBuf, String> {
     let name = file.file_name().unwrap_or_default().to_string_lossy();
-    let dir = file.with_file_name(".yeobaek").join("판");
+    let dir = file.with_file_name(yeobaek_store::RECORD_DIR).join("판");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let at = jiff::Timestamp::from_millisecond(at_ms as i64)
         .map(|t| t.to_zoned(jiff::tz::TimeZone::system()))
@@ -1088,7 +1088,7 @@ pub fn db_path(file: &Path) -> Result<PathBuf, String> {
         .ok_or_else(|| format!("글 파일 이름이 없습니다: {}", file.display()))?;
     let mut db = name.to_os_string();
     db.push(".db");
-    Ok(file.with_file_name(".yeobaek").join(db))
+    Ok(file.with_file_name(yeobaek_store::RECORD_DIR).join(db))
 }
 
 #[cfg(test)]
@@ -1293,6 +1293,27 @@ pub(crate) mod tests {
             .unwrap_or_default();
         v.sort();
         v
+    }
+
+    /// git으로 관리하는 폴더의 글을 열어도 기록(지운 글)이 git에 잡히지 않는다
+    #[test]
+    fn records_are_hidden_from_git() {
+        let dir = temp_dir("gitignore");
+        let path = dir.join("a.md");
+        std::fs::write(&path, "글").unwrap();
+        let ignore = dir.join(".yeobaek/.gitignore");
+        Session::open(&path).unwrap();
+        let text = std::fs::read_to_string(&ignore).unwrap();
+        assert!(text.lines().any(|l| l == "*"), "{text}");
+        // 사용자가 바꾼 것은 그대로 둔다
+        std::fs::write(&ignore, "내 규칙").unwrap();
+        Session::open(&path).unwrap();
+        assert_eq!(std::fs::read_to_string(&ignore).unwrap(), "내 규칙");
+        // 쓰지 못해도 글은 열린다
+        std::fs::remove_file(&ignore).unwrap();
+        std::fs::create_dir(&ignore).unwrap();
+        assert!(Session::open(&path).is_ok());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

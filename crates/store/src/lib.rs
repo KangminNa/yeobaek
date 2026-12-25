@@ -410,6 +410,24 @@ fn upgrade(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
+/// 글 옆 기록 폴더의 이름
+pub const RECORD_DIR: &str = ".yeobaek";
+
+/// 기록 파일이 들어갈 폴더를 만든다. 글 옆 폴더([`RECORD_DIR`])면 git이 무시하게 한다: 지운 글과 입력 시각이 들어 있어
+/// 블로그 저장소의 글을 열고 `git add -A`를 하면 함께 올라간다. 이미 있는 `.gitignore`는 고치지 않는다.
+/// 그 파일을 쓰지 못해도 글은 열려야 하므로 실패로 보지 않는다
+pub fn make_dir(dir: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    if dir.ends_with(RECORD_DIR)
+        && let Ok(mut f) = std::fs::File::create_new(dir.join(".gitignore"))
+    {
+        use std::io::Write;
+        let _ =
+            f.write_all("# 여백의 기록. 지운 글이 들어 있어 git에 올리지 않는다\n*\n".as_bytes());
+    }
+    Ok(())
+}
+
 impl Store {
     pub fn open(path: &Path) -> Result<Self> {
         let conn = Connection::open(path)?;

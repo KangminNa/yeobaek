@@ -166,7 +166,7 @@ fn doc_db_path(file: &Path) -> Result<PathBuf, String> {
         .ok_or_else(|| format!("글 파일 이름이 없습니다: {}", file.display()))?;
     let mut db = name.to_os_string();
     db.push(".db");
-    Ok(file.with_file_name(".yeobaek").join(db))
+    Ok(file.with_file_name(yeobaek_store::RECORD_DIR).join(db))
 }
 
 /// 글 없이 물을 때의 기록
@@ -176,7 +176,7 @@ fn loose_db_path() -> Result<PathBuf, String> {
 
 fn open_store(path: &Path) -> Result<Store, String> {
     if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        yeobaek_store::make_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     }
     Store::open(path).map_err(|e| format!("기록을 열지 못했습니다 ({}): {e}", path.display()))
 }
