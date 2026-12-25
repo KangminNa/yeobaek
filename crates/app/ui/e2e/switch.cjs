@@ -6,7 +6,6 @@ const { start } = require('./lib/app.cjs');
 
 (async () => {
   const { browser, page } = await start();
-  page.on('dialog', (d) => d.accept());
   await page.addInitScript(() => {
     const who = (name) => ({ blind: false, title_en: '', keywords: '', authors: [{ name, name_en: '', org: '', org_en: '', email: '' }] });
     const app = (window.__app = { path: null, files: { '/가.txt': '가 글', '/나.txt': '나 글' }, paper: { '/가.txt': who('가저자'), '/나.txt': who('나저자') }, hold: {}, wait: {} });
@@ -44,7 +43,7 @@ const { start } = require('./lib/app.cjs');
   const check = async (name, f) => { try { await f(); } catch (e) { failed.push(`${name}: ${e.message.split('\n')[0]}`); } };
 
   await open('/가.txt');
-  // 1) 멈춤 기록이 도는 사이 다른 글을 열면, 뒤따르는 자동 저장이 새 글에 앞 글을 쓰지 않는다
+  // 1) 멈춤 기록이 도는 사이 다른 글을 열면, 기록과 저장이 끝난 다음 연다. 앞 글을 새 글에 쓰지 않는다
   await page.click('.cm-content');
   await page.keyboard.type('X');
   await page.waitForTimeout(1500);
@@ -54,13 +53,14 @@ const { start } = require('./lib/app.cjs');
   const opening = open('/나.txt');
   await page.waitForTimeout(100);
   await page.keyboard.type('잃을 글');
-  await page.evaluate(() => { window.__app.path = '/나.txt'; }); // 앱은 이미 새 글로 바뀌었고 답만 늦다
+  await check('기록이 끝나기 전에 열지 않는다', async () => assert.ok(!(await page.evaluate(() => window.__app.wait.open_doc?.length))));
   await release('record_edits');
   await page.waitForTimeout(200);
   await release('open_doc');
   await opening;
   await page.waitForTimeout(200);
   await check('다른 글에 덮어쓰기', async () => assert.strictEqual((await app()).files['/나.txt'], '나 글'));
+  await check('앞 글은 저장', async () => assert.strictEqual((await app()).files['/가.txt'], '가 글X'));
   await check('여는 동안 쓴 글', async () => assert.strictEqual((await page.evaluate(() => window.yeobaek.view.state.doc.toString())), '나 글'));
 
   // 2) 변환: 앞 글의 저자를 새 글에 쓰지 않는다

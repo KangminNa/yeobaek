@@ -31,6 +31,11 @@ pub const RECENT_PARAGRAPHS: usize = 3;
 pub const MAX_MARKS: usize = 1_000;
 
 /// 화면에 돌려주는 상태. 패널(5단계)이 이것을 그린다
+/// 옛 판을 남기는 사이
+const KEEP_EVERY_MS: u64 = 10 * 60 * 1000;
+/// 한 번에 이보다 많이 줄어들면(글자 수) 때가 안 되었어도 옛 판을 남긴다
+const KEEP_SHRINK: usize = 200;
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct Status {
     /// 지난 호출 뒤 쌓인 신호 무게
@@ -39,6 +44,8 @@ pub struct Status {
     pub signals: usize,
     /// 편집기와 사본이 어긋났다. 화면은 본문 전체로 `resync`를 불러야 한다
     pub out_of_sync: bool,
+    /// 저장은 했지만 알릴 것이 있다(밖에서 고친 글을 옛 판으로 남김, 기록 실패)
+    pub notice: Option<String>,
     /// 패널 "지금". 입력이 멈췄을 때만 채운다(타이핑 중에는 패널을 바꾸지 않는다)
     pub now: Option<Now>,
     /// 모은 카드. "지금"과 같이 멈췄을 때만 채운다
@@ -125,13 +132,23 @@ pub struct Session {
     pub(crate) last_edit: Option<usize>,
     /// 새로 예측한 주제: 서재에서 찾아 묶을 것. 앱이 가져간다([`Session::take_predicted_due`])
     pub(crate) predicted_due: Vec<crate::library::LibraryAsk>,
+    /// 마지막으로 읽거나 저장한 뒤에 받은 편집이 있다
+    unsaved: bool,
+    /// 화면이 같은 편집을 다시 보낸다(기록하지 못했다고 답했다). 사본에는 이미 들어 있을 수 있다
+    resending: bool,
+    /// 마지막으로 읽거나 쓴 파일의 지문. 지금 파일과 다르면 앱 밖에서 고친 것이다
+    on_disk: Option<blake3::Hash>,
+    /// 이번 세션에서 마지막으로 옛 판을 남긴 때
+    kept_at: Option<u64>,
 }
 
 impl Session {
     /// 글을 연다. 기록은 글 옆 `.yeobaek/<파일>.db`
     pub fn open(path: &Path) -> Result<(Self, String), String> {
-        let text = std::fs::read_to_string(path)
+        let raw = std::fs::read_to_string(path)
             .map_err(|e| format!("글을 읽지 못했습니다 ({}): {e}", path.display()))?;
+        // 편집기는 줄바꿈을 모두 \n 하나로 센다. 사본도 같아야 편집의 자리가 맞는다
+        let text = raw.replace("\r\n", "\n").replace('\r', "\n");
         let db = db_path(path)?;
         if let Some(dir) = db.parent() {
             std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
@@ -145,6 +162,7 @@ impl Session {
                 .map_err(err)?;
         }
         let mut s = Self::with_store(path, store, &text, &purpose_raw);
+        s.on_disk = Some(blake3::hash(raw.as_bytes()));
         s.load_provenance(&text)?;
         s.begin_session(now_ms())?;
         Ok((s, text))
@@ -169,6 +187,15 @@ impl Session {
         Ok(())
     }
 
+    /// 이 글을 떠난다(다른 글 열기, 앱 끄기): 화면이 저장하지 못한 편집이 있으면 앱이 든 사본으로 저장하고 세션을 닫는다.
+    /// 맥에서 Dock으로 끄면 화면에 물을 틈이 없어 여기가 마지막이다. 저장하지 못해도 떠나는 것은 막지 않는다
+    pub fn leave(&mut self, at_ms: u64) -> Result<(), String> {
+        if let Err(e) = self.save_own_copy(at_ms) {
+            eprintln!("글을 떠나기 전에 저장하지 못했습니다: {e}");
+        }
+        self.end_session(at_ms)
+    }
+
     pub fn with_store(path: &Path, store: Store, text: &str, purpose_raw: &str) -> Self {
         let weights = Weights::default();
         Self {
@@ -190,6 +217,10 @@ impl Session {
             last_suggest: None,
             last_edit: None,
             predicted_due: Vec::new(),
+            unsaved: false,
+            resending: false,
+            on_disk: None,
+            kept_at: None,
             session: None,
             prov: Provenance::unknown(text),
             previews: HashMap::new(),
@@ -327,7 +358,32 @@ impl Session {
 
     /// 편집을 기록하고 신호를 모은다. `idle`이 있으면 입력이 멈춘 것으로 보고
     /// 지우기 구간을 닫고 "지금"을 계산해 돌려준다
+    ///
+    /// 실패하면 화면은 같은 편집을 다시 보낸다. 그때 사본에 두 번 넣지 않게 [`Session::will_resend`]로 표시한다
     pub fn record(&mut self, edits: &[Edit], idle: Option<Clock>) -> Result<Status, String> {
+        if !edits.is_empty() {
+            self.unsaved = true;
+            // 다시 받은 편집은 기록만 한다. 사본은 화면이 본문으로 맞춘다
+            self.out_of_sync |= self.resending;
+        }
+        let done = self.record_edits(edits, idle);
+        match &done {
+            Ok(_) if !edits.is_empty() => self.resending = false,
+            Err(_) => self.will_resend(edits),
+            _ => {}
+        }
+        done
+    }
+
+    /// 편집을 받았지만 화면에는 실패로 답한다: 화면이 다시 보내므로 사본을 믿지 않는다
+    pub fn will_resend(&mut self, edits: &[Edit]) {
+        if !edits.is_empty() {
+            self.resending = true;
+            self.out_of_sync = true;
+        }
+    }
+
+    fn record_edits(&mut self, edits: &[Edit], idle: Option<Clock>) -> Result<Status, String> {
         let mut rows: Vec<(u64, &str, String)> = Vec::new();
         let mut signals: Vec<(u64, Signal)> = Vec::new();
 
@@ -683,16 +739,20 @@ impl Session {
 
     /// 편집기 본문으로 사본을 맞춘다
     pub fn resync(&mut self, text: &str) -> Status {
+        self.unsaved |= self.tracker.doc() != text;
         self.prov.resync(self.tracker.doc(), text);
         self.tracker.resync(text);
         self.out_of_sync = false;
         self.status(0)
     }
 
-    /// 저장한다. 임시 파일에 쓰고 바꿔 끼워서, 중간에 꺼져도 원래 글이 남는다
-    /// 화면이 답하지 않을 때(창을 닫는데 화면이 멈춤) 앱이 든 본문 사본으로 저장한다.
+    /// 화면이 저장하지 못할 때(화면이 멈춤, 묻지 않고 꺼짐) 앱이 든 본문 사본으로 저장한다.
+    /// 받은 편집이 없으면 쓰지 않는다(그사이 밖에서 고친 글을 덮지 않게).
     /// 사본이 어긋났으면 믿을 수 없으므로 저장하지 않는다. 파일과 같으면 쓰지 않는다. 저장했으면 `true`
     pub fn save_own_copy(&mut self, at_ms: u64) -> Result<bool, String> {
+        if !self.unsaved {
+            return Ok(false);
+        }
         if self.out_of_sync {
             return Err("본문 사본이 화면과 어긋나 저장하지 않았습니다".into());
         }
@@ -704,9 +764,61 @@ impl Session {
         Ok(true)
     }
 
+    /// 저장한다. 임시 파일에 쓰고 바꿔 끼워서, 중간에 꺼져도 원래 글이 남는다. 덮기 전의 글은 때가 되면 옛 판으로 남긴다.
+    /// 파일에 썼으면 저장한 것이다: 그 뒤 기록이 실패해도 실패라고 하지 않고 `notice`로 알린다
     pub fn save(&mut self, text: &str, at_ms: u64) -> Result<Status, String> {
+        let outside = self.keep_version(text, at_ms)?;
         write_atomically(&self.path, text)?;
+        self.on_disk = Some(blake3::hash(text.as_bytes()));
+        self.unsaved = false;
+        let noted = self.note_save(text, at_ms);
+        let mut status = self.status(0);
+        status.notice = match (outside, noted) {
+            (Some(p), _) => Some(format!(
+                "앱 밖에서 고친 글을 덮었습니다. 덮기 전 글: .yeobaek/판/{}",
+                p.file_name().unwrap_or_default().to_string_lossy()
+            )),
+            (None, Err(e)) => Some(format!("저장했지만 기록하지 못했습니다: {e}")),
+            _ => None,
+        };
+        Ok(status)
+    }
 
+    /// 덮기 전에 파일에 있던 글을 `.yeobaek/판/`에 남긴다: 이 세션의 첫 덮어쓰기, [`KEEP_EVERY_MS`]마다,
+    /// [`KEEP_SHRINK`]자 넘게 줄어들 때, 앱 밖에서 고쳤을 때.
+    /// 남기지 못해도 저장은 막지 않는다. 다만 밖에서 고친 글이면 막는다(덮으면 어디에도 없다). 그때는 남긴 곳을 돌려준다
+    fn keep_version(&mut self, text: &str, at_ms: u64) -> Result<Option<PathBuf>, String> {
+        let Ok(old) = std::fs::read(&self.path) else {
+            return Ok(None); // 없거나 읽지 못하면 남길 것이 없다
+        };
+        if old.is_empty() || old == text.as_bytes() {
+            return Ok(None);
+        }
+        let outside = self.on_disk.is_some_and(|h| h != blake3::hash(&old));
+        let due = self
+            .kept_at
+            .is_none_or(|t| at_ms.saturating_sub(t) >= KEEP_EVERY_MS);
+        let shrinks = char_len(&String::from_utf8_lossy(&old)) > char_len(text) + KEEP_SHRINK;
+        if !(outside || due || shrinks) {
+            return Ok(None);
+        }
+        match write_version(&self.path, &old, at_ms) {
+            Ok(p) => {
+                self.kept_at = Some(at_ms);
+                Ok(outside.then_some(p))
+            }
+            Err(e) if outside => Err(format!(
+                "앱 밖에서 고친 글을 옛 판으로 남기지 못해 저장하지 않았습니다: {e}"
+            )),
+            Err(e) => {
+                eprintln!("옛 판을 남기지 못했습니다: {e}");
+                Ok(None)
+            }
+        }
+    }
+
+    /// 저장한 글로 사본을 맞추고 저장 이벤트와 작성 출처를 남긴다
+    fn note_save(&mut self, text: &str, at_ms: u64) -> Result<(), String> {
         self.prov.resync(self.tracker.doc(), text);
         let drifted = self.tracker.resync(text) || self.out_of_sync;
         self.out_of_sync = false;
@@ -731,8 +843,7 @@ impl Session {
             .collect();
         self.store
             .save_spans(at_ms, &doc_hash(text), text, &rows)
-            .map_err(|e| format!("작성 출처를 기록하지 못했습니다: {e}"))?;
-        Ok(self.status(0))
+            .map_err(|e| format!("작성 출처를 기록하지 못했습니다: {e}"))
     }
 
     fn status(&self, signals: usize) -> Status {
@@ -744,6 +855,7 @@ impl Session {
             cards: None,
             review: None,
             predictions: None,
+            notice: None,
         }
     }
 
@@ -880,8 +992,46 @@ pub(crate) fn write_atomically(path: &Path, text: &str) -> Result<(), String> {
     let mut tmp = path.as_os_str().to_os_string();
     tmp.push(".yeobaek-tmp");
     let tmp = PathBuf::from(tmp);
-    std::fs::write(&tmp, text).map_err(|e| format!("저장하지 못했습니다: {e}"))?;
-    std::fs::rename(&tmp, path).map_err(|e| format!("저장하지 못했습니다: {e}"))
+    // 이름을 바꾸기 전에 디스크에 내려 쓴다. 전원이 나가도 빈 글이 남지 않게
+    std::fs::File::create(&tmp)
+        .and_then(|f| write_synced(f, text.as_bytes()))
+        .and_then(|()| std::fs::rename(&tmp, path))
+        .map_err(|e| format!("저장하지 못했습니다: {e}"))
+}
+
+fn write_synced(mut f: std::fs::File, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    f.write_all(bytes)?;
+    f.sync_all()
+}
+
+/// 옛 판 하나를 글 옆 `.yeobaek/판/<파일>.<시각>.txt`에 쓴다. 이미 있는 판은 덮지 않는다
+fn write_version(file: &Path, bytes: &[u8], at_ms: u64) -> Result<PathBuf, String> {
+    let name = file.file_name().unwrap_or_default().to_string_lossy();
+    let dir = file.with_file_name(".yeobaek").join("판");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let at = jiff::Timestamp::from_millisecond(at_ms as i64)
+        .map(|t| t.to_zoned(jiff::tz::TimeZone::system()))
+        .map(|t| t.strftime("%Y-%m-%d %H.%M.%S").to_string())
+        .unwrap_or_else(|_| at_ms.to_string());
+    let mut n = 1;
+    loop {
+        let again = if n == 1 {
+            String::new()
+        } else {
+            format!(" ({n})")
+        };
+        let to = dir.join(format!("{name}.{at}{again}.txt"));
+        match std::fs::File::create_new(&to) {
+            Ok(f) => {
+                return write_synced(f, bytes)
+                    .map(|()| to)
+                    .map_err(|e| e.to_string());
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => n += 1,
+            Err(e) => return Err(e.to_string()),
+        }
+    }
 }
 
 pub fn now_ms() -> u64 {
@@ -1096,6 +1246,119 @@ pub(crate) mod tests {
             .unwrap();
         assert!(s.save_own_copy(5).is_err());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "서론. 닫기 직전.");
+    }
+
+    fn versions(dir: &Path) -> Vec<String> {
+        let mut v: Vec<String> = std::fs::read_dir(dir.join(".yeobaek/판"))
+            .map(|d| {
+                d.flatten()
+                    .map(|e| std::fs::read_to_string(e.path()).unwrap())
+                    .collect()
+            })
+            .unwrap_or_default();
+        v.sort();
+        v
+    }
+
+    #[test]
+    fn old_versions_are_kept_at_first_save_every_ten_minutes_and_on_big_cuts() {
+        let dir = temp_dir("versions");
+        let path = dir.join("본문.txt");
+        let long = "가".repeat(500);
+        std::fs::write(&path, &long).unwrap();
+        let (mut s, _) = Session::open(&path).unwrap();
+        s.save(&long, 0).unwrap();
+        assert!(versions(&dir).is_empty(), "그대로면 남길 것이 없다");
+        s.save("짧게", 1).unwrap();
+        assert_eq!(versions(&dir), [long.as_str()], "이 세션의 첫 덮어쓰기");
+        s.save("둘", 2).unwrap();
+        s.save(&long, 3).unwrap();
+        assert_eq!(versions(&dir).len(), 1, "때가 안 되었다");
+        s.save("다시 짧게", 4).unwrap();
+        assert_eq!(
+            versions(&dir),
+            [long.clone(), long.clone()],
+            "크게 줄었다. 같은 초여도 앞의 판을 덮지 않는다"
+        );
+        s.save("셋", 4 + KEEP_EVERY_MS).unwrap();
+        assert_eq!(
+            versions(&dir),
+            [long.clone(), long, "다시 짧게".into()],
+            "10분이 지났다"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_text_changed_outside_is_kept_before_it_is_overwritten() {
+        let dir = temp_dir("outside");
+        let path = dir.join("본문.txt");
+        std::fs::write(&path, "처음.").unwrap();
+        let (mut s, _) = Session::open(&path).unwrap();
+        assert_eq!(s.save("처음. 하나.", 1).unwrap().notice, None);
+        std::fs::write(&path, "밖에서 고침.").unwrap();
+        // 앱에서 고친 것이 없으면 덮지 않는다
+        assert!(!s.save_own_copy(2).unwrap());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "밖에서 고침.");
+        let st = s.save("처음. 둘.", 3).unwrap();
+        assert!(st.notice.unwrap().contains(".yeobaek/판"));
+        assert_eq!(versions(&dir), ["밖에서 고침.", "처음."]);
+        // 남기지 못하면 덮지 않는다
+        std::fs::write(&path, "또 밖에서.").unwrap();
+        std::fs::remove_dir_all(dir.join(".yeobaek/판")).unwrap();
+        std::fs::write(dir.join(".yeobaek/판"), "폴더가 아니다").unwrap();
+        assert!(s.save("처음. 셋.", 4).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "또 밖에서.");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn an_old_version_that_cannot_be_kept_does_not_stop_saving() {
+        let dir = temp_dir("no-version");
+        let path = dir.join("본문.txt");
+        std::fs::write(&path, "처음.").unwrap();
+        let (mut s, _) = Session::open(&path).unwrap();
+        std::fs::write(dir.join(".yeobaek/판"), "폴더가 아니다").unwrap();
+        s.save("다음.", 1).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "다음.");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn leaving_saves_what_the_screen_could_not() {
+        let dir = temp_dir("leave");
+        let path = dir.join("본문.txt");
+        // 편집기는 줄바꿈을 한 글자로 센다. 사본도 같아야 자리가 맞는다
+        std::fs::write(&path, "가\r\n나\r\n").unwrap();
+        let (mut s, text) = Session::open(&path).unwrap();
+        assert_eq!(text, "가\n나\n");
+        s.leave(1).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "가\r\n나\r\n",
+            "고치지 않았으면 그대로"
+        );
+        let st = s.record(&[edit(2, 3, "", "다", Via::Type)], None).unwrap();
+        assert!(!st.out_of_sync);
+        s.leave(3).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "가\n나다\n");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn edits_sent_again_are_not_applied_twice() {
+        let path = temp_dir("resend").join("본문.txt");
+        std::fs::write(&path, "가").unwrap();
+        let (mut s, _) = Session::open(&path).unwrap();
+        let e = [edit(1, 1, "", "나", Via::Type)];
+        assert!(!s.record(&e, None).unwrap().out_of_sync);
+        s.will_resend(&e); // 뒤의 일이 실패해 화면에는 실패로 답했다
+        s.save("가나", 2).unwrap(); // 그사이 화면이 본문을 저장해도 잊지 않는다
+        assert!(s.record(&e, None).unwrap().out_of_sync, "맞춰 달라고 한다");
+        assert!(!s.resync("가나").out_of_sync);
+        let st = s.record(&[edit(3, 2, "", "다", Via::Type)], None).unwrap();
+        assert!(!st.out_of_sync);
+        assert_eq!(s.tracker.doc(), "가나다");
     }
 
     #[test]

@@ -22,7 +22,7 @@ import { contextMarks } from "./context-mark";
 import { createConvert } from "./convert";
 import { $, type Desk } from "./desk";
 import { applyEditor } from "./editor-style";
-import type { Edit } from "./input";
+import { aiMake, type Edit } from "./input";
 import { createLibrary } from "./library";
 import { purposeForm, renderCards, renderNow, renderPredictions, renderPurpose } from "./panel";
 import { createReading } from "./reading";
@@ -35,6 +35,8 @@ import { createWriter } from "./write";
 
 const FLUSH_MS = 1_000;
 const IDLE_MS = 4_000;
+/** 쉬지 않고 쓰거나 앞의 저장이 실패했어도 이만큼 지나면 저장해 본다 */
+const SAVE_MS = 30_000;
 
 let queue: Edit[] = [];
 let lastInput = 0;
@@ -43,7 +45,14 @@ let lastTyped = 0;
 /** 지금 선택은 사용자가 한 것이 아니라 추천 글을 넣으며 고른 빈칸이다 */
 let blankPicked = false;
 let idleSent = true;
+/** 화면의 글이 파일과 다르다. 편집 기록이 아니라 본문으로 안다(기록은 조합이 끝나야 나온다) */
 let dirty = false;
+/** 저장하지 않은 글이 생긴 때, 또는 마지막으로 저장해 본 때 */
+let triedAt = 0;
+/** 마지막 저장이 실패했다. 저장될 때까지 막대에 남긴다 */
+let saveFailed = false;
+/** 글마다 마지막 커서 자리(앱이 켜져 있는 동안) */
+const places = new Map<string, number>();
 let opened = false;
 /** 편집기에 보이는 글 */
 let docPath = "";
@@ -56,6 +65,11 @@ let openSeq = 0;
 let moved = false;
 /** 쓰는 중에 온 알림. 다음 멈춤에 보인다 */
 let pendingNotice = "";
+
+/** 기다리던 알림이 있을 때만 띄운다. 없다고 떠 있던 다른 알림(저장 실패 등)을 지우지 않는다 */
+function showPending() {
+  if (pendingNotice) notice(takeNotice());
+}
 
 /** 알림은 한 번만 보인다 */
 function takeNotice(): string {
@@ -126,6 +140,8 @@ const reading = createReading(desk);
 const suggest = createSuggest(desk);
 const chat = createChat(desk, () => (writer?.isOpen() ? writer.marks() : null));
 
+const rec = recorder((edits) => void queue.push(...edits));
+
 /** AI 쓰기 칸. 편집기를 만든 뒤에 만든다 */
 let writer: ReturnType<typeof createWriter> | null = null;
 
@@ -138,9 +154,9 @@ function newState(doc: string): EditorState {
   return EditorState.create({
     doc,
     extensions: [
-      history(),
+      // 앞의 것을 넉넉히 둔다(기본은 100번)
+      history({ minDepth: 1000 }),
       keymap.of([
-        { key: "Mod-s", preventDefault: true, run: () => (void save(), true) },
         { key: "Mod-o", preventDefault: true, run: () => (void openPicked(), true) },
         // 빈 줄에서 Space: 여기에 쓰는 칸을 연다(칸이 빈 채로 Space를 또 누르면 공백이 들어간다)
         {
@@ -186,13 +202,7 @@ function newState(doc: string): EditorState {
       EditorView.contentAttributes.of({ spellcheck: "false", lang: "ko" }),
       placeholder("여기에 씁니다. 문장은 당신이 씁니다."),
       EditorState.readOnly.of(!opened),
-      recorder((edits) => {
-        queue.push(...edits);
-        lastInput = Date.now();
-        if (edits.some((e) => e.make === undefined)) lastTyped = lastInput;
-        idleSent = false;
-        setDirty(true);
-      }),
+      rec,
       EditorView.updateListener.of((u) => {
         if (u.docChanged || u.selectionSet) moved = true;
         if (u.docChanged || u.selectionSet) blankPicked = u.transactions.some((tr) => tr.isUserEvent("input.ai"));
@@ -200,8 +210,13 @@ function newState(doc: string): EditorState {
           lastTyped = 0;
           setTimeout(paintWaiting); // 다 쓰고 옆 칸으로 갔다: 기다리던 것을 그린다
         }
-        if (u.docChanged) writer?.map(u.changes);
-        else if (u.geometryChanged || u.viewportChanged) writer?.place();
+        if (u.docChanged) {
+          lastInput = Date.now();
+          if (u.transactions.some((tr) => tr.docChanged && tr.annotation(aiMake) === undefined)) lastTyped = lastInput;
+          idleSent = false;
+          setDirty(true);
+          writer?.map(u.changes);
+        } else if (u.geometryChanged || u.viewportChanged) writer?.place();
         if (u.selectionSet || u.docChanged || u.focusChanged || u.geometryChanged) placeAskButton();
       }),
     ],
@@ -228,14 +243,40 @@ let recordFailed = false;
 /** 그사이 기록이 지나갔다. 시간이 되면 지운다 */
 let noticeStale = false;
 
-async function flush(idleAt: number | null) {
+/** 기록과 저장은 한 번에 하나씩, 부른 차례대로 앱에 보낸다. 섞이면 앱의 사본이 화면과 어긋난다 */
+let line: Promise<unknown> = Promise.resolve();
+function inLine<T>(job: () => Promise<T>): Promise<T> {
+  const mine = line.then(job);
+  line = mine.catch(() => undefined);
+  return mine;
+}
+
+const flush = (idleAt: number | null) => inLine(() => send(idleAt));
+/** 조합 중인 글자까지 보낼 것에 넣는다. 부르고 나면 보낼 것을 다 더한 앱의 사본이 화면과 같다 */
+const settle = () => view.plugin(rec)?.settle();
+
+/** 모은 편집을 앱에 보낸다. 줄(inLine) 안에서만 부른다 */
+async function send(idleAt: number | null) {
+  if (idleAt !== null) settle();
   if (!opened || (queue.length === 0 && idleAt === null)) return;
-  const batch = queue;
   const path = docPath;
+  let batch = queue;
   queue = [];
   try {
     const st = await backend.recordEdits(batch, idleAt !== null, path);
-    if (path === docPath && st.out_of_sync) await backend.resync(view.state.doc.toString(), path);
+    batch = [];
+    if (st.out_of_sync && path === docPath) {
+      // 그사이 친 것도 기록한 다음(어긋난 동안 앱은 기록만 한다) 화면의 글로 맞춘다. 남겨 두면 맞춘 뒤에 두 번 들어간다
+      settle();
+      while (queue.length > 0) {
+        batch = queue;
+        queue = [];
+        await backend.recordEdits(batch, false, path);
+        batch = [];
+        settle();
+      }
+      await backend.resync(view.state.doc.toString(), path);
+    }
     if (path !== docPath) return; // 그사이 다른 글을 열었다
     if (st.now) renderNow($("now"), st.now);
     if (st.cards) renderCards($("cards"), st.cards);
@@ -247,7 +288,7 @@ async function flush(idleAt: number | null) {
     if (idleAt !== null) void suggest.refresh();
     const late = idleAt !== null ? takeNotice() : "";
     // 기록은 1초마다 돈다. 방금 뜬 다른 알림을 읽기 전에 지우지 않는다
-    if (late || recordFailed || Date.now() - noticedAt >= NOTICE_MS) notice(late);
+    if (late || recordFailed || (!saveFailed && Date.now() - noticedAt >= NOTICE_MS)) notice(late);
     else noticeStale = true;
     recordFailed = false;
   } catch (e) {
@@ -261,11 +302,13 @@ async function flush(idleAt: number | null) {
 setInterval(() => {
   if (opening) return;
   const now = Date.now();
-  if (noticeStale && now - noticedAt >= NOTICE_MS) notice("");
+  if (noticeStale && !saveFailed && now - noticedAt >= NOTICE_MS) notice("");
   paintWaiting();
   if (!idleSent && now - lastInput >= IDLE_MS) {
     idleSent = true;
     void flush(now).then(autosave);
+  } else if (dirty && now - triedAt >= SAVE_MS) {
+    void autosave();
   } else if (queue.length > 0) {
     void flush(null);
   }
@@ -280,12 +323,12 @@ async function openPicked() {
 }
 
 async function openPath(path: string) {
-  if (dirty && !confirm("저장하지 않은 내용이 있습니다. 그래도 열까요?")) return;
   if (opening) return;
   opening = true;
   shield();
   try {
-    await flush(null);
+    if (!(await leave(false))) return;
+    if (opened && moved) places.set(docPath, view.state.selection.main.head);
     const doc = await backend.openDoc(path);
     convert.close(); // 앞 글의 변환 화면
     writer?.close();
@@ -296,8 +339,13 @@ async function openPath(path: string) {
     waiting.clear(); // 앞 글의 답
     lastInput = lastTyped = 0;
     idleSent = true;
+    saveFailed = false;
     view.setState(newState(doc.text));
-    moved = false;
+    // 쓰던 자리로, 처음 여는 글이면 끝으로. 맨 앞에 두면 이어 친 글이 첫 문장 앞에 들어간다
+    const last = places.get(doc.path);
+    const at = Math.min(last ?? Infinity, view.state.doc.length);
+    view.dispatch({ selection: { anchor: at }, effects: EditorView.scrollIntoView(at, { y: "center" }) });
+    moved = last !== undefined;
     blocks.load(doc.blocks);
     $("title").textContent = doc.path;
     setDirty(false);
@@ -363,44 +411,72 @@ function editPurpose() {
 /** 저장했으면(또는 열린 글이 없으면) true.
  * 저장하는 사이에 더 쓴 글이 있으면 "고침"을 그대로 둔다(다음 저장에 들어간다) */
 async function save(): Promise<boolean> {
-  if (!opened) return true;
   const seq = openSeq;
-  await flush(null);
-  if (seq !== openSeq) return false; // 그사이 다른 글을 열었다
-  const doc = view.state.doc;
-  try {
-    await backend.saveDoc(doc.toString(), docPath);
-    if (seq === openSeq && view.state.doc === doc) setDirty(false);
-    return true;
-  } catch (e) {
-    if (seq !== openSeq) return false;
-    notice(`저장하지 못했습니다: ${e}`);
-    return false;
-  }
+  return inLine(async () => {
+    if (!opened) return true;
+    if (seq !== openSeq) return false; // 그사이 다른 글을 열었다
+    triedAt = Date.now();
+    // 보내는 사이에 더 친 글과 조합 중인 글자까지 보낸 다음 저장한다
+    settle();
+    while (queue.length > 0) {
+      await send(null);
+      if (recordFailed) break; // 기록하지 못해도 글은 저장한다
+      settle();
+    }
+    const doc = view.state.doc;
+    try {
+      const st = await backend.saveDoc(doc.toString(), docPath);
+      const failedBefore = saveFailed;
+      saveFailed = false;
+      setDirty(view.state.doc !== doc);
+      if (st?.notice) notice(st.notice);
+      else if (failedBefore) notice("");
+      return true;
+    } catch (e) {
+      saveFailed = true;
+      setDirty(true);
+      notice(String(e));
+      return false;
+    }
+  });
 }
 
-/** 입력이 멈추면 자동으로 저장한다. 앱이 갑자기 꺼져도 멈춘 때까지 쓴 글은 파일에 남는다.
- * 한글을 조합하는 중이면(글자가 아직 확정되지 않음) 이번에는 건너뛴다 */
+/** 입력이 멈추거나, 창을 떠나거나, 오래 쉬지 않고 쓰면 저장한다. 앱이 갑자기 꺼져도 그때까지 쓴 글은 파일에 남는다.
+ * 한글을 조합하는 중이어도 한다(편집기를 건드리지 않는다) */
 async function autosave() {
-  if (!opened || opening || !dirty || view.composing) return;
+  if (!opened || opening || !dirty) return;
   await save();
+}
+
+/** 이 글을 떠나도 되는가(닫기, 다른 글 열기). 고친 글이면 묻지 않고 저장하고, 저장하지 못했을 때만 묻는다 */
+async function leave(closing: boolean): Promise<boolean> {
+  await flush(null);
+  while (dirty) { // 저장하는 사이에 더 친 글도 저장한다
+    if (await save()) continue;
+    const answer = await backend.askUnsaved(closing);
+    if (answer !== "retry") return answer === "leave";
+  }
+  return true;
 }
 
 /** 창을 닫거나 앱을 끄기 전: 쓴 것을 기록하고, 고친 글이면 묻지 않고 저장한다.
  * 저장하지 못했을 때만 묻는다(저장하지 않고 닫을지). 써줘 미리보기는 본문이 아니므로 버린다 */
 async function beforeClose() {
   await backend.closeAck().catch(() => undefined);
-  await convert.keep();
-  await flush(null);
-  let saved = true;
-  while (dirty && saved) saved = await save(); // 저장하는 사이에 더 친 글도 저장한다
-  if (saved || confirm("글을 저장하지 못했습니다. 저장하지 않고 닫을까요?")) await backend.closeNow();
+  // 무엇이 넘어져도 답은 한다. 답이 없으면 앱은 계속 묻는 중으로 알고 다시는 닫히지 않는다
+  const go = await convert
+    .keep()
+    .catch(reportError)
+    .then(() => leave(true))
+    .catch(() => false);
+  if (go) await backend.closeNow();
   else await backend.closeCancel().catch(() => undefined);
 }
 
 function setDirty(d: boolean) {
+  if (d && !dirty) triedAt = Date.now();
   dirty = d;
-  $("saved").textContent = opened ? (d ? "고침" : "저장됨") : "";
+  $("saved").textContent = !opened ? "" : !d ? "저장됨" : saveFailed ? "저장 못 함" : "고침";
 }
 
 function notice(s: string) {
@@ -411,7 +487,7 @@ function notice(s: string) {
 
 void backend
   .onCollected(async (note) => {
-    pendingNotice = note.error ?? "";
+    if (note.error) pendingNotice = note.error;
     if (!opened || !isIdle()) return; // 다음 멈춤에 record_edits가 카드를 함께 돌려준다
     try {
       renderCards($("cards"), await backend.listCards());
@@ -419,7 +495,7 @@ void backend
     } catch {
       // 다음 멈춤에 다시 그린다
     }
-    notice(takeNotice());
+    showPending();
   })
   .catch(() => undefined);
 
@@ -432,7 +508,7 @@ void backend
     } catch {
       // 다음 멈춤에 다시 그린다
     }
-    notice(takeNotice());
+    showPending();
   })
   .catch(() => undefined);
 
@@ -441,7 +517,7 @@ void backend
     if (note.error) pendingNotice = note.error;
     if (!opened || !isIdle()) return; // 다음 멈춤에 그린다
     await suggest.refresh();
-    notice(takeNotice());
+    showPending();
   })
   .catch(() => undefined);
 
@@ -474,6 +550,15 @@ window.addEventListener("resize", () => writer?.place());
 $("open").addEventListener("click", () => void openPicked());
 $("purpose-edit").addEventListener("click", editPurpose);
 void backend.onCloseRequested(() => void beforeClose()).catch(() => undefined);
+window.addEventListener("blur", () => void autosave()); // 다른 창(터미널, 다른 편집기)으로 갈 때
+// 저장 글쇠는 초점이 옆 칸에 있거나 한글을 조합하는 중에도 듣는다(편집기는 조합 중의 글쇠를 버린다)
+window.addEventListener("keydown", (e) => {
+  if (!(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey) return;
+  // 로마자면 글자로(자판 배열이 달라도), 한글 자판이면 자리로 본다
+  if (/^[a-z]$/i.test(e.key) ? e.key.toLowerCase() !== "s" : e.code !== "KeyS") return;
+  e.preventDefault();
+  if (!opening) void save();
+});
 window.addEventListener("beforeunload", (e) => {
   if (dirty) e.preventDefault();
 });

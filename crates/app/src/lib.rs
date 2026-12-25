@@ -68,7 +68,16 @@ pub fn run() {
         .and_then(|r| r.is_dir().then(|| Library::init(r).ok()).flatten());
     let import_on_start = config.import.claude_code && library.is_some();
     let has_library = library.is_some();
-    tauri::Builder::default()
+    let mut builder = tauri::Builder::default();
+    if cfg!(target_os = "macos") {
+        builder = builder.menu(commands::close::menu);
+    }
+    builder
+        .on_menu_event(|app, event| {
+            if event.id() == commands::close::QUIT {
+                begin_close(app);
+            }
+        })
         .plugin(tauri_plugin_dialog::init())
         .manage(AppState {
             session: Mutex::new(None),
@@ -177,6 +186,7 @@ pub fn run() {
             commands::library::new_doc,
             commands::library::add_materials,
             commands::library::search_library,
+            commands::close::ask_unsaved,
             commands::close::close_ack,
             commands::close::close_now,
             commands::close::close_cancel,
@@ -200,7 +210,7 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("여백을 시작하지 못했습니다")
         .run(|app, event| {
-            // ⌘Q 등으로 앱을 끄려 할 때도 창 닫기와 같이 먼저 저장한다
+            // 앱을 끄려 할 때도 창 닫기와 같이 먼저 저장한다
             if let RunEvent::ExitRequested { api, .. } = &event
                 && !app.state::<AppState>().may_exit.load(Ordering::SeqCst)
             {
@@ -208,11 +218,11 @@ pub fn run() {
                 begin_close(app);
                 return;
             }
-            // 앱을 끌 때 세션을 닫는다(압축). 갑자기 꺼지면 다음에 글을 열 때 닫는다
+            // 앱을 끌 때 저장 못 한 편집을 저장하고 세션을 닫는다(압축). 맥의 Dock에서 끄면 위를 거치지 않고 바로 온다. 갑자기 꺼지면 다음에 글을 열 때 닫는다
             if let RunEvent::Exit = event
                 && let Ok(mut guard) = app.state::<AppState>().session.lock()
                 && let Some(s) = guard.as_mut()
-                && let Err(e) = s.end_session(now_ms())
+                && let Err(e) = s.leave(now_ms())
             {
                 eprintln!("{e}");
             }

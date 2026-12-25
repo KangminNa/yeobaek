@@ -3,13 +3,13 @@
 // 한글 조합: 조합이 시작될 때 본문을 찍어 두고, 조합 중의 트랜잭션은 건너뛴다.
 // 조합이 끝나면 찍어 둔 본문과 지금 본문을 비교해 편집 하나만 낸다.
 // 그래서 "ㅎ → 하 → 한"이나 자모 지우기는 기록되지 않고, 조합이 끝난 "한"만 남는다.
+// 다만 저장하려면 앱의 사본이 화면과 같아야 하므로, 그때만 조합 중인 글자를 지금 모양으로 낸다(settle).
 
-import type { Extension } from "@codemirror/state";
 import { EditorView, ViewPlugin, type ViewUpdate } from "@codemirror/view";
 
 import { type Edit, aiMake, diff, editsOf, viaOf } from "./input";
 
-export function recorder(onEdits: (edits: Edit[]) => void, now: () => number = Date.now): Extension {
+export function recorder(onEdits: (edits: Edit[]) => void, now: () => number = Date.now) {
   return ViewPlugin.fromClass(
     class {
       /** 조합이 시작될 때의 본문. 조합 중이 아니면 null */
@@ -51,6 +51,14 @@ export function recorder(onEdits: (edits: Edit[]) => void, now: () => number = D
         const e = diff(this.snapshot!, doc, now());
         this.snapshot = null;
         if (e) onEdits([e]);
+      }
+
+      /** 조합 중인 글자를 지금까지의 모양으로 낸다. 조합은 건드리지 않고, 그 뒤에 바뀐 것은 이어서 낸다 */
+      settle() {
+        if (this.snapshot === null) return;
+        const doc = this.view.state.doc.toString();
+        this.close(doc);
+        this.snapshot = doc;
       }
 
       destroy() {

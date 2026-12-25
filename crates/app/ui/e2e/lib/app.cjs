@@ -26,6 +26,10 @@ function fake() {
     today: { typed: 0, doc_chars: 3 },
     next: { weight: 0, threshold: 5, waiting_on: ['weight'] },
   };
+  // 진짜 창에서는 대화상자 플러그인이 confirm을 약속(Promise)으로 바꿔 놓아 그냥 부르면 늘 참이다. 쓰면 시험이 넘어지게 한다
+  window.confirm = () => { throw new Error('confirm()은 앱에서 쓸 수 없다. backend.askUnsaved를 쓴다'); };
+  /** 저장하지 못했다고 물을 때 줄 답: retry, leave, stay */
+  window.__answer = 'stay';
   /** 앱에 온 부탁 전부: { cmd, args } */
   window.__calls = [];
   /** 앱이 화면에 보내는 알림 */
@@ -53,6 +57,7 @@ function fake() {
           window.__calls.push({ cmd, args });
           if (cmd === 'plugin:event|listen') return listeners.push(args);
           if (cmd === 'initial_path') return null;
+          if (cmd === 'ask_unsaved') return window.__answer;
           const out = await answer(cmd, args);
           // 글을 열면 늘 읽는 두 칸은 시험이 정하지 않으면 빈 답
           if (cmd === 'suggest_view' && !out?.items) return window.__fake.suggested({});

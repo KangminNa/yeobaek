@@ -57,6 +57,8 @@ export interface Status {
   weight: number;
   signals: number;
   out_of_sync: boolean;
+  /** 저장은 했지만 알릴 것(밖에서 고친 글을 옛 판으로 남김, 기록 실패) */
+  notice?: string | null;
   /** 입력이 멈췄을 때만 온다 */
   now: Now | null;
   /** "지금"과 같이 멈췄을 때만 온다 */
@@ -609,5 +611,9 @@ export const onLibraryIndexed = (f: (r: Reindexed) => void) =>
 // 닫기(lib.rs begin_close): 앱이 닫기 전에 저장을 부탁한다. 받았다고 먼저 답해야 앱이 대신 저장하지 않는다
 export const onCloseRequested = (f: () => void) => listen("close-requested", () => f());
 export const closeAck = () => invoke<void>("close_ack");
+/** 글을 저장하지 못했다. 닫거나(`closing`) 다른 글을 열려면 어떻게 할지 앱이 묻는다.
+ * 창의 confirm()은 대화상자 플러그인이 비동기로 바꿔 놓아 그냥 부르면 늘 참이다. 묻지 못했으면 떠나지 않는다 */
+export const askUnsaved = (closing: boolean) =>
+  invoke<"retry" | "leave" | "stay">("ask_unsaved", { closing }).catch(() => "stay" as const);
 export const closeNow = () => invoke<void>("close_now");
 export const closeCancel = () => invoke<void>("close_cancel");

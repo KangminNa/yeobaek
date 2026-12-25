@@ -57,19 +57,17 @@ const { start } = require('./lib/app.cjs');
   await page.keyboard.type(' 더.');
   await page.evaluate(() => (window.__saveFails = true));
   await reset();
-  let asked = '';
-  page.once('dialog', (d) => ((asked = d.message()), d.dismiss()));
   await page.evaluate(() => window.__close());
   const cancelled = await after('close_cancel');
-  assert.ok(asked.includes('저장하지 못했습니다'), asked);
+  assert.ok(cancelled.includes('ask_unsaved'), cancelled.join(','));
   assert.ok(!cancelled.includes('close_now'), cancelled.join(','));
   assert.ok((await page.evaluate(() => window.yeobaek.view.state.doc.toString())).endsWith(' 더.'));
-  assert.strictEqual(await page.textContent('#saved'), '고침');
+  assert.strictEqual(await page.textContent('#saved'), '저장 못 함');
   assert.match(await page.textContent('#notice'), /디스크가 가득/);
 
   // 4) 다시 닫으며 "확인"이면 저장하지 않고 닫는다
   await reset();
-  page.once('dialog', (d) => d.accept());
+  await page.evaluate(() => (window.__answer = 'leave'));
   await page.evaluate(() => window.__close());
   const forced = await after('close_now');
   assert.deepStrictEqual(forced.filter((c) => c.startsWith('close')), ['close_ack', 'close_now']);

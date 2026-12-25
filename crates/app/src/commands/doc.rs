@@ -64,9 +64,9 @@ pub(crate) fn open_doc(
     spawn_reindex(app);
     let c = clock();
     let mut guard = state.session.lock().map_err(|e| e.to_string())?;
-    // 앞의 글의 세션을 먼저 닫는다(압축). 같은 글을 다시 열 때 새 세션이 그것을 "닫지 못한 세션"으로 보지 않게
+    // 앞의 글의 세션을 먼저 닫는다(저장 못 한 편집이 있으면 저장, 압축). 같은 글을 다시 열 때 새 세션이 그것을 "닫지 못한 세션"으로 보지 않게
     if let Some(old) = guard.as_mut() {
-        old.end_session(c.now_ms)?;
+        old.leave(c.now_ms)?;
     }
     let opened = Session::open(&path).and_then(|(mut session, text)| {
         session.set_reviewing(state.reviewing.load(Ordering::SeqCst));
@@ -109,9 +109,27 @@ pub(crate) fn record_edits(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<Status, String> {
+    let done = record_and_start(&edits, idle, &path, app, &state);
+    if done.is_err() {
+        // 편집은 받았는데 뒤의 일이 실패했을 수 있다. 화면은 같은 편집을 다시 보낸다
+        let _ = with_doc(&state, &path, |s| {
+            s.will_resend(&edits);
+            Ok(())
+        });
+    }
+    done
+}
+
+fn record_and_start(
+    edits: &[Edit],
+    idle: bool,
+    path: &str,
+    app: AppHandle,
+    state: &AppState,
+) -> Result<Status, String> {
     let c = clock();
-    let (mut status, pending, due, review, suggest) = with_doc(&state, &path, |s| {
-        let mut status = s.record(&edits, idle.then_some(c))?;
+    let (mut status, pending, due, review, suggest) = with_doc(state, path, |s| {
+        let mut status = s.record(edits, idle.then_some(c))?;
         let pending = if idle {
             s.take_collect(c, state.collector.hold(Job::Collect, &today()))?
         } else {
@@ -136,15 +154,15 @@ pub(crate) fn record_edits(
     })?;
     // 서재와 모아 둔 새 글에서는 모델 없이 바로 카드를 만든다
     if let Some(ask) = &due {
-        let mut added = add_from_library(&state, Path::new(&path), ask)?;
+        let mut added = add_from_library(state, Path::new(path), ask)?;
         let found = state
             .feeds
             .matching(&yeobaek_brain::sources::shared(), &ask.terms);
         if !found.is_empty() {
-            added += with_doc(&state, &path, |s| s.add_feed_cards(ask, &found, now_ms()))?;
+            added += with_doc(state, path, |s| s.add_feed_cards(ask, &found, now_ms()))?;
         }
         if added > 0 {
-            status.cards = Some(with_doc(&state, &path, |s| s.cards())?);
+            status.cards = Some(with_doc(state, path, |s| s.cards())?);
         }
     }
     if let Some(p) = pending {

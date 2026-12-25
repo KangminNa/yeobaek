@@ -1,6 +1,6 @@
 // 자동 저장 시험: 입력이 4초 멈추면 멈춤을 알린 뒤(record_edits idle) 고친 글을 저장한다(save_doc).
 // 고치지 않았으면 저장하지 않는다. 저장하는 사이에 더 쓰면 "고침"이 그대로 남고, 다음 멈춤에 그 글까지 저장한다.
-// 한글 조합 중이면 건너뛴다. 저장하지 못하면 알리고 "고침"을 둔다.
+// 한글 조합 중에 멈춰도 조합을 건드리지 않고 저장한다. 저장하지 못하면 알리고 "저장 못 함"을 둔다.
 // Tauri 백엔드는 가짜다. 실행: ui에서 `npm run dev`를 띄운 뒤 `node e2e/autosave.cjs`.
 const assert = require('assert');
 const { start } = require('./lib/app.cjs');
@@ -57,24 +57,26 @@ const { start } = require('./lib/app.cjs');
   assert.strictEqual((await saves()).at(-1), '서론. 첫 문장. 둘째. 셋째.');
   await page.waitForFunction(() => document.getElementById('saved').textContent === '저장됨');
 
-  // 4) 저장하지 못하면 알리고 "고침"을 둔다
+  // 4) 저장하지 못하면 알리고 "저장 못 함"을 둔다
   await page.evaluate(() => (window.__saveFails = true));
   await page.keyboard.type(' 넷째.');
   await page.waitForFunction(() => document.getElementById('notice').textContent.includes('디스크가 가득'), null, { timeout: 8000 });
-  assert.strictEqual(await saved(), '고침');
+  assert.strictEqual(await saved(), '저장 못 함');
 
-  // 5) 한글 조합 중이면 건너뛴다(조합이 끝나지 않은 채 멈춤)
+  // 5) 조합이 끝나지 않은 채 멈춰도 저장한다. 조합은 그대로 이어진다
   await page.evaluate(() => (window.__saveFails = false));
   const before = (await saves()).length;
   const cdp = await page.context().newCDPSession(page);
   await cdp.send('Input.imeSetComposition', { text: 'ㄷ', selectionStart: 1, selectionEnd: 1 });
   await page.waitForTimeout(5500);
   assert.strictEqual(await page.evaluate(() => window.yeobaek.view.composing), true);
-  assert.strictEqual((await saves()).length, before, '조합 중에는 저장하지 않는다');
+  assert.strictEqual((await saves()).length, before + 1, '한 번 저장한다');
+  assert.ok((await saves()).at(-1).endsWith(' 넷째.ㄷ'), (await saves()).at(-1));
   await cdp.send('Input.insertText', { text: '다' });
   await page.keyboard.type('.');
-  await page.waitForFunction((n) => window.__calls.filter((c) => c.cmd === 'save_doc').length > n, before, { timeout: 8000 });
+  await page.waitForFunction((n) => window.__calls.filter((c) => c.cmd === 'save_doc').length > n, before + 1, { timeout: 8000 });
   assert.ok((await saves()).at(-1).endsWith(' 넷째.다.'), (await saves()).at(-1));
+  assert.strictEqual(await saved(), '저장됨');
 
   console.log('ALL OK');
   await browser.close();
