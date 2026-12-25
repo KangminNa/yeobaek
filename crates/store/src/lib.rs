@@ -24,6 +24,12 @@ pub mod kind {
     /// 문단 완성 외의 신호(썼다 지운 표현, 오래 멈춤)
     pub const SIGNAL: &str = "signal";
     pub const SAVE: &str = "save";
+    /// 여기서부터 이 글 위에 편집이 쌓인다: 글을 열 때와 사본을 화면에 다시 맞출 때. 해시와, 저장한 글과 다르면 글
+    pub const BASE: &str = "base";
+    /// 저장하지 못하고 꺼진 글을 기록에서 되살려 둠(글, 작성 출처)
+    pub const LOST: &str = "lost";
+    /// 되살리거나 그대로 두기로 함. `lost`에 그 이벤트 번호
+    pub const LOST_DONE: &str = "lost_done";
     /// 차면 보내기가 실패함(연결, 한도, 형식 등). 이유와 호출 기준을 남긴다
     pub const COLLECT_FAILED: &str = "collect_failed";
     /// 써줘 요청(무엇을, 어떤 맥락 항목으로). 이 이벤트 번호가 요청 번호다
@@ -977,6 +983,18 @@ impl Store {
             "SELECT id, at, kind, data FROM events WHERE kind = ?1 AND at >= ?2 AND at <= ?3 ORDER BY id",
         )?;
         let rows = stmt.query_map(params![kind, from_ms as i64, clamp(to_ms)], event_row)?;
+        rows.collect()
+    }
+
+    /// `id` 뒤에 남은 이 종류들의 이벤트, 남긴 차례대로
+    pub fn events_after(&self, id: i64, kinds: &[&str]) -> Result<Vec<EventRow>> {
+        let list = kinds.iter().map(|k| format!("'{k}'")).collect::<Vec<_>>();
+        let sql = format!(
+            "SELECT id, at, kind, data FROM events WHERE id > ?1 AND kind IN ({}) ORDER BY id",
+            list.join(",")
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt.query_map([id], event_row)?;
         rows.collect()
     }
 

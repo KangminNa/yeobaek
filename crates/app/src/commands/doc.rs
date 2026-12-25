@@ -15,6 +15,7 @@ use crate::collect::Job;
 use crate::commands::auto::{add_from_library, spawn_collect, spawn_review, spawn_suggest};
 use crate::commands::library::spawn_reindex;
 use crate::convert;
+use crate::lost::LostView;
 use crate::predict::PredictView;
 use crate::review::ReviewView;
 use crate::session::{PurposeView, Session, Status, now_ms};
@@ -46,6 +47,8 @@ pub(crate) struct Opened {
     review: ReviewView,
     predictions: PredictView,
     blocks: Vec<BlockView>,
+    /// 저장하지 못하고 꺼진 글이 기록에 있다
+    lost: Option<LostView>,
 }
 
 #[derive(Serialize)]
@@ -75,6 +78,7 @@ pub(crate) fn open_doc(
             review: session.review_view()?,
             predictions: session.predictions_view()?,
             blocks: session.blocks_view()?,
+            lost: session.lost_view()?,
             path: path.display().to_string(),
             text,
             purpose: session.purpose_view()?,
@@ -266,6 +270,17 @@ pub(crate) fn resync(
     state: State<'_, AppState>,
 ) -> Result<Status, String> {
     with_doc(&state, &path, |s| Ok(s.resync(&text)))
+}
+
+/// 잃은 글로 바꾼다. 화면은 이어서 글을 다시 연다. 커서를 둘 자리를 돌려준다
+#[tauri::command]
+pub(crate) fn restore_lost(path: String, state: State<'_, AppState>) -> Result<usize, String> {
+    with_doc(&state, &path, |s| s.restore_lost(now_ms()))
+}
+
+#[tauri::command]
+pub(crate) fn drop_lost(path: String, state: State<'_, AppState>) -> Result<(), String> {
+    with_doc(&state, &path, |s| s.drop_lost(now_ms()))
 }
 
 #[tauri::command]

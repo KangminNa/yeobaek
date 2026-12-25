@@ -7,6 +7,7 @@ mod commands;
 pub mod convert;
 pub mod feeds;
 mod library;
+pub mod lost;
 mod open;
 mod place;
 pub mod predict;
@@ -164,6 +165,8 @@ pub fn run() {
             commands::doc::save_purpose,
             commands::doc::list_cards,
             commands::doc::open_source,
+            commands::doc::restore_lost,
+            commands::doc::drop_lost,
             commands::asking::chat_view,
             commands::asking::ask,
             commands::asking::write_context,

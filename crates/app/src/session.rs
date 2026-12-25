@@ -169,6 +169,13 @@ impl Session {
         s.load_provenance(&text)?;
         s.trigger.chars = s.human_chars();
         s.begin_session(now_ms())?;
+        // 되살리기를 준비하지 못해도 글은 열린다
+        if let Err(e) = s
+            .keep_lost(&text, now_ms())
+            .and_then(|()| s.mark_base(&text, false, now_ms()))
+        {
+            eprintln!("저장하지 못한 글이 있는지 보지 못했습니다: {e}");
+        }
         Ok((s, text))
     }
 
@@ -234,11 +241,19 @@ impl Session {
 
     /// 저장해 둔 작성 출처를 읽는다. 그 뒤 앱 밖에서 글이 바뀌었으면 바뀐 가운데만 "모름"으로 둔다
     fn load_provenance(&mut self, text: &str) -> Result<(), String> {
+        if let Some(p) = self.provenance_for(text)? {
+            self.prov = p;
+        }
+        Ok(())
+    }
+
+    /// 저장해 둔 작성 출처를 이 글에 맞춘 것
+    pub(crate) fn provenance_for(&self, text: &str) -> Result<Option<Provenance>, String> {
         let saved = self
             .store
             .saved_spans()
             .map_err(|e| format!("기록을 읽지 못했습니다: {e}"))?;
-        let Some(saved) = saved else { return Ok(()) };
+        let Some(saved) = saved else { return Ok(None) };
         let spans: Option<Vec<Span>> = saved
             .spans
             .iter()
@@ -251,13 +266,13 @@ impl Session {
                 })
             })
             .collect();
-        if let Some(mut p) = spans.and_then(|s| Provenance::from_spans(&s, &saved.text)) {
+        let prov = spans.and_then(|s| Provenance::from_spans(&s, &saved.text));
+        Ok(prov.map(|mut p| {
             if saved.hash != doc_hash(text) {
                 p.resync(&saved.text, text);
             }
-            self.prov = p;
-        }
-        Ok(())
+            p
+        }))
     }
 
     /// 써줘 미리보기 글. 이번에 받은 것이 없으면 기록(made 이벤트)에서 찾는다
@@ -491,7 +506,7 @@ impl Session {
     /// 편집이 남길 이벤트 종류와 넣는 글의 출처.
     /// AI 편집은 이번(또는 기록에 있는) 미리보기와 글자 하나까지 같아야 AI 구간이 된다(앞뒤 공백·줄바꿈은 화면이
     /// 문단으로 넣으려고 붙일 수 있다). 다르면 "모름"으로 두고 따로 남긴다
-    fn origin_of(&self, e: &Edit) -> (&'static str, Insert) {
+    pub(crate) fn origin_of(&self, e: &Edit) -> (&'static str, Insert) {
         let ai = |origin, k| {
             let same = e
                 .make
@@ -778,6 +793,10 @@ impl Session {
         self.prov.resync(self.tracker.doc(), text);
         self.tracker.resync(text);
         self.out_of_sync = false;
+        // 어긋난 동안의 편집은 이어 붙일 수 없다. 갑자기 꺼지면 이 글부터 되살린다
+        if let Err(e) = self.mark_base(text, self.unsaved, now_ms()) {
+            eprintln!("맞춘 글을 기록하지 못했습니다: {e}");
+        }
         self.status(0)
     }
 
@@ -817,6 +836,18 @@ impl Session {
             _ => None,
         };
         Ok(status)
+    }
+
+    /// 파일의 글을 되살린 글로 바꾼 뒤([`crate::lost`]): 사본, 작성 출처, 기록을 맞춘다
+    pub(crate) fn replaced(&mut self, text: &str, prov: Provenance, at_ms: u64) {
+        self.tracker.resync(text);
+        self.prov = prov;
+        self.on_disk = Some(blake3::hash(text.as_bytes()));
+        self.unsaved = false;
+        self.kept_at = Some(at_ms);
+        if let Err(e) = self.note_save(text, at_ms) {
+            eprintln!("되살렸지만 기록하지 못했습니다: {e}");
+        }
     }
 
     /// 덮기 전에 파일에 있던 글을 `.yeobaek/판/`에 남긴다: 이 세션의 첫 덮어쓰기, [`KEEP_EVERY_MS`]마다,
@@ -918,7 +949,7 @@ fn load_marks(store: &Store) -> Vec<Mark> {
         .collect()
 }
 
-fn doc_hash(text: &str) -> String {
+pub(crate) fn doc_hash(text: &str) -> String {
     blake3::hash(text.as_bytes()).to_hex().to_string()
 }
 
@@ -1041,7 +1072,7 @@ fn write_synced(mut f: std::fs::File, bytes: &[u8]) -> std::io::Result<()> {
 }
 
 /// 옛 판 하나를 글 옆 `.yeobaek/판/<파일>.<시각>.txt`에 쓴다. 이미 있는 판은 덮지 않는다
-fn write_version(file: &Path, bytes: &[u8], at_ms: u64) -> Result<PathBuf, String> {
+pub(crate) fn write_version(file: &Path, bytes: &[u8], at_ms: u64) -> Result<PathBuf, String> {
     let name = file.file_name().unwrap_or_default().to_string_lossy();
     let dir = file.with_file_name(yeobaek_store::RECORD_DIR).join("판");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;

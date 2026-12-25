@@ -59,8 +59,14 @@ button { font: inherit; color: inherit; }
   .bar:has(#new-form:not([hidden])) > :is(#title, #saved, #review-toggle, #convert-open, #sources-open, #settings) { display: none; }
 }
 
-.editor { min-height: 0; overflow: auto; }
-.editor .cm-editor { height: 100%; }
+.editor { min-height: 0; overflow: auto; display: flex; flex-direction: column; }
+.editor .cm-editor { flex: 1; min-height: 0; }
+.lost { flex: none; padding: 12px 32px; border-bottom: 1px solid var(--rule); font-size: 13px; }
+.lost p { margin: 0; }
+.lost details { margin: 6px 0; }
+.lost summary { cursor: pointer; }
+.lost-text { max-height: 24vh; overflow: auto; margin: 2px 0 8px; padding-left: 10px; border-left: 2px solid var(--rule); white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+.lost-go { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 12px; }
 .editor .cm-editor.cm-focused { outline: none; }
 /* 쓰는 화면의 글씨는 설정에서 바꾼다(editor-style.ts). 패널과 다른 화면은 시스템 글꼴 그대로 */
 .editor .cm-scroller { font-family: var(--edit-font, inherit); line-height: var(--edit-line, 1.9); }

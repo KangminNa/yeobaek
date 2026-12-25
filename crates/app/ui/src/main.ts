@@ -19,6 +19,7 @@ import { cardDrop } from "./card-drop";
 import { createChat } from "./chat";
 import { copy } from "./clipboard";
 import { createColumns } from "./columns";
+import { createLost } from "./lost";
 import { contextMarks } from "./context-mark";
 import { createConvert } from "./convert";
 import { $, type Desk } from "./desk";
@@ -348,13 +349,15 @@ async function openPicked() {
   if (path) await openPath(path);
 }
 
-async function openPath(path: string) {
+/** `before`는 지금 글을 저장한 뒤, 새로 열기 전에 한다. 넘어지면 지금 글을 그대로 둔다 */
+async function openPath(path: string, before?: () => Promise<void>) {
   if (opening) return;
   opening = true;
   shield();
   try {
     if (!(await leave(false))) return;
     if (opened && moved) places.set(docPath, view.state.selection.main.head);
+    await before?.();
     const doc = await backend.openDoc(path);
     convert.close(); // 앞 글의 변환 화면
     writer?.close();
@@ -373,6 +376,7 @@ async function openPath(path: string) {
     view.dispatch({ selection: { anchor: at }, effects: EditorView.scrollIntoView(at, { y: "center" }) });
     moved = last !== undefined;
     blocks.load(doc.blocks);
+    lost.show(doc.lost);
     $("title").textContent = doc.path;
     setDirty(false);
     lastCollect = "";
@@ -393,7 +397,7 @@ async function openPath(path: string) {
     notice("");
     view.focus();
   } catch (e) {
-    notice(`열지 못했습니다: ${e}`);
+    notice(before ? `되살리지 못했습니다: ${e}` : `열지 못했습니다: ${e}`);
   } finally {
     if (opening) {
       opening = false;
@@ -402,6 +406,25 @@ async function openPath(path: string) {
     }
   }
 }
+
+const lost = createLost($("lost"), {
+  // 앱이 파일을 바꾸고, 화면은 그 파일을 새로 연다
+  restore: () =>
+    openPath(docPath, async () => {
+      const at = await backend.restoreLost(docPath);
+      moved = false; // 지금 커서 자리는 바뀐 글에서 뜻이 없다
+      places.set(docPath, at);
+    }),
+  drop: async (file) => {
+    try {
+      await backend.dropLost(docPath);
+      lost.close();
+      notice(file ? `그대로 두었습니다. 그때 글: .yeobaek/판/${file}` : "그대로 두었습니다");
+    } catch (e) {
+      notice(String(e));
+    }
+  },
+});
 
 function showPurpose(v: backend.PurposeView) {
   purpose = v;

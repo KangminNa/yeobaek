@@ -183,6 +183,18 @@ export interface Opened {
   review: ReviewView;
   predictions: PredictView;
   blocks: BlockView[];
+  lost?: LostView | null;
+}
+
+/** 저장하지 못하고 꺼진 글(lost.rs) */
+export interface LostView {
+  at_ms: number;
+  /** 지금 글과 다른 가운데: 잃은 글의 것 */
+  lost: string;
+  /** 지금 글의 그 자리 */
+  here: string;
+  /** `.yeobaek/판/`에 남긴 파일 */
+  file: string | null;
 }
 
 // 아티팩트 블록(block.rs)
@@ -505,6 +517,9 @@ export const recordEdits = (edits: Edit[], idle: boolean, path: string) =>
   invoke<Status>("record_edits", { edits, idle, path });
 export const resync = (text: string, path: string) => invoke<Status>("resync", { text, path });
 export const saveDoc = (text: string, path: string) => invoke<Status>("save_doc", { text, path });
+/** 잃은 글로 바꾼다. 커서를 둘 자리를 돌려준다 */
+export const restoreLost = (path: string) => invoke<number>("restore_lost", { path });
+export const dropLost = (path: string) => invoke<void>("drop_lost", { path });
 /** 카드의 `index`번째 출처를 브라우저로 연다 */
 export const openSource = (card: string, index: number) => invoke<void>("open_source", { card, index });
 export const savePurpose = (kind: PurposeKind, fields: [string, string][]) =>
