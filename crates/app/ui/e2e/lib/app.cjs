@@ -62,6 +62,8 @@ function fake() {
           if (cmd === 'ask_unsaved') return window.__answer;
           if (cmd === 'place_doc') return window.__place(args.path);
           const out = await answer(cmd, args);
+          if (cmd === 'list_cards' && !Array.isArray(out)) return [];
+          if (cmd === 'predictions_view' && !out?.open) return { open: [], hits: 0, missed: 0, recent: [] };
           // 글을 열면 늘 읽는 두 칸은 시험이 정하지 않으면 빈 답
           if (cmd === 'suggest_view' && !out?.items) return window.__fake.suggested({});
           if (cmd === 'reading_view' && !out?.rows) return { done: null, rows: [], claims: [], unquoted: 0, fit: now.purpose, stale: false, chars: 0, min_chars: 200 };

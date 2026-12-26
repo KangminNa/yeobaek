@@ -23,6 +23,7 @@ import { createLost } from "./lost";
 import { contextMarks } from "./context-mark";
 import { createConvert } from "./convert";
 import { $, type Desk } from "./desk";
+import { hold, reading as readingAt, same } from "./hold";
 import { applyEditor } from "./editor-style";
 import { finder, openFind } from "./find";
 import { aiMake, type Edit } from "./input";
@@ -89,7 +90,7 @@ let lastCollect = "";
 let collected: { seq: number; hold: string | null } = { seq: 0, hold: null };
 function showNow(now: backend.Now) {
   nowShown = now;
-  renderNow($("now"), now, lastCollect);
+  desk.paint("now", () => renderNow($("now"), now, lastCollect));
 }
 
 const isIdle = () => queue.length === 0 && Date.now() - lastInput >= IDLE_MS;
@@ -112,8 +113,18 @@ for (const type of ["pointerup", "pointercancel", "dragend", "pointermove"] as c
     { capture: true, passive: true },
   );
 }
+/** 정보 칸을 읽는 중: 굴려 두었거나, 마지막으로 친 뒤에 그 칸에서 마우스를 움직였거나, 초점이 거기 있다 */
+let panelAt = 0;
+$("panel").addEventListener("pointermove", () => (panelAt = Date.now()), { passive: true });
+const readingPanel = () => $("panel").scrollTop > 0 || panelAt > lastTyped || $("panel").contains(document.activeElement);
+
 function paintWaiting() {
-  if (writing() || pressing) return;
+  if (waiting.size === 0 || writing() || pressing) return;
+  const box = $("panel");
+  const at = readingPanel() ? readingAt(box) : undefined;
+  hold(box, at, paintAll, () => at && same(box, at));
+}
+function paintAll() {
   for (const [key, draw] of [...waiting]) {
     waiting.delete(key);
     try {
@@ -308,8 +319,7 @@ async function send(idleAt: number | null) {
       if (collected.seq !== seen) st.now.next.hold = collected.hold;
       showNow(st.now);
     }
-    if (st.cards) renderCards($("cards"), st.cards);
-    if (st.predictions) renderPredictions($("predictions"), $("predict-status"), st.predictions);
+    showFound(st.cards, st.predictions);
     if (idleAt !== null) blocks.settle();
     if (st.review) review.show(st.review);
     // 읽힌 뒤로 글이 바뀌었는지, 주장 자리가 그대로인지 멈출 때 다시 본다(모델 호출 없음)
@@ -351,6 +361,12 @@ async function openPicked() {
   if (path) await openPath(path);
 }
 
+/** 모은 것과 곧 필요할 것. 읽는 동안에도 오므로 desk.paint로 그려 누르던 단추와 읽던 자리를 지킨다 */
+function showFound(cards: backend.Card[] | null, predictions: backend.PredictView | null) {
+  if (cards) desk.paint("cards", () => renderCards($("cards"), cards));
+  if (predictions) desk.paint("predictions", () => renderPredictions($("predictions"), $("predict-status"), predictions));
+}
+
 /** `before`는 지금 글을 저장한 뒤, 새로 열기 전에 한다. 넘어지면 지금 글을 그대로 둔다 */
 async function openPath(path: string, before?: () => Promise<void>) {
   if (opening) return;
@@ -370,7 +386,7 @@ async function openPath(path: string, before?: () => Promise<void>) {
     docPath = doc.path;
     queue = [];
     waiting.clear(); // 앞 글의 답
-    lastInput = lastTyped = 0;
+    lastInput = lastTyped = panelAt = 0;
     idleSent = true;
     saveFailed = false;
     view.setState(newState(doc.text));
@@ -385,8 +401,10 @@ async function openPath(path: string, before?: () => Promise<void>) {
     setDirty(false);
     lastCollect = "";
     showNow(doc.now);
-    renderCards($("cards"), doc.cards);
-    renderPredictions($("predictions"), $("predict-status"), doc.predictions);
+    // 앞 글의 줄과 번호가 같을 수 있다. 비우고 그린다
+    $("cards").replaceChildren();
+    $("predictions").replaceChildren();
+    showFound(doc.cards, doc.predictions);
     purpose.show(doc.purpose);
     $("purpose-edit").hidden = false;
     $("reading-section").hidden = false;
@@ -535,8 +553,11 @@ void backend
     if (!opened || !isIdle()) return; // 다음 멈춤에 record_edits가 카드를 함께 돌려준다
     if (nowShown) showNow(nowShown);
     try {
-      renderCards($("cards"), await backend.listCards());
-      renderPredictions($("predictions"), $("predict-status"), await backend.predictionsView());
+      const seq = openSeq;
+      const cards = await backend.listCards();
+      const predictions = await backend.predictionsView();
+      if (seq !== openSeq) return; // 그사이 다른 글을 열었다
+      showFound(cards, predictions);
     } catch {
       // 다음 멈춤에 다시 그린다
     }
@@ -578,7 +599,7 @@ writer = createWriter($("write"), {
   cardsChanged: () => {
     backend
       .listCards()
-      .then((c) => renderCards($("cards"), c))
+      .then((c) => showFound(c, null))
       .catch(() => undefined);
   },
 });

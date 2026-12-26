@@ -22,6 +22,7 @@ import type {
   Turn,
 } from "./backend";
 import { renderBlockBody } from "./block-render";
+import { sync } from "./hold";
 
 type Child = Node | string | null | false;
 
@@ -268,7 +269,28 @@ export function renderCards(target: HTMLElement, cards: Card[]) {
     );
     return;
   }
-  target.replaceChildren(el("ul", { class: "cards" }, ...cards.map(cardEl)));
+  syncList(target, "cards", cards, cardEl);
+}
+
+/** 그려 둔 줄이 무엇을 보였는지 */
+const signs = new WeakMap<Element, string>();
+
+/** 줄마다 보일 것이 그대로면 그려 둔 줄을 쓴다. 다시 그리면 펼친 것이 접히고 고른 글이 풀린다 */
+function syncList<T extends { id: string | number }>(target: HTMLElement, cls: string, items: T[], make: (t: T, old?: HTMLElement) => HTMLElement) {
+  let ul = target.querySelector<HTMLElement>(`:scope > ul.${cls}`);
+  if (!ul) target.replaceChildren((ul = el("ul", { class: cls })));
+  const drawn = new Map([...ul.children].map((c) => [(c as HTMLElement).dataset.id!, c as HTMLElement]));
+  sync(
+    ul,
+    items.map((t) => {
+      const old = drawn.get(String(t.id));
+      const sign = JSON.stringify(t);
+      if (old && signs.get(old) === sign) return old;
+      const li = make(t, old);
+      signs.set(li, sign);
+      return li;
+    }),
+  );
 }
 
 /** 끌어다 놓을 수 있는 카드: 원문 구절이 있어야 한다. 구절에 숫자가 있으면 표·도표도 된다 */
@@ -340,29 +362,26 @@ export function renderPredictions(target: HTMLElement, status: HTMLElement, v: P
     );
     return;
   }
-  target.replaceChildren(
-    el(
-      "ul",
-      { class: "predictions" },
-      ...v.open.map((p) =>
-        el(
-          "li",
-          { class: "prediction", "data-id": String(p.id) },
-          el("p", {}, el("strong", {}, p.topic)),
-          el("p", { class: "muted" }, p.why),
-          el("p", { class: "terms" }, ...p.terms.map((t) => el("span", { class: "kind" }, t))),
-          el("p", {}, searchButton(p.topic)),
-          p.cards.length
-            ? el(
-                "details",
-                {},
-                el("summary", {}, `미리 찾은 자료 ${p.cards.length}`),
-                el("ul", { class: "cards" }, ...p.cards.map(cardEl)),
-              )
-            : el("p", { class: "muted" }, "아직 찾은 자료가 없습니다."),
-        ),
-      ),
-    ),
+  syncList(target, "predictions", v.open, predictionEl);
+}
+
+/** `old`는 같은 예측을 전에 그린 것. 펼쳐 두었으면 펼친 채로 그린다 */
+function predictionEl(p: PredictView["open"][number], old?: HTMLElement): HTMLElement {
+  return el(
+    "li",
+    { class: "prediction", "data-id": String(p.id) },
+    el("p", {}, el("strong", {}, p.topic)),
+    el("p", { class: "muted" }, p.why),
+    el("p", { class: "terms" }, ...p.terms.map((t) => el("span", { class: "kind" }, t))),
+    el("p", {}, searchButton(p.topic)),
+    p.cards.length
+      ? el(
+          "details",
+          old?.querySelector("details[open]") ? { open: "" } : {},
+          el("summary", {}, `미리 찾은 자료 ${p.cards.length}`),
+          el("ul", { class: "cards" }, ...p.cards.map((c) => cardEl(c))),
+        )
+      : el("p", { class: "muted" }, "아직 찾은 자료가 없습니다."),
   );
 }
 

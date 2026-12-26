@@ -15,6 +15,7 @@ import { EditorView } from "@codemirror/view";
 import type { SuggestBasis, SuggestItem, SuggestVersion, SuggestView } from "./backend";
 import * as backend from "./backend";
 import { $, type Desk, MOD, cursor, jump } from "./desk";
+import { hold, sync } from "./hold";
 import { aiMake } from "./input";
 import { el } from "./panel";
 import { TODO, placeText, splitSources } from "./place";
@@ -63,12 +64,6 @@ function marked(text: string): (HTMLElement | string)[] {
     end = m.index + m[0].length;
   }
   return [...out, text.slice(end)];
-}
-
-/** 자식을 `nodes`로 맞춘다. 제자리에 있는 것은 건드리지 않는다 */
-function sync(parent: Element, nodes: Element[]) {
-  for (const c of [...parent.children]) if (!nodes.includes(c)) c.remove();
-  nodes.forEach((n, i) => parent.children[i] === n || parent.insertBefore(n, parent.children[i] ?? null));
 }
 
 export function createSuggest(d: Desk) {
@@ -181,20 +176,20 @@ export function createSuggest(d: Desk) {
     return v.items.some(seen) ? `AI(${v.done.model})가 썼습니다 · ${time(v.done.at)}` : "남은 추천이 없습니다.";
   }
 
-  /** 위의 추천이 바뀌어도 읽던 것(추천이나 대화)은 제자리에 둔다. WebKit에는 스크롤 고정(overflow-anchor)이 없다 */
+  /** 위의 추천이 바뀌어도 읽던 것(추천이나 대화)은 제자리에 둔다 */
   function draw() {
     const box = $("suggest-scroll");
     const edge = box.getBoundingClientRect().top;
     // 맨 위에 있으면 새 추천을 보인다. 다만 물음 칸에 있으면 읽던 답이 먼저다
-    const hold = box.scrollTop > 0 || $("ask").contains(document.activeElement);
-    const at = hold ? [...box.querySelectorAll(".suggestion, .turn")].find((e) => e.getBoundingClientRect().bottom > edge) : undefined;
-    const was = at?.getBoundingClientRect().top ?? 0;
+    const keep = box.scrollTop > 0 || $("ask").contains(document.activeElement);
+    const at = keep ? [...box.querySelectorAll(".suggestion, .turn")].find((e) => e.getBoundingClientRect().bottom > edge) : undefined;
     const key = (at as HTMLElement | undefined)?.dataset.key;
     const list = at?.parentElement;
-    drawAll();
-    // 지난 추천으로 간 것은 따라가지 않는다(새로 받은 것이 칸 밖에 남는다)
-    const now = at?.isConnected ? at : key && box.querySelector(`[data-key="${key}"]`);
-    if (now && now.parentElement === list && now.getClientRects().length) box.scrollTop += now.getBoundingClientRect().top - was;
+    hold(box, at, drawAll, () => {
+      // 지난 추천으로 간 것은 따라가지 않는다(새로 받은 것이 칸 밖에 남는다)
+      const now = key ? box.querySelector(`[data-key="${key}"]`) : null;
+      return now?.parentElement === list ? now : null;
+    });
   }
 
   function drawAll() {

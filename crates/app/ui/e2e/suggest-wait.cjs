@@ -201,6 +201,21 @@ const cases = {
     assert.deepStrictEqual(await at(), was);
   },
 
+  async '위의 추천을 고친 글이 와서 길이가 바뀌어도 읽던 추천은 제자리다'({ page, of, receive, expand }) {
+    await page.setViewportSize({ width: 1440, height: 400 });
+    await receive();
+    await expand(1);
+    await page.evaluate(() => { window.__t.ms = 1500; });
+    await page.click(of(0, '[data-act="short"]'));
+    await page.$eval(of(1, 'summary'), (e) => e.scrollIntoView());
+    const at = () => page.evaluate((s) => [document.querySelector(s).getBoundingClientRect().top, document.querySelector('#suggest .suggestion').offsetHeight], of(1, 'summary'));
+    const was = await at();
+    await page.waitForFunction(() => /다시 쓴 글이다/.test(document.querySelector('#suggest .suggest-text')?.textContent));
+    const now = await at();
+    assert.notStrictEqual(now[1], was[1], '위 추천의 높이가 바뀌어야 시험이 된다');
+    assert.ok(Math.abs(now[0] - was[0]) <= 1, `${was} → ${now}`);
+  },
+
   async '고쳐 달라고 하고 이어 써도 고친 글을 본 뒤에 바꾼다'({ page, of, receive, arrive, write, drawn }) {
     await receive();
     await page.evaluate(() => { window.__t.ms = 2500; });

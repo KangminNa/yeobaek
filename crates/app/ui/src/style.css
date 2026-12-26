@@ -86,6 +86,8 @@ button { font: inherit; color: inherit; }
 .editor .cm-content .cm-block, .editor .cm-content .write { font-family: system-ui, -apple-system, "Apple SD Gothic Neo", "Noto Sans KR", sans-serif; line-height: 1.6; }
 
 .panel { border-left: 1px solid var(--rule); padding: 16px 20px; font-size: 13px; line-height: 1.6; overflow: auto; }
+/* 읽던 자리는 hold.ts가 지킨다. 브라우저까지 맞추면 두 번 움직인다 */
+#panel, #suggest-scroll { overflow-anchor: none; }
 .panel[hidden] { display: none; }
 .panel:focus { outline: none; }
 .panel:focus-visible { outline: 2px solid var(--ink); outline-offset: -2px; }
