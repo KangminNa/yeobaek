@@ -14,6 +14,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 
 pub mod claude_code;
+pub mod decode;
 pub mod extract;
 pub mod redact;
 pub mod root;
@@ -347,7 +348,8 @@ pub fn open_index_in_memory() -> rusqlite::Result<Connection> {
 
 /// 색인 스키마 판. 색인은 다시 만들 수 있으므로 판이 오르면 자료 쪽 표를 지우고 새로 만든다
 /// (가져온 대화 `turns`, `imports`는 둔다: 원래 기록이 지워졌을 수 있다)
-const INDEX_VERSION: i64 = 2;
+/// 3: 옛 한글 인코딩 자료를 깨진 글자로 넣어 둔 것을 다시 읽는다
+const INDEX_VERSION: i64 = 3;
 
 fn prepare(conn: Connection) -> rusqlite::Result<Connection> {
     let v: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;

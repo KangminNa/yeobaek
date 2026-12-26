@@ -1,6 +1,6 @@
 //! 본문 뽑기: 자료 파일에서 글자와 수치를 뽑는다. 쪽(PDF)을 함께 남겨 결과에 출처를 붙인다.
 //!
-//! - TXT, MD: 그대로(UTF-8. 아니면 깨진 글자를 바꿔 읽는다)
+//! - TXT, MD: 그대로. 글자는 [`crate::decode`]로 푼다(UTF-8, UTF-16, 옛 한글 인코딩). CSV, HTML도 같다
 //! - CSV, TSV: 그대로(수치를 바꾸지 않는다)
 //! - HTML: 태그, 스크립트, 스타일을 빼고 글자만. 흔한 문자 참조를 푼다
 //! - PDF: 쪽마다(`pdf-extract`). 그림으로 된 쪽(스캔)은 글자가 없다
@@ -14,6 +14,8 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 use serde::Serialize;
+
+use crate::decode;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -61,8 +63,8 @@ pub struct Page {
 pub fn extract(kind: Kind, bytes: &[u8]) -> Result<Vec<Page>, String> {
     let whole = |text: String| vec![Page { page: None, text }];
     Ok(match kind {
-        Kind::Text | Kind::Csv => whole(String::from_utf8_lossy(bytes).into_owned()),
-        Kind::Html => whole(html_text(&String::from_utf8_lossy(bytes))),
+        Kind::Text | Kind::Csv => whole(decode::material(bytes)?),
+        Kind::Html => whole(html_text(&decode::material(bytes)?)),
         Kind::Docx => whole(docx_text(bytes)?),
         Kind::Pdf => pdf_pages(bytes)?,
     })

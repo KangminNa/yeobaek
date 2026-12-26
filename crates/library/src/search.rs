@@ -584,6 +584,28 @@ mod tests {
     }
 
     #[test]
+    fn old_korean_csv_is_found_and_unreadable_files_are_reported() {
+        let root = temp("cp949");
+        let lib = Library::init(&root).unwrap();
+        // 시도,인구\n서울,9386034
+        let csv = b"\xbd\xc3\xb5\xb5,\xc0\xce\xb1\xb8\n\xbc\xad\xbf\xef,9386034\n";
+        fs::write(root.join("자료/인구.csv"), csv).unwrap();
+        fs::write(root.join("자료/모름.txt"), b"caf\xe9 au lait").unwrap();
+        let mut ix = Index::in_memory().unwrap();
+        let r = ix.reindex(&lib, 1);
+        assert_eq!(r.failed.len(), 1, "{r:?}");
+        assert!(r.failed[0].contains("모름.txt") && r.failed[0].contains("UTF-8"));
+        let hits = ix.search("서울", 5, None);
+        assert!(hits[0].snippet.contains("서울,9386034"), "{hits:?}");
+        assert_eq!(
+            fs::read(root.join("자료/인구.csv")).unwrap(),
+            csv,
+            "원본은 그대로"
+        );
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
     fn chunks_gather_paragraphs_and_cut_long_ones() {
         let c = chunks("첫 문단.\n\n둘째 문단.\n\n\n셋째");
         assert_eq!(c, ["첫 문단.\n\n둘째 문단.\n\n셋째"]);

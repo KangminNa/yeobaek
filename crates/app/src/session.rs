@@ -21,6 +21,7 @@ use yeobaek_core::purpose::{self, Purpose, PurposeKind};
 use yeobaek_core::signal::{Signal, Weights};
 use yeobaek_core::text::{char_len, paragraphs};
 use yeobaek_core::trigger::{self, Decision, TriggerConfig, TriggerState};
+use yeobaek_library::decode;
 use yeobaek_store::{CardRow, SpanRow, Store, UsageRow, kind};
 
 use crate::place;
@@ -155,8 +156,10 @@ pub struct Session {
 impl Session {
     /// 글을 연다. 기록은 글 옆 `.yeobaek/<파일>.db`
     pub fn open(path: &Path) -> Result<(Self, String), String> {
-        let raw = std::fs::read_to_string(path)
-            .map_err(|e| format!("{} ({})", io_why(&e), path.display()))?;
+        let why = |e| format!("{} ({})", io_why(&e), path.display());
+        let bytes = std::fs::read(path).map_err(why)?;
+        let on_disk = blake3::hash(&bytes);
+        let raw = decode::text(bytes).map_err(why)?;
         // 편집기는 줄바꿈을 모두 \n 하나로 센다. 사본도 같아야 편집의 자리가 맞는다
         let text = raw.replace("\r\n", "\n").replace('\r', "\n");
         let db = db_path(path)?;
@@ -164,7 +167,7 @@ impl Session {
             yeobaek_store::make_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         }
         let store = Store::open(&db).map_err(|e| format!("기록을 열지 못했습니다: {e}"))?;
-        let purpose_raw = std::fs::read_to_string(purpose_path(path)).unwrap_or_default();
+        let purpose_raw = decode::read_text(&purpose_path(path)).unwrap_or_default();
         // 앱 밖에서 고친 목적도 버전으로 남긴다
         if !purpose_raw.is_empty() {
             store
@@ -172,7 +175,7 @@ impl Session {
                 .map_err(err)?;
         }
         let mut s = Self::with_store(path, store, &text, &purpose_raw);
-        s.on_disk = Some(blake3::hash(raw.as_bytes()));
+        s.on_disk = Some(on_disk);
         s.load_provenance(&text)?;
         s.trigger.chars = s.human_chars();
         s.begin_session(now_ms())?;
@@ -358,7 +361,14 @@ impl Session {
         self.in_place()?;
         let file = purpose_path(&self.path);
         // 여는 사이에 밖에서 적은 메모도 남게 지금 파일을 본다
-        let old = std::fs::read_to_string(&file).unwrap_or_else(|_| self.purpose.raw.clone());
+        let old = match decode::read_text(&file) {
+            Ok(t) => t,
+            // 읽지 못한 메모를 덮어 없애지 않는다
+            Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
+                return Err(format!("목적.txt: {}", io_why(&e)));
+            }
+            Err(_) => self.purpose.raw.clone(),
+        };
         let raw = purpose::render(&old, kind, values);
         write_atomically(&file, &raw)?;
         let changed = self
@@ -838,15 +848,15 @@ impl Session {
     /// 파일에 썼으면 저장한 것이다: 그 뒤 기록이 실패해도 실패라고 하지 않고 `notice`로 알린다
     pub fn save(&mut self, text: &str, at_ms: u64) -> Result<Status, String> {
         self.in_place()?;
-        let outside = self.keep_version(text, at_ms)?;
+        let kept = self.keep_version(text, at_ms)?;
         write_atomically(&self.path, text)?;
         self.on_disk = Some(blake3::hash(text.as_bytes()));
         self.unsaved = false;
         let noted = self.note_save(text, at_ms);
         let mut status = self.status(0);
-        status.notice = match (outside, noted) {
-            (Some(p), _) => Some(format!(
-                "앱 밖에서 고친 글을 덮었습니다. 덮기 전 글: .yeobaek/판/{}",
+        status.notice = match (kept, noted) {
+            (Some((why, p)), _) => Some(format!(
+                "{why}. 덮기 전 글: .yeobaek/판/{}",
                 p.file_name().unwrap_or_default().to_string_lossy()
             )),
             (None, Err(e)) => Some(format!("저장했지만 기록하지 못했습니다: {e}")),
@@ -888,8 +898,12 @@ impl Session {
 
     /// 덮기 전에 파일에 있던 글을 `.yeobaek/판/`에 남긴다: 이 세션의 첫 덮어쓰기, [`KEEP_EVERY_MS`]마다,
     /// [`KEEP_SHRINK`]자 넘게 줄어들 때, 앱 밖에서 고쳤을 때.
-    /// 남기지 못해도 저장은 막지 않는다. 다만 밖에서 고친 글이면 막는다(덮으면 어디에도 없다). 그때는 남긴 곳을 돌려준다
-    fn keep_version(&mut self, text: &str, at_ms: u64) -> Result<Option<PathBuf>, String> {
+    /// 남기지 못해도 저장은 막지 않는다. 다만 밖에서 고친 글이면 막는다(덮으면 어디에도 없다). 밖에서 고쳤거나 UTF-8이 아니었으면 알릴 말과 남긴 곳을 돌려준다
+    fn keep_version(
+        &mut self,
+        text: &str,
+        at_ms: u64,
+    ) -> Result<Option<(&'static str, PathBuf)>, String> {
         let Ok(old) = std::fs::read(&self.path) else {
             return Ok(None); // 없거나 읽지 못하면 남길 것이 없다
         };
@@ -901,13 +915,18 @@ impl Session {
             .kept_at
             .is_none_or(|t| at_ms.saturating_sub(t) >= KEEP_EVERY_MS);
         let shrinks = char_len(&String::from_utf8_lossy(&old)) > char_len(text) + KEEP_SHRINK;
+        let recoded = std::str::from_utf8(&old).is_err();
         if !(outside || due || shrinks) {
             return Ok(None);
         }
         match write_version(&self.path, &old, at_ms) {
             Ok(p) => {
                 self.kept_at = Some(at_ms);
-                Ok(outside.then_some(p))
+                Ok(match (outside, recoded) {
+                    (true, _) => Some(("앱 밖에서 고친 글을 덮었습니다", p)),
+                    (_, true) => Some(("옛 인코딩의 글을 UTF-8로 저장했습니다", p)),
+                    _ => None,
+                })
             }
             Err(e) if outside => Err(format!(
                 "앱 밖에서 고친 글을 옛 판으로 남기지 못해 저장하지 않았습니다: {e}"
@@ -1109,7 +1128,7 @@ pub(crate) fn io_why(e: &std::io::Error) -> String {
         PermissionDenied => "이 폴더에 쓰거나 읽을 권한이 없습니다".into(),
         ReadOnlyFilesystem => "읽기만 되는 디스크입니다".into(),
         StorageFull | QuotaExceeded => "디스크가 가득 찼습니다".into(),
-        InvalidData => "UTF-8로 된 글이 아닙니다".into(),
+        InvalidData => "글자를 알아볼 수 없습니다. 다른 편집기에서 UTF-8로 저장해 주세요".into(),
         _ => e.to_string(),
     }
 }
@@ -1530,6 +1549,29 @@ pub(crate) mod tests {
         std::fs::write(dir.join(".yeobaek/판"), "폴더가 아니다").unwrap();
         assert!(s.save("처음. 셋.", 4).is_err());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "또 밖에서.");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_text_in_the_old_korean_encoding_is_opened_and_its_original_is_kept() {
+        let dir = temp_dir("cp949");
+        let path = dir.join("본문.txt");
+        let old = [0xbc, 0xad, 0xbf, 0xef]; // 서울
+        std::fs::write(&path, old).unwrap();
+        std::fs::write(purpose_path(&path), old).unwrap();
+        let (mut s, text) = Session::open(&path).unwrap();
+        assert_eq!((text.as_str(), s.purpose.raw.as_str()), ("서울", "서울"));
+        assert_eq!(std::fs::read(&path).unwrap(), old, "열기만 하면 그대로");
+        let notice = s.save("서울.", 1).unwrap().notice.unwrap();
+        assert!(notice.starts_with("옛 인코딩의 글을 UTF-8로"), "{notice}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "서울.");
+        let kept = std::fs::read_dir(dir.join(".yeobaek/판")).unwrap().next();
+        assert_eq!(std::fs::read(kept.unwrap().unwrap().path()).unwrap(), old);
+        assert_eq!(s.save("서울..", 2).unwrap().notice, None, "한 번만 알린다");
+        // 읽지 못하는 목적은 덮지 않는다
+        std::fs::write(purpose_path(&path), [0xff, 0x41]).unwrap();
+        assert!(s.save_purpose(PurposeKind::Paper, &[], clock(3)).is_err());
+        assert_eq!(std::fs::read(purpose_path(&path)).unwrap(), [0xff, 0x41]);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

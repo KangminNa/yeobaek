@@ -8037,6 +8037,7 @@ version = "0.1.0"
 dependencies = [
  "blake3",
  "dirs 6.0.0",
+ "encoding_rs",
  "jiff 0.2.46",
  "libc",
  "pdf-extract",

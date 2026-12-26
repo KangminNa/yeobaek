@@ -16,6 +16,8 @@ dirs.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 regex.workspace = true
+# 옛 한글 인코딩(CP949)과 UTF-16 자료. 이미 다른 의존성이 쓰는 판
+encoding_rs = "0.8"
 jiff.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]

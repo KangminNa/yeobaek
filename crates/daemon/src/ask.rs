@@ -12,7 +12,7 @@ use yeobaek_brain::config;
 use yeobaek_brain::proxy::{Proxy, UsageSink};
 use yeobaek_brain::{AskRequest, ContextPart, Usage};
 use yeobaek_core::guard::ItemKind;
-use yeobaek_library::root;
+use yeobaek_library::{decode, root};
 use yeobaek_store::{Store, UsageRow, kind};
 
 pub struct Args {
@@ -43,7 +43,7 @@ fn ask(args: Args) -> Result<ExitCode, String> {
     };
     let store = match &args.file {
         Some(file) => {
-            req.draft = std::fs::read_to_string(file)
+            req.draft = decode::read_text(file)
                 .map_err(|e| format!("글을 읽지 못했습니다 ({}): {e}", file.display()))?;
             // 터미널에는 패널이 없다. 글 파일을 직접 줬으니 글 전체가 보인 맥락이다
             req.context.push(ContextPart {
@@ -161,7 +161,7 @@ pub fn today() -> String {
 /// 글 폴더의 `목적.txt`. 없으면 빈 목적(비워둬도 시작된다)
 fn read_purpose(file: &Path) -> String {
     let path = file.with_file_name("목적.txt");
-    std::fs::read_to_string(path).unwrap_or_default()
+    decode::read_text(&path).unwrap_or_default()
 }
 
 /// 글 옆 `.yeobaek/<파일>.db`

@@ -4,8 +4,8 @@
 
 use std::path::{Path, PathBuf};
 
-use yeobaek_library::Library;
 use yeobaek_library::root::{self, Probe};
+use yeobaek_library::{Library, decode};
 
 use crate::convert::title_of;
 use crate::session::{db_path, io_why, purpose_path, write_atomically};
@@ -51,7 +51,7 @@ pub fn place(file: &Path, library: Option<&Library>, probe: &dyn Probe) -> Resul
 
 /// 서재에 사본(`글/<제목>/본문.txt`)을 만든다. 같은 제목이 있으면 뒤에 번호를 붙인다. 옆의 `목적.txt`도 가져온다
 pub fn copy(file: &Path, library: &Library) -> Result<PathBuf, String> {
-    let read = |p: &Path| std::fs::read_to_string(p).map_err(|e| io_why(&e));
+    let read = |p: &Path| decode::read_text(p).map_err(|e| io_why(&e));
     let text = read(file)?; // 읽지 못하면 빈 글 폴더를 남기지 않게 먼저 읽는다
     let title = title_for(file);
     let free = (1..1000)
@@ -157,7 +157,7 @@ mod tests {
 
         // 읽지 못하면 빈 글을 남기지 않는다
         let bad = cloud.join("깨짐.txt");
-        std::fs::write(&bad, [0xb0, 0xa1]).unwrap();
+        std::fs::write(&bad, [0xff, 0x41]).unwrap();
         assert!(copy(&bad, &lib).unwrap_err().contains("UTF-8"));
         assert!(!home.join("여백/글/깨짐").exists());
 
