@@ -521,6 +521,7 @@ function notice(s: string) {
   noticedAt = s ? Date.now() : 0;
   noticeStale = false;
   $("notice").textContent = s;
+  $("notice").title = s; // 좁은 창에서는 뒤가 잘린다
 }
 
 void backend
@@ -602,6 +603,8 @@ $("panel").addEventListener("click", (e) => {
 });
 void backend.onCloseRequested(() => void beforeClose()).catch(() => undefined);
 window.addEventListener("blur", () => void autosave()); // 다른 창(터미널, 다른 편집기)으로 갈 때
+// 저장하지 못한 까닭(폴더 이름, 디스크)을 밖에서 고치고 돌아왔을 때. 다음 차례(30초)를 기다리지 않는다
+window.addEventListener("focus", () => void (saveFailed && autosave()));
 // 저장 글쇠는 초점이 옆 칸에 있거나 한글을 조합하는 중에도 듣는다(편집기는 조합 중의 글쇠를 버린다)
 window.addEventListener("keydown", (e) => {
   if (!(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey) return;

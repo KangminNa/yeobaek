@@ -334,6 +334,12 @@ fn saves_beside_the_doc_without_overwriting() {
     assert_eq!(s.default_title(), "둘째");
     go(&mut s, &ask);
     assert!(folder.join("변환/둘째/블로그-마크다운/글.md").is_file());
+
+    // 폴더 이름을 바꿨으면 옛 이름으로 새로 만들지 않는다
+    let made = s.convert_job(&ask).unwrap().run().unwrap();
+    std::fs::rename(&folder, dir.join("새 이름")).unwrap();
+    assert!(s.save_converted(made, 3).is_err());
+    assert!(!folder.exists());
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

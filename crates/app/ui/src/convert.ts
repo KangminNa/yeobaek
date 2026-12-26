@@ -100,7 +100,7 @@ export function createConvert(root: HTMLElement, h: Hooks) {
       await backend.savePaperInfo(paper.value(), loaded);
     } catch (err) {
       paperDirty = true;
-      msg.textContent = `저자 정보를 저장하지 못했습니다: ${err}`;
+      msg.textContent = `저자 정보를 저장하지 못했습니다: ${String(err).replace(/^저장하지 못했습니다: /, "")}`;
     }
   }
 

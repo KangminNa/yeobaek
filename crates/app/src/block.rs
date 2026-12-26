@@ -418,6 +418,7 @@ impl Session {
         if instruction.is_empty() {
             return Err("무엇을 만들지 적어 주세요".into());
         }
+        self.in_place()?; // 둘 곳이 없으면 두뇌를 부르지 않는다
         let row = self.block_row(id)?;
         let mut used = Vec::new();
         let mut context = Vec::new();
@@ -504,6 +505,7 @@ impl Session {
         at_ms: u64,
         compare: bool,
     ) -> Result<BlockView, String> {
+        self.in_place()?; // 두뇌를 기다리는 사이에 폴더 이름을 바꿨을 수 있다
         let next = self.store.block_versions(b.id).map_err(err)?.len() as i64 + 1;
         let dir = self
             .blocks_dir()
@@ -789,6 +791,32 @@ mod tests {
                 .unwrap_err()
                 .contains("표, 도표, 인용만")
         );
+    }
+
+    /// 만드는 사이에 글 폴더 이름을 바꿨으면 옛 이름의 폴더를 새로 만들지 않는다(글이 두 폴더로 갈라진다)
+    #[test]
+    fn a_block_does_not_bring_back_a_renamed_folder() {
+        let base = temp_dir("block-renamed");
+        let (dir, new) = (base.join("첫 글"), base.join("새 이름"));
+        std::fs::create_dir(&dir).unwrap();
+        let mut s = open(&dir, "안개 낀 숲.\n\n");
+        let id = s.new_block(BlockKind::Photo, 1).unwrap();
+        let ask = |s: &mut Session| s.begin_block(id, "숲길", None, &[], false, clock(2));
+        let b = ask(&mut s).unwrap();
+        let mut brain = MockBrain::from_model("m");
+        let made = yeobaek_brain::make_block(&mut brain, &b.req).map(|answer| Routed {
+            answer,
+            brain: "mock".into(),
+            model: "m".into(),
+        });
+        std::fs::rename(&dir, &new).unwrap();
+        let e = s
+            .finish_block(&b, &made, "2026-12-20", 3, false)
+            .unwrap_err();
+        assert!(e.contains("첫 글"), "{e}");
+        assert!(ask(&mut s).is_err(), "둘 곳이 없으면 두뇌를 부르지 않는다");
+        assert!(!dir.exists());
+        std::fs::remove_dir_all(&base).unwrap();
     }
 
     /// 10-6: 사진은 그림 파일로 남고, 화면에는 data 주소로 간다. 본문·목적은 이미지 모델로 가지 않는다

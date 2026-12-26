@@ -50,7 +50,7 @@ export function createPurpose(h: PurposeHandlers) {
         at.kept = keyOf(value);
         h.saved(done.status);
       } catch (e) {
-        h.failed(`목적을 저장하지 못했습니다: ${e}`);
+        h.failed(`목적을 저장하지 못했습니다: ${String(e).replace(/^저장하지 못했습니다: /, "")}`);
         return false;
       }
     }

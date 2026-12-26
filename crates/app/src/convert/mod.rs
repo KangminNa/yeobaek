@@ -546,6 +546,7 @@ impl Session {
         if self.paper_info()? == *info {
             return Ok(());
         }
+        self.in_place()?;
         let text = serde_json::to_string_pretty(info).map_err(|e| e.to_string())?;
         write_atomically(&self.paper_path()?, &text)
     }
@@ -603,6 +604,7 @@ impl Session {
                 view.audit.changed
             ));
         }
+        self.in_place()?;
         let parent = match self.blocks_dir().strip_prefix(self.folder().join("블록")) {
             Ok(own) => self.folder().join("변환").join(own),
             Err(_) => self.folder().join("변환"),

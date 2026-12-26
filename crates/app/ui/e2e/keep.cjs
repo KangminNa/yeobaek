@@ -167,6 +167,16 @@ const tests = {
     const s = await t.state();
     assert.deepStrictEqual([s.files[A], s.notice], ['가 글. 다시.', '']);
   },
+  async '저장하지 못한 까닭을 밖에서 고치고 돌아오면 바로 저장한다'(t) {
+    await t.set({ saveFails: true });
+    await t.type(' 돌아옴.');
+    await t.page.keyboard.press('Control+s');
+    await t.page.waitForFunction(() => document.getElementById('saved').textContent === '저장 못 함');
+    assert.match(await t.page.getAttribute('#notice', 'title'), /디스크/);
+    await t.set({ saveFails: false });
+    await t.page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await t.page.waitForFunction(() => window.__app.files['/가.txt'] === '가 글. 돌아옴.', null, { timeout: 2000 });
+  },
   async '쉬지 않고 써도 30초에 한 번 저장한다'(t) {
     const end = Date.now() + 33000;
     for (let n = 0; Date.now() < end; n++) {

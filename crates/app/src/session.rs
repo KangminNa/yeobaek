@@ -156,7 +156,7 @@ impl Session {
     /// 글을 연다. 기록은 글 옆 `.yeobaek/<파일>.db`
     pub fn open(path: &Path) -> Result<(Self, String), String> {
         let raw = std::fs::read_to_string(path)
-            .map_err(|e| format!("글을 읽지 못했습니다 ({}): {e}", path.display()))?;
+            .map_err(|e| format!("{} ({})", io_why(&e), path.display()))?;
         // 편집기는 줄바꿈을 모두 \n 하나로 센다. 사본도 같아야 편집의 자리가 맞는다
         let text = raw.replace("\r\n", "\n").replace('\r', "\n");
         let db = db_path(path)?;
@@ -355,6 +355,7 @@ impl Session {
         values: &[(String, String)],
         clock: Clock,
     ) -> Result<(PurposeView, Status), String> {
+        self.in_place()?;
         let file = purpose_path(&self.path);
         // 여는 사이에 밖에서 적은 메모도 남게 지금 파일을 본다
         let old = std::fs::read_to_string(&file).unwrap_or_else(|_| self.purpose.raw.clone());
@@ -836,6 +837,7 @@ impl Session {
     /// 저장한다. 임시 파일에 쓰고 바꿔 끼워서, 중간에 꺼져도 원래 글이 남는다. 덮기 전의 글은 때가 되면 옛 판으로 남긴다.
     /// 파일에 썼으면 저장한 것이다: 그 뒤 기록이 실패해도 실패라고 하지 않고 `notice`로 알린다
     pub fn save(&mut self, text: &str, at_ms: u64) -> Result<Status, String> {
+        self.in_place()?;
         let outside = self.keep_version(text, at_ms)?;
         write_atomically(&self.path, text)?;
         self.on_disk = Some(blake3::hash(text.as_bytes()));
@@ -851,6 +853,25 @@ impl Session {
             _ => None,
         };
         Ok(status)
+    }
+
+    /// 글 폴더가 연 자리에 그대로 있는가. 앱 밖에서 이름을 바꾸거나 옮기면 쓸 곳이 없다.
+    /// 글 옆에 폴더를 만들기 전에도 본다: 옛 이름으로 폴더를 새로 만들면 글이 두 폴더로 갈라지고, 이름을 되돌릴 수도 없다
+    pub(crate) fn in_place(&self) -> Result<(), String> {
+        let folder = match self.path.parent() {
+            Some(p) if !p.as_os_str().is_empty() => p,
+            _ => return Ok(()),
+        };
+        if folder.is_dir() {
+            return Ok(());
+        }
+        Err(format!(
+            "저장하지 못했습니다: 글 폴더 \u{201c}{}\u{201d}이(가) 제자리에 없습니다. 이름과 자리를 되돌리면 저장합니다",
+            folder
+                .file_name()
+                .unwrap_or(folder.as_os_str())
+                .to_string_lossy()
+        ))
     }
 
     /// 파일의 글을 되살린 글로 바꾼 뒤([`crate::lost`]): 사본, 작성 출처, 기록을 맞춘다
@@ -1077,7 +1098,20 @@ pub(crate) fn write_atomically(path: &Path, text: &str) -> Result<(), String> {
     std::fs::File::create(&tmp)
         .and_then(|f| write_synced(f, text.as_bytes()))
         .and_then(|()| std::fs::rename(&tmp, path))
-        .map_err(|e| format!("저장하지 못했습니다: {e}"))
+        .map_err(|e| format!("저장하지 못했습니다: {}", io_why(&e)))
+}
+
+/// 파일을 읽고 쓰지 못한 까닭. 흔한 것만 우리말로, 나머지는 시스템이 준 말 그대로
+pub(crate) fn io_why(e: &std::io::Error) -> String {
+    use std::io::ErrorKind::*;
+    match e.kind() {
+        NotFound => "그 자리에 없습니다".into(),
+        PermissionDenied => "이 폴더에 쓰거나 읽을 권한이 없습니다".into(),
+        ReadOnlyFilesystem => "읽기만 되는 디스크입니다".into(),
+        StorageFull | QuotaExceeded => "디스크가 가득 찼습니다".into(),
+        InvalidData => "UTF-8로 된 글이 아닙니다".into(),
+        _ => e.to_string(),
+    }
 }
 
 fn write_synced(mut f: std::fs::File, bytes: &[u8]) -> std::io::Result<()> {
@@ -1185,6 +1219,59 @@ pub(crate) mod tests {
         assert_eq!(st.weight, 3.0);
         assert_eq!(s.store().event_count(kind::EDIT).unwrap(), 2);
         assert_eq!(s.store().event_count(kind::PARAGRAPH_DONE).unwrap(), 1);
+    }
+
+    /// 글을 연 채 폴더 이름을 바꾸면: 무엇을 할지 말하고, 옛 이름의 폴더를 새로 만들지 않고, 되돌리면 이어서 저장한다
+    #[test]
+    fn a_renamed_folder_says_what_to_do_and_saving_goes_on_after_it_is_back() {
+        let base = temp_dir("renamed");
+        let (old, new) = (base.join("첫 글"), base.join("새 이름"));
+        std::fs::create_dir(&old).unwrap();
+        let path = old.join("본문.txt");
+        std::fs::write(&path, "서론.").unwrap();
+        let (mut s, _) = Session::open(&path).unwrap();
+        std::fs::rename(&old, &new).unwrap();
+
+        // 기록은 이어진다(글은 여기에라도 남는다)
+        s.record(&[edit(1, 3, "", " 더 쓴 글.", Via::Type)], None)
+            .unwrap();
+        let text = s.tracker.doc().to_string();
+        let info = crate::convert::PaperInfo {
+            title_en: "x".into(),
+            ..Default::default()
+        };
+        for e in [
+            s.save(&text, 2).unwrap_err(),
+            s.save_purpose(PurposeKind::Essay, &[], clock(3))
+                .unwrap_err(),
+            s.save_paper_info(&info).unwrap_err(),
+        ] {
+            assert!(e.contains("“첫 글”") && e.contains("되돌리면"), "{e}");
+            assert!(!e.contains("os error"), "{e}");
+        }
+        assert!(!old.exists(), "옛 이름의 폴더를 새로 만들지 않는다");
+
+        std::fs::rename(&new, &old).unwrap();
+        s.save(&text, 4).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+
+        // 새 이름을 그대로 두고 그 자리에서 다시 열면, 저장하지 못한 글을 되살릴 수 있다
+        let n = text.encode_utf16().count();
+        s.record(&[edit(5, n, "", " 마저 쓴 글.", Via::Type)], None)
+            .unwrap();
+        std::fs::rename(&old, &new).unwrap();
+        s.leave(6).unwrap();
+        let (s2, _) = Session::open(&new.join("본문.txt")).unwrap();
+        assert_eq!(s2.lost_view().unwrap().unwrap().lost, " 마저 쓴 글.");
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn a_missing_file_is_told_in_words() {
+        let e = Session::open(Path::new("/없는 폴더/본문.txt"))
+            .err()
+            .unwrap();
+        assert_eq!(e, "그 자리에 없습니다 (/없는 폴더/본문.txt)");
     }
 
     /// 찾아 바꾼 말은 사람이 고른 말이다
