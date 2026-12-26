@@ -4,17 +4,20 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 
 use serde::Serialize;
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, State, WebviewWindow};
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 use yeobaek_core::card::Card;
 use yeobaek_core::edit::Edit;
 use yeobaek_core::now::Now;
 use yeobaek_core::purpose::PurposeKind;
+use yeobaek_library::root::{RealProbe, check_doc};
 
 use crate::block::BlockView;
 use crate::collect::Job;
 use crate::commands::auto::{add_from_library, spawn_collect, spawn_review, spawn_suggest};
 use crate::commands::library::spawn_reindex;
 use crate::convert;
+use crate::doc_place::{Place, copy, place};
 use crate::lost::LostView;
 use crate::predict::PredictView;
 use crate::review::ReviewView;
@@ -57,12 +60,47 @@ pub(crate) struct PurposeSaved {
     status: Status,
 }
 
+/// 글을 열 자리를 정한다. 동기화 폴더의 글이면 서재에 사본을 만들지 묻고, 만들면 사본의 경로를, 그만두면 없음을 준다
+#[tauri::command]
+pub(crate) async fn place_doc(
+    path: PathBuf,
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+) -> Result<Option<String>, String> {
+    let library = state.library.lock().map_err(|e| e.to_string())?.clone();
+    let ask = match place(&path, library.as_ref(), &RealProbe)? {
+        Place::Here => return Ok(Some(path.display().to_string())),
+        Place::Copy(ask) => ask,
+    };
+    let dialog = window
+        .dialog()
+        .message(ask)
+        .title("여백")
+        .kind(MessageDialogKind::Warning)
+        .buttons(MessageDialogButtons::OkCancelCustom(
+            "사본 만들어 열기".into(),
+            "취소".into(),
+        ))
+        .parent(&window);
+    let yes = tauri::async_runtime::spawn_blocking(move || dialog.blocking_show())
+        .await
+        .map_err(|e| e.to_string())?;
+    match library {
+        Some(lib) if yes => copy(&path, &lib).map(|p| Some(p.display().to_string())),
+        _ => Ok(None),
+    }
+}
+
+/// 글을 연다. 동기화 폴더의 글은 열지 않는다: 옆에 기록을 만드는 곳이 여기이므로, 화면이 [`place_doc`]을 거르더라도 막는다
 #[tauri::command]
 pub(crate) fn open_doc(
     path: PathBuf,
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<Opened, String> {
+    if let Err(at) = check_doc(&path, &RealProbe) {
+        return Err(format!("{at}의 글은 그 자리에서 열지 않습니다"));
+    }
     // 서재의 글과 자료가 앱 밖에서 바뀌었을 수 있다. 바뀐 파일만 다시 읽는다
     spawn_reindex(app);
     let c = clock();

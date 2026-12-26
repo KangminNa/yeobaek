@@ -512,18 +512,22 @@ fn new_folder(parent: &Path, name: &str) -> Result<PathBuf, String> {
     Err("변환 폴더가 너무 많습니다. 오래된 것을 지워 주세요".into())
 }
 
+/// 글의 제목: 서재의 글이면 폴더 이름, 아니면 파일 이름
+pub(crate) fn title_of(path: &Path) -> String {
+    let name = |p: &Path, whole: bool| {
+        let n = if whole { p.file_name() } else { p.file_stem() };
+        n.and_then(|s| s.to_str()).unwrap_or("").to_string()
+    };
+    match name(path, false) {
+        s if s == "본문" => path.parent().map(|p| name(p, true)).unwrap_or_default(),
+        s => s,
+    }
+}
+
 impl Session {
     /// 처음 제목: 서재의 글이면 폴더 이름, 아니면 파일 이름
     pub fn default_title(&self) -> String {
-        let path = self.path();
-        let name = |p: &Path, whole: bool| {
-            let n = if whole { p.file_name() } else { p.file_stem() };
-            n.and_then(|s| s.to_str()).unwrap_or("").to_string()
-        };
-        match name(path, false) {
-            s if s == "본문" => path.parent().map(|p| name(p, true)).unwrap_or_default(),
-            s => s,
-        }
+        title_of(self.path())
     }
 
     fn paper_path(&self) -> Result<PathBuf, String> {

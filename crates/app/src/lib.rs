@@ -5,6 +5,7 @@ pub mod block;
 pub mod collect;
 mod commands;
 pub mod convert;
+pub mod doc_place;
 pub mod feeds;
 mod library;
 pub mod lost;
@@ -31,7 +32,7 @@ use tauri::{Manager, RunEvent, WindowEvent};
 use yeobaek_brain::config;
 use yeobaek_brain::keys::OsKeychain;
 use yeobaek_brain::proxy::Role;
-use yeobaek_library::{Library, claude_code};
+use yeobaek_library::{Library, claude_code, root};
 
 use crate::collect::Collector;
 use crate::commands::auto::poll_feeds;
@@ -70,7 +71,11 @@ pub fn run() {
         .root
         .as_ref()
         .and_then(|r| r.is_dir().then(|| Library::init(r).ok()).flatten());
-    let import_on_start = config.import.claude_code && library.is_some();
+    // 서재를 고른 뒤 iCloud "데스크탑 및 문서"를 켰을 수 있다. 그러면 지난 대화를 더 넣지 않는다(글은 doc_place가 막는다)
+    let import_on_start = config.import.claude_code
+        && library
+            .as_ref()
+            .is_some_and(|l| root::check(l.root(), &root::RealProbe).is_ok());
     let has_library = library.is_some();
     let mut builder = tauri::Builder::default();
     if cfg!(target_os = "macos") {
@@ -158,6 +163,7 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            commands::doc::place_doc,
             commands::doc::open_doc,
             commands::doc::record_edits,
             commands::doc::resync,

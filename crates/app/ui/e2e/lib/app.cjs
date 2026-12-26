@@ -30,6 +30,8 @@ function fake() {
   window.confirm = () => { throw new Error('confirm()은 앱에서 쓸 수 없다. backend.askUnsaved를 쓴다'); };
   /** 저장하지 못했다고 물을 때 줄 답: retry, leave, stay */
   window.__answer = 'stay';
+  /** 글을 열 자리(동기화 폴더면 사본의 경로, 그만두면 null) */
+  window.__place = (path) => path;
   /** 앱에 온 부탁 전부: { cmd, args } */
   window.__calls = [];
   /** 앱이 화면에 보내는 알림 */
@@ -58,6 +60,7 @@ function fake() {
           if (cmd === 'plugin:event|listen') return listeners.push(args);
           if (cmd === 'initial_path') return null;
           if (cmd === 'ask_unsaved') return window.__answer;
+          if (cmd === 'place_doc') return window.__place(args.path);
           const out = await answer(cmd, args);
           // 글을 열면 늘 읽는 두 칸은 시험이 정하지 않으면 빈 답
           if (cmd === 'suggest_view' && !out?.items) return window.__fake.suggested({});

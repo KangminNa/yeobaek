@@ -360,7 +360,9 @@ async function openPath(path: string, before?: () => Promise<void>) {
     if (!(await leave(false))) return;
     if (opened && moved) places.set(docPath, view.state.selection.main.head);
     await before?.();
-    const doc = await backend.openDoc(path);
+    const place = before ? path : await backend.placeDoc(path);
+    if (place === null) return;
+    const doc = await backend.openDoc(place);
     convert.close(); // 앞 글의 변환 화면
     writer?.close();
     opened = true;

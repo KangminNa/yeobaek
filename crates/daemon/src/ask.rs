@@ -12,6 +12,7 @@ use yeobaek_brain::config;
 use yeobaek_brain::proxy::{Proxy, UsageSink};
 use yeobaek_brain::{AskRequest, ContextPart, Usage};
 use yeobaek_core::guard::ItemKind;
+use yeobaek_library::root;
 use yeobaek_store::{Store, UsageRow, kind};
 
 pub struct Args {
@@ -50,6 +51,10 @@ fn ask(args: Args) -> Result<ExitCode, String> {
                 body: req.draft.clone(),
             });
             req.purpose = read_purpose(file);
+            // 글 옆에 기록이 생긴다. 동기화 폴더면 클라우드로 올라간다
+            root::check_doc(file, &root::RealProbe).map_err(|at| {
+                format!("{at}의 글입니다. 옆에 기록을 남기지 않게, 서재로 복사한 뒤 물어 주세요")
+            })?;
             let store = open_store(&doc_db_path(file)?)?;
             req.pins = store.pins().map_err(|e| e.to_string())?;
             store

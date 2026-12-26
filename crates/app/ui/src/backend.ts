@@ -526,6 +526,8 @@ export const chooseLibrary = (path: string) => invoke<SetupView>("choose_library
 export const importSessions = () => invoke<Imported>("import_sessions");
 export const newDoc = (title: string) => invoke<string>("new_doc", { title });
 
+/** 이 글을 열 자리. 동기화 폴더의 글이면 앱이 서재에 사본을 만들지 묻고 사본의 경로를 준다. 그만두면 null */
+export const placeDoc = (path: string) => invoke<string | null>("place_doc", { path });
 export const openDoc = (path: string) => invoke<Opened>("open_doc", { path });
 /** path: 화면이 본 글. 그사이 다른 글이 열렸으면 앱이 거절한다 */
 export const recordEdits = (edits: Edit[], idle: boolean, path: string) =>

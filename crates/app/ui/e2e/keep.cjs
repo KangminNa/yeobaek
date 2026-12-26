@@ -197,6 +197,19 @@ const tests = {
     const s = await t.state();
     assert.deepStrictEqual([s.files[A], s.doc], ['가 글. 여기도.', '앞에.나 글. 이어서.']);
   },
+  async '동기화 폴더의 글은 서재의 사본을 열고, 그만두면 쓰던 글에 남는다'(t) {
+    await t.type(' 쓰던.');
+    await t.page.evaluate(() => (window.__place = () => null));
+    await t.open('/구름/나.txt');
+    let s = await t.state();
+    assert.deepStrictEqual([s.path, s.doc, s.files[A], s.notice], [A, '가 글. 쓰던.', '가 글. 쓰던.', '']);
+    await t.type(' 더.');
+    await t.page.evaluate(() => (window.__place = () => '/나.txt'));
+    await t.open('/구름/나.txt');
+    s = await t.state();
+    assert.deepStrictEqual([s.path, s.doc], ['/나.txt', '나 글.']);
+    assert.strictEqual(await t.page.textContent('#title'), '/나.txt');
+  },
   async '밖에서 고친 글을 옛 판으로 남겼다고 알린다'(t) {
     await t.set({ notice: '앱 밖에서 고친 글을 덮었습니다. 덮기 전 글: .yeobaek/판/본문' });
     await t.type(' x.');

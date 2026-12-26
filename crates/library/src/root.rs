@@ -144,6 +144,27 @@ pub fn check(path: &Path, probe: &dyn Probe) -> Result<PathBuf, Refusal> {
     Ok(path)
 }
 
+/// 이 글 옆에 기록을 둬도 되나. 안 되면 어떤 곳인지("iCloud Drive 동기화 폴더").
+/// 서재가 아니어도 되므로 홈 바로 아래의 글은 그대로 둔다. 글이나 폴더가 다른 곳을 가리키는 링크면 가리킨 곳도 본다
+pub fn check_doc(file: &Path, probe: &dyn Probe) -> Result<(), String> {
+    let file = std::path::absolute(file).map_err(|e| e.to_string())?;
+    let mut at = vec![file.clone()];
+    // Windows의 canonicalize는 `\\?\C:\...`를 돌려줘 공유 폴더로 잘못 본다
+    if cfg!(unix)
+        && let Ok(real) = file.canonicalize()
+    {
+        at.push(real);
+    }
+    for folder in at.iter().filter_map(|f| f.parent()) {
+        match check(folder, probe) {
+            Err(Refusal::Synced(what)) => return Err(format!("{what} 동기화 폴더")),
+            Err(Refusal::Network(fs)) => return Err(format!("네트워크 드라이브({fs})")),
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 fn synced_under_home(path: &Path, home: &Path, probe: &dyn Probe) -> Result<(), Refusal> {
     let Ok(rel) = path.strip_prefix(home) else {
         return Ok(());
@@ -449,6 +470,40 @@ mod tests {
         ] {
             assert!(r.to_string().contains("골라 주세요"), "{r}");
         }
+    }
+
+    #[test]
+    fn docs_beside_synced_files_are_noticed() {
+        let mut f = Fake::new()
+            .dir("/Users/me/Library/Mobile Documents/com~apple~CloudDocs/Desktop")
+            .dir("/Volumes/nas");
+        f.mounts.push(("/Volumes/nas".into(), "smbfs".into()));
+        let at = |p: &str| check_doc(Path::new(p), &f);
+        assert_eq!(
+            at("/Users/me/Documents/초고.txt").unwrap_err(),
+            "iCloud(데스크탑 및 문서) 동기화 폴더"
+        );
+        assert_eq!(
+            at("/Volumes/nas/초고.txt").unwrap_err(),
+            "네트워크 드라이브(smbfs)"
+        );
+        assert_eq!(at("/Users/me/초고.txt"), Ok(()), "홈 바로 아래 글은 된다");
+        assert_eq!(at("/Users/me/여백/글/첫 글/본문.txt"), Ok(()));
+    }
+
+    /// 로컬처럼 보여도 동기화 폴더를 가리키는 링크면 거기에 기록이 생긴다
+    #[cfg(unix)]
+    #[test]
+    fn links_into_synced_folders_are_followed() {
+        let base = std::env::temp_dir().join(format!("yeobaek-link-{}", std::process::id()));
+        std::fs::create_dir_all(base.join("구름")).unwrap();
+        let base = base.canonicalize().unwrap();
+        std::fs::write(base.join("구름/초고.txt"), "글").unwrap();
+        std::os::unix::fs::symlink(base.join("구름"), base.join("글")).unwrap();
+        let mut f = Fake::new().dir(base.join("구름").to_str().unwrap());
+        f.mounts.push((base.join("구름"), "smbfs".into()));
+        assert!(check_doc(&base.join("글/초고.txt"), &f).is_err());
+        std::fs::remove_dir_all(&base).unwrap();
     }
 
     #[test]
