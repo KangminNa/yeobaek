@@ -26,12 +26,40 @@ pub(super) fn md(s: &str, first: bool) -> String {
     out
 }
 
+/// `[글](주소)`. 주소에 괄호나 표시 글자가 있으면 `<…>`로 감싼다
+fn md_link(t: &str, u: &str) -> String {
+    let t = md(t, false);
+    if !u.contains(['(', ')', '\\', '&', '*', '_']) {
+        return format!("[{t}]({u})");
+    }
+    // `&copy;`처럼 읽히는 것만 막는다
+    let mut to = String::new();
+    for (i, part) in u.replace('\\', "\\\\").split('&').enumerate() {
+        let entity = part.split_once(';').is_some_and(|(n, _)| {
+            !n.is_empty() && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '#')
+        });
+        if i > 0 {
+            to.push_str(if entity { "\\&" } else { "&" });
+        }
+        to.push_str(part);
+    }
+    format!("[{t}](<{to}>)")
+}
+
+/// 코드 안의 울타리보다 길게 감싼다
+fn md_code(lang: &str, code: &str) -> String {
+    let run = |l: &str| l.trim_start().bytes().take_while(|b| *b == b'`').count();
+    let fence = "`".repeat(code.lines().map(run).max().unwrap_or(0).max(2) + 1);
+    format!("{fence}{lang}\n{code}\n{fence}")
+}
+
 pub(super) fn md_line(line: &[Inline]) -> String {
     let mut out = String::new();
     for i in line {
         match i {
             Inline::Text(t) => out.push_str(&md(t, out.is_empty())),
             Inline::Url(u) => out.push_str(&format!("<{u}>")),
+            Inline::Link(t, u) => out.push_str(&md_link(t, u)),
             Inline::Cite(n) => out.push_str(&md(&cite_text(n), false)),
         }
     }
@@ -43,6 +71,7 @@ pub(super) fn md_linked(s: &str, first: bool) -> String {
     for x in doc::spans(s) {
         match x {
             Span::Url(u) => out.push_str(&format!("<{u}>")),
+            Span::Link(t, u) => out.push_str(&md_link(&t, &u)),
             Span::Text(t) => out.push_str(&md(&t, first && out.is_empty())),
             Span::Cite(raw, _) => out.push_str(&md(&raw, false)),
         }
@@ -84,6 +113,7 @@ pub(super) fn markdown(title: &str, out: &[Out], src: impl Fn(usize) -> String) 
                     .collect::<Vec<_>>()
                     .join("\n"),
             ),
+            Out::Code(lang, code) => m.push(md_code(lang, code)),
             Out::Figure(f) => {
                 if let Some(p) = f.picture {
                     m.push(format!("![{}]({})", md(&f.alt, false), src(p)));

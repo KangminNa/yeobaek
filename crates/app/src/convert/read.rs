@@ -55,6 +55,7 @@ pub(super) struct Refs<'a> {
     order: Vec<String>,
     cited: BTreeSet<usize>,
     renumbered: usize,
+    links: usize,
     /// 맞는 출처가 없는 표시: 적은 그대로, 번호, 그 줄
     unknown: Vec<(String, Vec<usize>, String)>,
     /// 앱이 넣은 글과 손으로 쓴 글이 섞인 덩이
@@ -84,6 +85,7 @@ impl<'a> Refs<'a> {
             order: vec![],
             cited: BTreeSet::new(),
             renumbered: 0,
+            links: 0,
             unknown: vec![],
             mixed: mixed(text, lines, made),
             guessed: vec![],
@@ -157,6 +159,10 @@ impl<'a> Refs<'a> {
             .map(|s| match s {
                 Span::Text(t) => Inline::Text(t),
                 Span::Url(u) => Inline::Url(u),
+                Span::Link(t, u) => {
+                    self.links += 1;
+                    Inline::Link(t, u)
+                }
                 Span::Cite(raw, ns) => {
                     let found: Option<Vec<(usize, String)>> = ns
                         .iter()
@@ -270,6 +276,7 @@ pub(super) fn build(
         wrong: vec![],
     };
     let (mut headings, mut lists, mut figures, mut tables, mut quotes) = (0, 0, 0, 0, 0);
+    let mut codes = 0;
     let mut own_sources = false;
     for (at, (_, p)) in lines.iter().enumerate() {
         match p {
@@ -285,6 +292,10 @@ pub(super) fn build(
                 lists += 1;
                 b.out
                     .push(Out::List(items.iter().map(|l| refs.line(at, l)).collect()));
+            }
+            Part::Code(lang, lines) => {
+                codes += 1;
+                b.out.push(Out::Code(lang.clone(), lines.join("\n")));
             }
             Part::Refs { .. } => {}
             Part::Block(id) => {
@@ -401,6 +412,21 @@ pub(super) fn build(
         lists,
         format!("\"- \"로 적은 목록 {lists}개를 목록으로"),
     );
+    count(
+        &mut b.changes,
+        codes,
+        format!("```로 감싼 코드 {codes}개를 코드 상자로"),
+    );
+    let links = refs.links;
+    count(
+        &mut b.changes,
+        links,
+        format!("\"[글](주소)\"로 적은 링크 {links}개를 글에 걸었습니다"),
+    );
+    if links > 0 && !format.is_blog() {
+        b.before
+            .push("링크의 주소는 눌러야 보입니다. 종이로 낼 글이면 주소를 글에 적으세요".into());
+    }
     let made = [(figures, "그림"), (tables, "표"), (quotes, "인용")]
         .iter()
         .filter(|(n, _)| *n > 0)

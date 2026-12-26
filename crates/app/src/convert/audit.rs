@@ -10,6 +10,137 @@ use yeobaek_core::text::{one_line, sentences};
 use super::read::cited_spans;
 use super::{Audit, Out, short};
 
+/// 원문의 줄. 코드의 줄에서는 `[1]`도 `[글](주소)`도 글자 그대로다
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct Line {
+    pub text: String,
+    pub code: bool,
+}
+
+impl Line {
+    fn pattern(&self, top: usize, chars: fn(&str) -> Vec<char>) -> Pattern {
+        if self.code {
+            vec![Some(chars(&self.text))]
+        } else {
+            pattern(&self.text, top, chars)
+        }
+    }
+}
+
+/// 줄끼리 견주어서는 보이지 않는 것: 걸린 주소와, 코드의 빈칸
+pub(super) struct Marks {
+    links: Vec<String>,
+    code: Vec<String>,
+}
+
+impl Marks {
+    pub(super) fn of(text: &str) -> Self {
+        let rows: Vec<&str> = text.lines().collect();
+        let fences = doc::code_fences(text);
+        let code = fences.iter().map(|(a, b)| rows[a + 1..*b].join("\n"));
+        let outside = |i: &usize| !fences.iter().any(|(a, b)| (a..=b).contains(&i));
+        let links = (0..rows.len())
+            .filter(outside)
+            .flat_map(|i| doc::spans(rows[i]))
+            .filter_map(|s| match s {
+                Span::Link(_, u) => Some(u),
+                _ => None,
+            });
+        Self {
+            links: links.collect(),
+            code: code.collect(),
+        }
+    }
+
+    pub(super) fn check_html(&self, html: &str, a: &mut Audit) {
+        let cut = |from: &str, to: &str| -> Vec<String> {
+            let each = html.split(from).skip(1);
+            let each = each.filter_map(|p| p.split_once(to));
+            each.map(|(p, _)| p.to_string()).collect()
+        };
+        let links = cut("<a href=\"", "\"");
+        let links: Vec<String> = links.iter().map(|l| unescape(l)).collect();
+        self.check_links(&links, a);
+        let code = cut("<pre><code", "</code></pre>");
+        let code: Vec<String> = code
+            .iter()
+            .filter_map(|c| c.split_once('>'))
+            .map(|(_, c)| unescape(c.strip_suffix('\n').unwrap_or(c)))
+            .collect();
+        self.check_code(&code, a);
+    }
+
+    pub(super) fn check_links(&self, found: &[String], a: &mut Audit) {
+        let found: HashSet<Vec<u8>> = found.iter().map(|u| unpercent(u)).collect();
+        for u in self.links.iter().filter(|u| !found.contains(&unpercent(u))) {
+            a.changed += 1;
+            a.examples
+                .push(format!("링크의 주소가 빠졌습니다: {}", short(u)));
+        }
+    }
+
+    pub(super) fn check_code(&self, found: &[String], a: &mut Audit) {
+        // Word는 제어 글자를 담지 못한다
+        let kept = |s: &String| -> String {
+            let space = |c: char| {
+                if c.is_control() && c.is_whitespace() && !"\t\n".contains(c) {
+                    ' '
+                } else {
+                    c
+                }
+            };
+            s.chars().map(space).filter(|c| !is_hidden(*c)).collect()
+        };
+        if !self.code.iter().map(kept).eq(found.iter().map(kept)) {
+            a.changed += 1;
+            a.examples.push("코드의 빈칸이나 줄이 달라졌습니다".into());
+        }
+    }
+}
+
+/// `%ED%95`와 `한`은 같은 주소다
+fn unpercent(u: &str) -> Vec<u8> {
+    let b = u.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        let hex = b
+            .get(i + 1..i + 3)
+            .filter(|h| b[i] == b'%' && h.iter().all(u8::is_ascii_hexdigit));
+        let code = hex.and_then(|h| u8::from_str_radix(std::str::from_utf8(h).ok()?, 16).ok());
+        out.push(code.unwrap_or(b[i]));
+        i += if code.is_some() { 3 } else { 1 };
+    }
+    out
+}
+
+pub(super) fn unescape(s: &str) -> String {
+    s.replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&#x27;", "'")
+        .replace("&amp;", "&")
+}
+
+/// 글로만 붙여 넣을 때의 것. 코드는 줄과 빈칸을 지킨다
+pub(super) fn plain_text(html: &str) -> String {
+    let mut out: Vec<String> = Vec::new();
+    for (i, part) in html.split("<pre>").enumerate() {
+        let (code, rest) = part
+            .split_once("</pre>")
+            .filter(|_| i > 0)
+            .unwrap_or(("", part));
+        if let Some((_, c)) = code.split_once('>') {
+            out.push(unescape(
+                c.trim_end_matches("</code>").trim_end_matches('\n'),
+            ));
+        }
+        out.extend(visible_lines(rest));
+    }
+    out.join("\n\n")
+}
+
 /// HTML을 보이는 글의 줄로. 만든 코드와 따로, 태그를 떼고 글자를 푼다
 pub(super) fn visible_lines(html: &str) -> Vec<String> {
     const INLINE: &[&str] = &["a", "em", "strong", "code", "del"];
@@ -23,8 +154,17 @@ pub(super) fn visible_lines(html: &str) -> Vec<String> {
 pub(super) fn text_lines(body: &str, breaks: impl Fn(&str) -> bool) -> Vec<String> {
     let mut text = String::new();
     let mut rest = body;
+    let mut code = false;
+    // 줄바꿈은 코드 안에서만 뜻이 있다
+    let seen = |t: &str, code: bool| {
+        if code {
+            t.to_string()
+        } else {
+            t.replace('\n', " ")
+        }
+    };
     while let Some(open) = rest.find('<') {
-        text.push_str(&rest[..open].replace('\n', " "));
+        text.push_str(&seen(&rest[..open], code));
         let Some(close) = rest[open..].find('>') else {
             break;
         };
@@ -33,22 +173,20 @@ pub(super) fn text_lines(body: &str, breaks: impl Fn(&str) -> bool) -> Vec<Strin
             .split(' ')
             .next()
             .unwrap_or("");
+        match name {
+            "pre" => code = true,
+            "/pre" => code = false,
+            "w:tab" => text.push(' '),
+            _ => {}
+        }
         if breaks(name) {
             text.push('\n');
         }
         rest = &rest[open + close + 1..];
     }
-    text.push_str(&rest.replace('\n', " "));
+    text.push_str(&seen(rest, code));
     text.lines()
-        .map(|l| {
-            let l = l
-                .replace("&lt;", "<")
-                .replace("&gt;", ">")
-                .replace("&quot;", "\"")
-                .replace("&#39;", "'")
-                .replace("&amp;", "&");
-            one_line(&l)
-        })
+        .map(|l| one_line(&unescape(l)))
         .filter(|l| !l.is_empty())
         .collect()
 }
@@ -62,7 +200,7 @@ pub(super) fn is_hidden(c: char) -> bool {
 
 /// 원문에서 결과에 그대로 있어야 할 줄. 구조로 읽은 것([`doc::parse`])과 따로 원문 줄에서 바로 뽑는다:
 /// 자리 줄과, 출처로 나간 줄만 뺀다
-pub(super) fn own_lines(text: &str, parts: &[Part]) -> Vec<String> {
+pub(super) fn own_lines(text: &str, parts: &[Part]) -> Vec<Line> {
     // `[01]`과 `[1]`은 같은 번호다
     let plain = |l: &str| match doc::numbered(l) {
         Some((n, t)) => format!("[{n}] {}", one_line(&t)),
@@ -76,9 +214,22 @@ pub(super) fn own_lines(text: &str, parts: &[Part]) -> Vec<String> {
         }
     }
     let mut listed = listed.into_iter().peekable();
+    let mut fences = doc::code_fences(text).into_iter().peekable();
     text.lines()
-        .filter(|l| !l.trim().is_empty() && doc::marker_id(l.trim_end()).is_none())
-        .filter_map(|l| {
+        .enumerate()
+        .filter(|(_, l)| !l.trim().is_empty())
+        .filter_map(|(i, l)| {
+            while fences.next_if(|(_, close)| *close < i).is_some() {}
+            if let Some((open, close)) = fences.peek().filter(|(open, _)| *open <= i) {
+                let inside = i != *open && i != *close;
+                return inside.then(|| Line {
+                    text: one_line(l),
+                    code: true,
+                });
+            }
+            if doc::marker_id(l.trim_end()).is_some() {
+                return None;
+            }
             let bare = doc::heading(l.trim_end())
                 .map(|(_, t)| t)
                 .or_else(|| doc::list_item(l.trim_end()))
@@ -86,7 +237,10 @@ pub(super) fn own_lines(text: &str, parts: &[Part]) -> Vec<String> {
             if listed.next_if(|x| *x == plain(bare)).is_some() {
                 return None;
             }
-            Some(one_line(bare))
+            Some(Line {
+                text: one_line(bare),
+                code: false,
+            })
         })
         .collect()
 }
@@ -110,17 +264,23 @@ pub(super) fn added_lines(title: &str, out: &[Out], numbered: bool, bullets: boo
                 if !f.caption_first {
                     v.extend(f.caption.clone());
                 }
-                v.extend(f.source.clone());
+                v.extend(f.source.as_deref().map(doc::shown));
             }
             Out::Refs(t, items) => {
                 v.push(t.clone());
-                v.extend(items.iter().enumerate().map(|(i, t)| {
-                    if numbered {
-                        format!("[{}] {t}", i + 1)
-                    } else {
-                        t.clone()
-                    }
-                }));
+                v.extend(
+                    items
+                        .iter()
+                        .map(|t| doc::shown(t))
+                        .enumerate()
+                        .map(|(i, t)| {
+                            if numbered {
+                                format!("[{}] {t}", i + 1)
+                            } else {
+                                t
+                            }
+                        }),
+                );
             }
             Out::List(items) if bullets => v.extend(items.iter().map(|_| "•".to_string())),
             _ => {}
@@ -130,6 +290,12 @@ pub(super) fn added_lines(title: &str, out: &[Out], numbered: bool, bullets: boo
         .map(|s| one_line(s))
         .filter(|s| !seen(s).is_empty())
         .collect()
+}
+
+/// 본문의 문장 수. 코드는 세지 않는다
+fn words(own: &[Line]) -> usize {
+    let text = own.iter().filter(|l| !l.code);
+    text.map(|l| count(&l.text)).sum()
 }
 
 pub(super) fn count(line: &str) -> usize {
@@ -154,14 +320,14 @@ pub(super) fn solid(t: &str) -> Vec<char> {
     out
 }
 
-/// 찾을 한 줄: 글자와, 새 번호로 바뀐 자리(`None`). 앱이 더한 줄은 `top`을 0으로 하여 글자 그대로 찾는다
+/// 찾을 한 줄: 글자와, 새 번호로 바뀐 자리(`None`)
 pub(super) type Pattern = Vec<Option<Vec<char>>>;
 
 pub(super) fn pattern(line: &str, top: usize, chars: fn(&str) -> Vec<char>) -> Pattern {
     cited_spans(line, top)
         .into_iter()
         .map(|s| match s {
-            Span::Text(t) | Span::Url(t) => Some(chars(&t)),
+            Span::Text(t) | Span::Url(t) | Span::Link(t, _) => Some(chars(&t)),
             Span::Cite(..) => None,
         })
         .collect()
@@ -221,7 +387,7 @@ pub(super) fn follow(stream: &[char], at: usize, line: &[Option<Vec<char>>]) -> 
 /// PDF에서 뽑은 글을 원문과 견준다. 줄과 띄어쓰기는 쪽의 폭에 따라 달라지므로, 빈 곳을 뺀 글자가 처음부터 끝까지
 /// 원문의 줄과 앱이 더한 줄로 차례대로 남김없이 이어지는지 본다. `numbered`면 쪽마다 끝에서 쪽 번호를 하나 뺀다
 pub(super) fn audit_stream(
-    own: &[String],
+    own: &[Line],
     top: usize,
     added: &[String],
     pages: &[String],
@@ -252,10 +418,10 @@ pub(super) fn audit_stream(
         }
         stream.extend(p);
     }
-    let lines: Vec<_> = own.iter().map(|l| pattern(l, top, solid)).collect();
-    let extra: Vec<_> = added.iter().map(|l| pattern(l, 0, solid)).collect();
+    let lines: Vec<_> = own.iter().map(|l| l.pattern(top, solid)).collect();
+    let extra: Vec<_> = added.iter().map(|l| vec![Some(solid(l))]).collect();
     let mut a = Audit {
-        sentences: own.iter().map(|l| count(l)).sum(),
+        sentences: words(own),
         ..Default::default()
     };
     // 원문의 줄과 더한 줄의 머리가 같을 수 있어 갈림길을 모두 따라간다
@@ -288,8 +454,8 @@ pub(super) fn audit_stream(
         };
         let mut at = starts.get(&first).into_iter().flatten();
         if !at.any(|at| !follow(&stream, *at, t).is_empty()) {
-            a.changed += count(line);
-            a.examples.push(short(line));
+            a.changed += count(&line.text);
+            a.examples.push(short(&line.text));
         }
     }
     a.examples.truncate(5);
@@ -302,9 +468,9 @@ pub(super) fn audit_stream(
 }
 
 /// 결과를 다시 읽어 원문과 한 줄씩 견준다
-pub(super) fn audit(own: &[String], top: usize, added: &[String], result: &[String]) -> Audit {
+pub(super) fn audit(own: &[Line], top: usize, added: &[String], result: &[String]) -> Audit {
     let mut a = Audit {
-        sentences: own.iter().map(|l| count(l)).sum(),
+        sentences: words(own),
         ..Default::default()
     };
     let chars = |l: &str| l.chars().collect::<Vec<char>>();
@@ -314,8 +480,17 @@ pub(super) fn audit(own: &[String], top: usize, added: &[String], result: &[Stri
             .filter(|l| !l.is_empty())
             .collect()
     };
-    let (own, added, result) = (lines(own), lines(added), lines(result));
-    let own_p: Vec<Pattern> = own.iter().map(|l| pattern(l, top, chars)).collect();
+    let (added, result) = (lines(added), lines(result));
+    let own: Vec<Line> = own
+        .iter()
+        .map(|l| Line {
+            text: seen(&l.text),
+            code: l.code,
+        })
+        .filter(|l| !l.text.is_empty())
+        .collect();
+    let own_p: Vec<Pattern> = own.iter().map(|l| l.pattern(top, chars)).collect();
+    let own: Vec<String> = own.into_iter().map(|l| l.text).collect();
     let result_c: Vec<Vec<char>> = result.iter().map(|l| chars(l)).collect();
     let fits = |i: usize, r: usize| {
         i < own.len() && follow(&result_c[r], 0, &own_p[i]).contains(&result_c[r].len())

@@ -87,7 +87,7 @@ const UNNUMBERED: &[&str] = &[
 fn plain(l: &[Inline]) -> String {
     l.iter()
         .map(|i| match i {
-            Inline::Text(t) | Inline::Url(t) => t.clone(),
+            Inline::Text(t) | Inline::Url(t) | Inline::Link(t, _) => t.clone(),
             Inline::Cite(n) => super::html::cite_text(n),
         })
         .collect()
@@ -297,6 +297,7 @@ pub fn front(format: Format, title: &str, info: &PaperInfo, abs: Option<&Abstrac
             look.set = KCC.into();
             look.width = 93.0;
             (look.caption, look.source, look.refs) = ("10pt", "9.5pt", "10pt");
+            look.code = 8.0;
             let mut top = format!("#text(size: 16pt, weight: \"bold\")[{}]\n\n", say(title));
             // 심사용은 저자 자리를 비워 둔다(양식과 같게)
             let who = |lines: Vec<String>, gap: &str, say: &mut dyn FnMut(&str) -> String| {
@@ -362,6 +363,7 @@ pub fn front(format: Format, title: &str, info: &PaperInfo, abs: Option<&Abstrac
             } else {
                 (SERIF_EN, "24pt", "regular")
             };
+            look.code = 7.5;
             let mut top = format!(
                 "#text(font: {font}, size: {size}, weight: \"{weight}\")[{}]\n\n#v(3mm)\n",
                 say(or(&info.title_en, title))

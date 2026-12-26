@@ -161,6 +161,11 @@ fn messy(seed: u64, rounds: usize) -> Vec<String> {
         "_",
         "`",
         "``",
+        "\n```\n",
+        "\n```\n",
+        "\n````rust\n",
+        "](https://a.kr/x_(y)&copy;?a=1&b=*)",
+        "[글](https://b.kr/한글)",
         "#",
         "# ",
         "- ",
@@ -395,9 +400,7 @@ fn paper_formats_keep_every_sentence() {
 
 #[test]
 fn stream_audit_catches_changes() {
-    let own: Vec<String> = ["첫 문장이다[1, 2]. 둘째다.", "가 나", "셋째 1"]
-        .map(String::from)
-        .into();
+    let own = own_lines("첫 문장이다[1, 2]. 둘째다.\n가 나\n셋째 1", &[]);
     let added: Vec<String> = ["가", "•", "[1] 출처 12"].map(String::from).into();
     let run = |pages: &[&str]| {
         let pages: Vec<String> = pages.iter().map(|p| p.to_string()).collect();
@@ -707,7 +710,7 @@ fn brackets_without_a_source_stay_as_written() {
     }
     // 검사도 이런 대괄호를 봐주지 않는다
     let own = own_lines(&listed, &doc::parse(&listed));
-    let bad = [own[0].replace("[2019-2023]", "[2019, 2020]")];
+    let bad = [own[0].text.replace("[2019-2023]", "[2019, 2020]")];
     assert_ne!(audit(&own, 2, &[], &bad).changed, 0);
 }
 
@@ -759,12 +762,97 @@ fn ordinary_texts_are_not_blocked() {
     }
 }
 
+const CODE: &str = "글이다[1]. [안내 (둘째)](https://ko.wikipedia.org/wiki/나무_(식물)?a=1&b=2)를 보라.\n\n\
+```python\ndef f(x):\n\tif x[1] < 2 && \"a\":  # [글](https://no.kr)\n\n        return '**x**'  \n# 제목 아님\n- 목록 아님\n[[블록 1]]\n```\n\
+바로 이은 글. [같은 글](https://a.kr).\n\n[1] [책](https://b.kr/1), 12쪽\n[2] 나, https://b.kr/2";
+
+#[test]
+fn code_and_links_look_like_code_and_links() {
+    for f in EVERY {
+        let v = made(CODE, f);
+        assert_eq!(
+            v.audit.changed, 0,
+            "{f:?} {:?}\n{}",
+            v.audit.examples, v.source
+        );
+        assert!(
+            v.changes.iter().any(|c| c.contains("코드 1개")),
+            "{:?}",
+            v.changes
+        );
+        assert!(
+            v.changes.iter().any(|c| c.contains("링크 2개")),
+            "{:?}",
+            v.changes
+        );
+    }
+    let v = made(CODE, Format::Html);
+    let body = "def f(x):\n\tif x[1] < 2 && \"a\":  # [글](https://no.kr)\n\n        return '**x**'  \n# 제목 아님\n- 목록 아님\n[[블록 1]]";
+    let code = format!(
+        "<pre><code class=\"language-python\">{}\n</code></pre>",
+        self::html::esc(body)
+    );
+    assert!(v.source.contains(&code), "{}", v.source);
+    assert!(v.source.contains(
+        "<a href=\"https://ko.wikipedia.org/wiki/나무_(식물)?a=1&amp;b=2\">안내 (둘째)</a>를"
+    ));
+    assert!(
+        v.source
+            .contains("<li><a href=\"https://b.kr/1\">책</a>, 12쪽</li>")
+    );
+    assert!(
+        v.plain.contains(body),
+        "글로 붙여도 코드의 빈칸이 남는다: {}",
+        v.plain
+    );
+    let m = made(CODE, Format::Markdown).source;
+    assert!(m.contains(&format!("```python\n{body}\n```")), "{m}");
+    assert!(m.contains("[같은 글](https://a.kr)."), "{m}");
+    // 울타리를 담은 코드는 더 길게 감싼다
+    let m = made("````\n```\n가\n```\n````", Format::Markdown).source;
+    assert!(m.contains("````\n```\n가\n```\n````"), "{m}");
+}
+
+/// 줄끼리 견주어서는 안 보이는 것도 잡는가
+#[test]
+fn lost_addresses_and_spaces_in_code_are_caught() {
+    let good = made(CODE, Format::Html).source;
+    let run = |h: &str| {
+        let mut a = Audit::default();
+        audit::Marks::of(CODE).check_html(h, &mut a);
+        a.changed
+    };
+    assert_eq!(run(&good), 0);
+    for (from, to) in [
+        ("href=\"https://a.kr\"", "href=\"https://b.kr\""),
+        ("\tif", " if"),
+        ("**x**", "**y**"),
+        ("no.kr)\n\n", "no.kr)\n"),
+        ("        return", "    return"),
+    ] {
+        let bad = good.replace(from, to);
+        assert_ne!(bad, good, "{from}");
+        assert_eq!(run(&bad), 1, "{from}");
+    }
+}
+
+/// 긴 코드 줄은 단 밖으로 나가지 않는다
+#[test]
+fn long_code_stays_inside_the_column() {
+    let long = format!(
+        "```\n{}\n    {}\n{}\n```",
+        "x".repeat(300),
+        "ab cd ".repeat(40),
+        "가나".repeat(80)
+    );
+    for f in [Format::Pdf, Format::Acm, Format::Ieee, Format::Kcc] {
+        assert_eq!(made(&long, f).audit.changed, 0, "{f:?}");
+    }
+}
+
 #[test]
 fn a_failed_check_is_quick() {
-    let own: Vec<String> = (0..60)
-        .flat_map(|_| ["\u{200b}".into(), "항목".into(), "글.".into()])
-        .chain(["없는 글".into()])
-        .collect();
+    let own = own_lines(&("\u{200b}\n항목\n글.\n".repeat(60) + "없는 글"), &[]);
     let added = vec!["•".to_string(); 60];
     let page = ["• 항목 글. ".repeat(60)];
     let t = std::time::Instant::now();

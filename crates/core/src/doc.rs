@@ -1,6 +1,7 @@
 //! 본문(글자 그대로의 txt)을 형식으로 바꾸기 위한 구조로 읽는다. 변환(11-4)이 쓴다.
 //!
-//! 사용자가 분명히 표시한 것만 구조로 본다: `# 제목`(셋까지), `- 목록`, 블록 자리 줄, `[1] 제목, 주소`가 이어진 출처 목록.
+//! 사용자가 분명히 표시한 것만 구조로 본다: `# 제목`(셋까지), `- 목록`, 블록 자리 줄, `[1] 제목, 주소`가 이어진 출처 목록,
+//! 울타리(```)로 감싼 코드, `[글](주소)`.
 //! "1. 서론" 같은 줄이나 `**굵게**`는 짐작하지 않고 글자 그대로 둔다. 문장은 어디서도 고치지 않는다.
 
 /// 출처 목록 바로 위에 있으면 목록의 제목으로 보는 말
@@ -20,6 +21,8 @@ pub enum Part {
     /// 문단. 줄바꿈은 줄로 나뉜 채 남는다
     Para(Vec<String>),
     List(Vec<String>),
+    /// 울타리로 감싼 코드: 언어 이름(없으면 빈 글)과 적은 그대로의 줄
+    Code(String, Vec<String>),
     /// 블록 자리 줄의 번호
     Block(i64),
     Refs {
@@ -38,6 +41,8 @@ pub enum Span {
     /// 적은 그대로와, 읽은 번호
     Cite(String, Vec<usize>),
     Url(String),
+    /// `[글](주소)`
+    Link(String, String),
 }
 
 /// 블록 자리 줄이면 블록 번호
@@ -138,12 +143,60 @@ pub fn parse(doc: &str) -> Vec<Part> {
     parse_lines(doc).into_iter().map(|(_, p)| p).collect()
 }
 
+/// 울타리를 여는 줄이면 길이와 언어 이름. 이름이 한 낱말이 아니면("```이건 그냥 글") 울타리가 아니다
+fn fence(line: &str) -> Option<(usize, &str)> {
+    let n = line.bytes().take_while(|b| *b == b'`').count();
+    let lang = line[n..].trim();
+    let named = lang.len() <= 30
+        && lang
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"+-#._,".contains(&b));
+    (n >= 3 && named).then_some((n, lang))
+}
+
+/// 코드가 있는 곳: 여는 줄과 닫는 줄(0부터). 닫지 않은 울타리는 코드가 아니다(뒤의 글을 모두 삼키지 않게)
+pub fn code_fences(doc: &str) -> Vec<(usize, usize)> {
+    let lines: Vec<&str> = doc.lines().collect();
+    let mut out = Vec::new();
+    // 같은 길이로 닫는 줄을 못 찾았으면 뒤에서도 없다. 다시 찾지 않는다
+    let mut open_at_least = usize::MAX;
+    let mut i = 0;
+    while i < lines.len() {
+        if let Some((n, _)) = fence(lines[i])
+            && n < open_at_least
+        {
+            let closes = |l: &&str| fence(l).is_some_and(|(m, lang)| m >= n && lang.is_empty());
+            match lines[i + 1..].iter().position(closes) {
+                Some(k) => {
+                    out.push((i, i + 1 + k));
+                    i += 1 + k;
+                }
+                None => open_at_least = n,
+            }
+        }
+        i += 1;
+    }
+    out
+}
+
 /// 덩이마다 시작한 줄(0부터)과 함께
 pub fn parse_lines(doc: &str) -> Vec<(usize, Part)> {
     let mut out = Vec::new();
     let mut chunk: Vec<&str> = Vec::new();
     let mut n = 0;
-    for line in doc.lines() {
+    let mut fences = code_fences(doc).into_iter().peekable();
+    let mut lines = doc.lines();
+    while let Some(line) = lines.next() {
+        if let Some((open, close)) = fences.next_if(|f| f.0 == n) {
+            flush(&mut chunk, n, &mut out);
+            let lang = fence(line).map_or("", |f| f.1).to_string();
+            let code = lines.by_ref().take(close - open - 1);
+            let code = code.map(String::from).collect();
+            lines.next();
+            out.push((n, Part::Code(lang, code)));
+            n = close + 1;
+            continue;
+        }
         let line = line.trim_end();
         let block = marker_id(line);
         if block.is_some() || line.trim().is_empty() {
@@ -294,6 +347,64 @@ fn url_len(s: &str) -> Option<usize> {
     (url.len() > scheme.len()).then_some(url.len())
 }
 
+/// `s`가 `[글](주소)`로 시작하면 글, 주소, 길이(바이트). 글 안에 대괄호가 있거나 주소가 웹 주소답지 않으면 글자 그대로 둔다
+fn link(s: &str) -> Option<(&str, &str, usize)> {
+    let (label, rest) = s.strip_prefix('[')?.split_once(']')?;
+    if label.is_empty() || label.contains('[') || label.trim() != label {
+        return None;
+    }
+    let rest = rest.strip_prefix('(')?;
+    let mut depth = 0;
+    let end = rest.find(|c: char| {
+        match c {
+            '(' => depth += 1,
+            ')' => depth -= 1,
+            _ => {}
+        }
+        depth < 0 || c.is_whitespace() || c.is_control() || "<>\"`".contains(c)
+    })?;
+    let url = &rest[..end];
+    (rest[end..].starts_with(')') && is_address(url))
+        .then(|| (label, url, label.len() + url.len() + 4))
+}
+
+/// 고리로 걸어도 되는 웹 주소인가
+fn is_address(url: &str) -> bool {
+    let Some(rest) = ["https://", "http://"]
+        .iter()
+        .find_map(|p| url.strip_prefix(p))
+    else {
+        return false;
+    };
+    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let (name, port) = host.split_once(':').unwrap_or((host, "80"));
+    name.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b".-_".contains(&b))
+        && port.parse::<u16>().is_ok()
+        && url.len() <= 600
+        && url.matches('#').count() < 2
+}
+
+/// 읽는 사람에게 보이는 글: `[글](주소)`는 글만
+pub fn shown(line: &str) -> String {
+    let one = |s| match s {
+        Span::Text(t) | Span::Url(t) | Span::Cite(t, _) | Span::Link(t, _) => t,
+    };
+    spans(line).into_iter().map(one).collect()
+}
+
+impl Span {
+    /// 적은 그대로의 길이(바이트)
+    pub fn size(&self) -> usize {
+        match self {
+            Span::Text(t) | Span::Url(t) | Span::Cite(t, _) => t.len(),
+            Span::Link(t, u) => t.len() + u.len() + 4,
+        }
+    }
+}
+
 pub fn spans(line: &str) -> Vec<Span> {
     let mut out: Vec<Span> = Vec::new();
     let mut text = String::new();
@@ -301,10 +412,15 @@ pub fn spans(line: &str) -> Vec<Span> {
     while let Some(c) = line[i..].chars().next() {
         let rest = &line[i..];
         let found = if c == '[' {
-            rest.find(']').and_then(|close| {
+            let cite = rest.find(']').and_then(|close| {
                 let inner = &rest[1..close];
                 let ns = citation_numbers(inner).filter(|_| looks_cited(inner))?;
                 Some((Span::Cite(rest[..=close].to_string(), ns), close + 1))
+            });
+            // `![그림](주소)`은 고리가 아니다
+            cite.or_else(|| {
+                let (t, u, n) = link(rest).filter(|_| !line[..i].ends_with('!'))?;
+                Some((Span::Link(t.into(), u.into()), n))
             })
         } else if c == 'h' {
             url_len(rest).map(|n| (Span::Url(rest[..n].to_string()), n))
@@ -357,6 +473,73 @@ mod tests {
         );
         let lines: Vec<usize> = parse_lines(doc).iter().map(|p| p.0).collect();
         assert_eq!(lines, [0, 1, 4, 6, 8, 9, 10, 12]);
+    }
+
+    #[test]
+    fn fenced_code_is_kept_as_written() {
+        let code = |lang: &str, l: &[&str]| Part::Code(lang.into(), s(l));
+        let doc = "앞 글\n```rust\n# 제목 아님\n\n    [1] a, https://a.kr  \n[[블록 3]]\n```\n뒤 글\n\n````\n```\n````";
+        assert_eq!(
+            parse_lines(doc),
+            [
+                (0, Part::Para(s(&["앞 글"]))),
+                (
+                    1,
+                    code(
+                        "rust",
+                        &["# 제목 아님", "", "    [1] a, https://a.kr  ", "[[블록 3]]"]
+                    )
+                ),
+                (7, Part::Para(s(&["뒤 글"]))),
+                (9, code("", &["```"])),
+            ]
+        );
+        // 닫지 않았거나 울타리가 아닌 것은 글이다
+        for not in [
+            "```\n글",
+            "```이건 글\n```",
+            "``\n글\n``",
+            "가 ```\n글\n```",
+        ] {
+            let codes = parse(not).iter().any(|p| matches!(p, Part::Code(..)));
+            assert!(!codes, "{not}");
+        }
+        assert_eq!(code_fences("````\n```\n```\n끝"), [(1, 2)]);
+    }
+
+    #[test]
+    fn links_need_a_label_and_a_web_address() {
+        let link = |t: &str, u: &str| Span::Link(t.into(), u.into());
+        let text = |t: &str| Span::Text(t.into());
+        assert_eq!(
+            spans("자세히는 [공식 안내](https://a.kr/x_(y)?q=한글)를 보라."),
+            [
+                text("자세히는 "),
+                link("공식 안내", "https://a.kr/x_(y)?q=한글"),
+                text("를 보라.")
+            ]
+        );
+        assert_eq!(shown("[가](https://a.kr)와 [나](/x)"), "가와 [나](/x)");
+        for not in [
+            "[](https://a.kr)",
+            "[가] (https://a.kr)",
+            "[가](a.kr)",
+            "[가](javascript:x)",
+            "[가](https://)",
+            "[가](https://a.kr",
+            "[가](https://a.kr \"말\")",
+            "![가](https://a.kr/x.png)",
+            "[1](https://a.kr)",
+            "[가](https://a.kr:99999)",
+        ] {
+            let any = spans(not).iter().any(|s| matches!(s, Span::Link(..)));
+            assert!(!any, "{not}");
+        }
+        let line = "[가](https://a.kr) [1] https://b.kr 끝";
+        assert_eq!(
+            spans(line).iter().map(Span::size).sum::<usize>(),
+            line.len()
+        );
     }
 
     #[test]

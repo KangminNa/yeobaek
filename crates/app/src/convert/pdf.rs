@@ -1,7 +1,7 @@
 //! PDF로(11-5). 조판기(Typst)를 앱 안에서 돌린다. 네트워크도 다른 프로그램도 쓰지 않는다.
 //!
 //! - 글은 모두 문자열 값(`#"…"`)으로 넣는다. 조판기의 표시 문법으로 읽히는 글자가 없다.
-//! - 글꼴은 앱에 든 것(나눔명조, 학회 형식의 영문 글꼴). 없는 글자만 이 컴퓨터의 글꼴에서 찾고, 거기에도 없으면 알린다(빈 네모로 나오므로).
+//! - 글꼴은 앱에 든 것(나눔명조, 코드의 나눔고딕코딩, 학회 형식의 영문 글꼴). 없는 글자만 이 컴퓨터의 글꼴에서 찾고, 거기에도 없으면 알린다(빈 네모로 나오므로).
 
 use std::collections::BTreeSet;
 use std::sync::LazyLock;
@@ -9,6 +9,7 @@ use std::sync::LazyLock;
 use typst::diag::{FileError, FileResult};
 use typst::foundations::{Bytes, Datetime, Duration, Smart};
 use typst::layout::{Frame, FrameItem};
+use typst::model::Destination;
 use typst::syntax::{FileId, RootedPath, Source, VirtualPath, VirtualRoot};
 use typst::text::{Font, FontBook};
 use typst::utils::LazyHash;
@@ -50,6 +51,8 @@ pub struct Look {
     pub caption: &'static str,
     pub source: &'static str,
     pub refs: &'static str,
+    /// 코드의 글씨 크기(pt)
+    pub code: f64,
     pub bold_caption: bool,
     /// 표와 그림을 단 가운데에
     pub centered: bool,
@@ -70,6 +73,7 @@ impl Default for Look {
             caption: "9.5pt",
             source: "8.5pt",
             refs: "11pt",
+            code: 9.0,
             bold_caption: false,
             centered: false,
             left_figure_caption: false,
@@ -84,6 +88,7 @@ static FONTS: LazyLock<FontStore> = LazyLock::new(|| {
     for data in [
         include_bytes!("../../fonts/NanumMyeongjo-Regular.ttf").as_slice(),
         include_bytes!("../../fonts/NanumMyeongjo-Bold.ttf").as_slice(),
+        include_bytes!("../../fonts/NanumGothicCoding-Regular.ttf").as_slice(),
         include_bytes!("../../fonts/texgyretermes-regular.otf").as_slice(),
         include_bytes!("../../fonts/texgyretermes-bold.otf").as_slice(),
         include_bytes!("../../fonts/texgyretermes-italic.otf").as_slice(),
@@ -156,6 +161,8 @@ pub struct Paper {
     pub pages: usize,
     /// 어느 글꼴에도 없는 글자
     pub missing: Vec<String>,
+    /// 걸린 주소
+    pub links: Vec<String>,
 }
 
 fn fail(why: &str) -> String {
@@ -191,9 +198,9 @@ pub fn render(title: &str, out: &[Out], pics: &[Pic], look: &Look) -> Result<Pap
         pixel_per_pt: SCALE.into(),
         ..Default::default()
     };
-    let mut missing = BTreeSet::new();
+    let (mut missing, mut links) = (BTreeSet::new(), Vec::new());
     for p in made.pages() {
-        tofu(&p.frame, &mut missing);
+        tofu(&p.frame, &mut missing, &mut links);
     }
     let shown = made
         .pages()
@@ -206,6 +213,7 @@ pub fn render(title: &str, out: &[Out], pics: &[Pic], look: &Look) -> Result<Pap
         shown,
         pages: made.pages().len(),
         missing: missing.into_iter().collect(),
+        links,
     })
 }
 
@@ -229,11 +237,12 @@ fn quick_png(page: &tiny_skia::Pixmap) -> image::ImageResult<Vec<u8>> {
     Ok(out)
 }
 
-/// 글꼴에 없어 빈 네모로 나온 글자
-fn tofu(frame: &Frame, out: &mut BTreeSet<String>) {
+/// 글꼴에 없어 빈 네모로 나온 글자와, 걸린 주소
+fn tofu(frame: &Frame, out: &mut BTreeSet<String>, links: &mut Vec<String>) {
     for (_, item) in frame.items() {
         match item {
-            FrameItem::Group(g) => tofu(&g.frame, out),
+            FrameItem::Group(g) => tofu(&g.frame, out, links),
+            FrameItem::Link(Destination::Url(u), _) => links.push(u.as_str().to_string()),
             FrameItem::Text(t) => {
                 for g in t.glyphs.iter().filter(|g| g.id == 0) {
                     out.insert(t.text[g.range()].to_string());
@@ -257,6 +266,11 @@ pub fn text(s: &str) -> String {
 
 fn link(u: &str) -> String {
     format!("#link({});", quoted(u))
+}
+
+/// 글에 건 주소. 흰 종이에서 알아보게 밑줄을 긋는다
+fn labeled(t: &str, u: &str) -> String {
+    format!("#link({})[#underline[{}]];", quoted(u), text(t))
 }
 
 /// 칸이 이보다 작은 글씨로 줄어들지는 않는다. 그래도 넘치면 낱말 가운데서 줄을 바꾼다
@@ -332,6 +346,18 @@ const FIT: &str = r#"
 })
 "#;
 
+/// 탭을 네 칸 자리까지의 빈칸으로. 조판기의 `tab-size`는 이렇게 넣은 코드에 듣지 않는다
+fn untab(line: &str) -> String {
+    let (mut out, mut at) = (String::new(), 0);
+    for c in line.chars() {
+        let n = if c == '\t' { 4 - at % 4 } else { 1 };
+        out.push(if c == '\t' { ' ' } else { c });
+        out.extend(std::iter::repeat_n(' ', n - 1));
+        at += n + usize::from(super::is_wide(c));
+    }
+    out
+}
+
 /// 어디서나 줄을 바꿀 수 있게 폭 없는 빈칸을 넣는다
 fn loose(s: &str) -> String {
     s.chars().flat_map(|c| [c, '\u{200b}']).collect()
@@ -352,9 +378,38 @@ impl Look {
             .map(|i| match i {
                 Inline::Text(t) => text(t),
                 Inline::Url(u) => link(u),
+                Inline::Link(t, u) => labeled(t, u),
                 Inline::Cite(n) => self.cite(n),
             })
             .collect()
+    }
+
+    /// 코드 상자. 적은 그대로 두되, 한 줄에 못 들어가는 긴 낱말만 가운데서 줄을 바꾼다
+    fn code(&self, code: &str) -> String {
+        const INSET: f64 = 8.0;
+        // 고정폭 글꼴: 영문 한 글자가 반 칸, 한글이 한 칸
+        let room = ((self.width * 72.0 / 25.4 - 2.0 * INSET) / (self.code / 2.0)) as usize;
+        let wide = |w: &str| {
+            w.chars()
+                .map(|c| 1 + usize::from(super::is_wide(c)))
+                .sum::<usize>()
+        };
+        let fit = |w: &str| {
+            if wide(w) > room {
+                loose(w)
+            } else {
+                w.to_string()
+            }
+        };
+        let lines: Vec<String> = code
+            .split('\n')
+            .map(|l| untab(l).split(' ').map(fit).collect::<Vec<_>>().join(" "))
+            .collect();
+        format!(
+            "#block(width: 100%, inset: {INSET}pt, above: 1.6em, below: 1.6em, stroke: 0.5pt + luma(75%))[#set align(left)\n#set par(justify: false, first-line-indent: 0pt, leading: 0.6em)\n#show raw: set text(font: (\"NanumGothicCoding\", \"NanumMyeongjo\"), size: {}pt, hyphenate: false)\n#raw(block: true, {})]\n\n",
+            self.code,
+            quoted(&lines.join("\n"))
+        )
     }
 
     fn figure(&self, f: &Figure, pics: &[Pic]) -> String {
@@ -419,6 +474,7 @@ fn linked(s: &str) -> String {
         .into_iter()
         .map(|x| match x {
             Span::Url(u) => link(&u),
+            Span::Link(t, u) => labeled(&t, &u),
             Span::Text(t) => text(&t),
             Span::Cite(raw, _) => text(&raw),
         })
@@ -470,6 +526,7 @@ pub fn body(out: &[Out], pics: &[Pic], look: &Look) -> String {
                     .collect();
                 s.push_str(&format!("#list({})\n\n", items.join(", ")));
             }
+            Out::Code(_, code) => s.push_str(&look.code(code)),
             Out::Figure(f) => s.push_str(&look.figure(f, pics)),
             Out::Refs(title, items) => {
                 s.push_str(&format!("#heading(level: 1)[{}]\n\n", text(title)));
@@ -507,6 +564,29 @@ mod tests {
                 _ => {}
             }
         }
+    }
+
+    #[test]
+    fn code_keeps_its_indent_and_stays_inside_the_box() {
+        assert_eq!(untab("\ta\tb"), "    a   b");
+        assert_eq!(untab("가\tb"), "가  b");
+        let code = format!("\tif x:\n        y\n{}", "z".repeat(400));
+        let out = [Out::Code(String::new(), code)];
+        let look = Look::default();
+        let made = lay("", &out, &[], &look).unwrap();
+        let mut t = Vec::new();
+        places(&made.pages()[0].frame, Point::zero(), &mut t);
+        // 글자가 시작하는 자리: 네 칸과 여덟 칸
+        let left = t.iter().map(|p| p.0).fold(f64::MAX, f64::min);
+        let lead = |word: &str| {
+            let p = t.iter().find(|p| p.3.contains(word)).unwrap();
+            let spaces = p.3.chars().take_while(|c| *c == ' ').count() as f64;
+            ((p.0 - left) / (look.code / 2.0) + spaces).round()
+        };
+        assert_eq!((lead("if"), lead("y")), (4.0, 8.0));
+        let edge = made.pages()[0].frame.width().to_pt() - 25.0 * 72.0 / 25.4;
+        assert!(t.iter().filter(|p| p.3.contains('z')).all(|p| p.1 <= edge));
+        assert!(t.iter().filter(|p| p.3.contains('z')).count() > 3);
     }
 
     /// 칸이 많거나 숫자가 길어도 글자가 옆 칸과 겹치거나 단 밖으로 나가지 않는다

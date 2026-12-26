@@ -33,7 +33,9 @@ use yeobaek_store::kind;
 
 use crate::session::{Session, db_path, write_atomically};
 
-use self::audit::{added_lines, audit, audit_stream, own_lines, visible_lines};
+use self::audit::{
+    Line, Marks, added_lines, audit, audit_stream, own_lines, plain_text, visible_lines,
+};
 use self::html::{html, page};
 use self::markdown::{markdown, md_to_html};
 pub use self::paper::PaperInfo;
@@ -148,6 +150,8 @@ enum Out {
     Heading(usize, String, Vec<Inline>),
     Para(Vec<Vec<Inline>>),
     List(Vec<Vec<Inline>>),
+    /// 언어 이름과 적은 그대로의 코드
+    Code(String, String),
     Figure(Figure),
     Refs(String, Vec<String>),
 }
@@ -156,6 +160,8 @@ enum Inline {
     Text(String),
     Cite(Vec<usize>),
     Url(String),
+    /// 글과 주소
+    Link(String, String),
 }
 
 #[derive(Default)]
@@ -318,6 +324,7 @@ fn convert(
     let look = format
         .is_paper()
         .then(|| lay_out(&mut b, &mut own, text, &title, format, info));
+    let marks = Marks::of(text);
     let added = |numbered, bullets| added_lines(&title, &b.out, numbered, bullets);
     let file = |i: usize| b.pictures[i].file.clone();
     let inline = |i: usize| data_url(b.pictures[i].mime, &b.pictures[i].bytes);
@@ -339,8 +346,9 @@ fn convert(
             v.source = page(&title, &html(&b.out, file));
             v.rich = html(&b.out, inline);
             v.preview = page(&title, &v.rich);
-            v.plain = visible_lines(&v.rich).join("\n\n");
+            v.plain = plain_text(&v.rich);
             v.audit = audit(&own, top, &added(false, false), &visible_lines(&v.source));
+            marks.check_html(&v.source, &mut v.audit);
             files = pictures().collect();
             files.push((format.file().into(), v.source.clone().into_bytes()));
         }
@@ -358,6 +366,7 @@ fn convert(
             }
             v.preview = page("", &shown);
             v.audit = audit(&own, top, &added(false, false), &visible_lines(&checked));
+            marks.check_html(&checked, &mut v.audit);
             files = pictures().collect();
             files.push((format.file().into(), v.source.clone().into_bytes()));
         }
@@ -378,6 +387,7 @@ fn convert(
                     .map_err(|e| format!("만든 PDF를 다시 읽어 확인하지 못했습니다: {e}"))?;
             let read: Vec<String> = read.into_iter().map(|p| p.text).collect();
             v.audit = audit_stream(&own, top, &lines, &read, look.numbered);
+            marks.check_links(&made.links, &mut v.audit);
             if !made.missing.is_empty() {
                 // 글자는 파일에 있어도 읽는 사람에게는 빈 네모다
                 v.audit.changed = v.audit.changed.max(made.missing.len());
@@ -413,6 +423,8 @@ fn convert(
                 &added_lines(&title, &b.out, true, false),
                 &docx::read_lines(&made)?,
             );
+            marks.check_links(&docx::read_links(&made)?, &mut v.audit);
+            marks.check_code(&docx::read_code(&made)?, &mut v.audit);
             b.changes.push(
                 "A4, 여백 25mm, 맑은 고딕 11pt, 쪽 번호. 제목과 목록은 Word의 스타일로".into(),
             );
@@ -433,7 +445,7 @@ fn convert(
 /// 학회 형식의 앞부분을 떼고 절 번호와 점검 목록을 더한다
 fn lay_out(
     b: &mut Built,
-    own: &mut Vec<String>,
+    own: &mut Vec<Line>,
     text: &str,
     title: &str,
     format: Format,
@@ -443,7 +455,7 @@ fn lay_out(
     let abs = paper::take_abstract(&mut b.out);
     if let Some(a) = &abs {
         // 절 제목은 형식의 이름으로 바뀐다. 요약의 글은 그대로 견준다
-        if let Some(i) = own.iter().position(|l| *l == one_line(&a.heading)) {
+        if let Some(i) = own.iter().position(|l| l.text == one_line(&a.heading)) {
             own.remove(i);
         }
         b.changes.push(format!(

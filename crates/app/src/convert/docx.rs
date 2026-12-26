@@ -5,6 +5,7 @@
 
 use std::io::{Cursor, Read, Write};
 
+use super::audit::unescape;
 use super::html::cite_text;
 use super::{Figure, Inline, Out, Pic};
 use yeobaek_core::doc::{self, Span};
@@ -77,14 +78,27 @@ fn run(t: &str) -> String {
     )
 }
 
+/// 빈칸과 탭, 줄을 그대로
+fn code_runs(code: &str) -> String {
+    let line = |l: &str| {
+        let parts: Vec<String> = l
+            .split('\t')
+            .map(|p| format!("<w:t xml:space=\"preserve\">{}</w:t>", esc(p)))
+            .collect();
+        format!("<w:r>{}</w:r>", parts.join("<w:tab/>"))
+    };
+    let lines: Vec<String> = code.split('\n').map(line).collect();
+    lines.join("<w:r><w:br/></w:r>")
+}
+
 impl Body {
-    fn link(&mut self, u: &str) -> String {
-        let Some(t) = target(u) else { return run(u) };
+    fn link(&mut self, text: &str, u: &str) -> String {
+        let Some(t) = target(u) else { return run(text) };
         self.links.push(t);
         format!(
-            "<w:hyperlink r:id=\"link{}\"><w:r><w:rPr><w:rStyle w:val=\"Hyperlink\"/></w:rPr><w:t>{}</w:t></w:r></w:hyperlink>",
+            "<w:hyperlink r:id=\"link{}\"><w:r><w:rPr><w:rStyle w:val=\"Hyperlink\"/></w:rPr><w:t xml:space=\"preserve\">{}</w:t></w:r></w:hyperlink>",
             self.links.len(),
-            esc(u)
+            esc(text)
         )
     }
 
@@ -92,7 +106,8 @@ impl Body {
         l.iter()
             .map(|i| match i {
                 Inline::Text(t) => run(t),
-                Inline::Url(u) => self.link(u),
+                Inline::Url(u) => self.link(u, u),
+                Inline::Link(t, u) => self.link(t, u),
                 Inline::Cite(n) => run(&cite_text(n)),
             })
             .collect()
@@ -102,7 +117,8 @@ impl Body {
         doc::spans(s)
             .into_iter()
             .map(|x| match x {
-                Span::Url(u) => self.link(&u),
+                Span::Url(u) => self.link(&u, &u),
+                Span::Link(t, u) => self.link(&t, &u),
                 Span::Text(t) => run(&t),
                 Span::Cite(raw, _) => run(&raw),
             })
@@ -207,7 +223,7 @@ fn styles() -> String {
         <w:style w:type=\"table\" w:default=\"1\" w:styleId=\"TableNormal\"><w:name w:val=\"Normal Table\"/><w:tblPr><w:tblInd w:w=\"0\" w:type=\"dxa\"/><w:tblCellMar><w:top w:w=\"0\" w:type=\"dxa\"/><w:left w:w=\"108\" w:type=\"dxa\"/><w:bottom w:w=\"0\" w:type=\"dxa\"/><w:right w:w=\"108\" w:type=\"dxa\"/></w:tblCellMar></w:tblPr></w:style>\n\
         <w:style w:type=\"table\" w:customStyle=\"1\" w:styleId=\"PlainTable\"><w:name w:val=\"여백 표\"/><w:basedOn w:val=\"TableNormal\"/><w:tblPr><w:tblBorders><w:bottom w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"auto\"/></w:tblBorders></w:tblPr><w:tblStylePr w:type=\"firstRow\"><w:rPr><w:b/></w:rPr><w:tcPr><w:tcBorders><w:bottom w:val=\"single\" w:sz=\"6\" w:space=\"0\" w:color=\"auto\"/></w:tcBorders></w:tcPr></w:tblStylePr></w:style>\n\
         <w:style w:type=\"character\" w:styleId=\"Hyperlink\"><w:name w:val=\"Hyperlink\"/><w:rPr><w:color w:val=\"0563C1\"/><w:u w:val=\"single\"/></w:rPr></w:style>\n\
-        {}{}{}{}{}{}{}{}{}{}{}</w:styles>",
+        {}{}{}{}{}{}{}{}{}{}{}{}</w:styles>",
         style(
             "Title",
             "Title",
@@ -248,6 +264,22 @@ fn styles() -> String {
             ""
         ),
         style(
+            "Code",
+            "여백 코드",
+            &format!(
+                "<w:pBdr>{}</w:pBdr><w:spacing w:before=\"240\" w:after=\"240\" w:line=\"264\" w:lineRule=\"auto\"/><w:ind w:left=\"120\" w:right=\"120\"/>",
+                ["top", "left", "bottom", "right"]
+                    .map(|s| format!(
+                        "<w:{s} w:val=\"single\" w:sz=\"4\" w:space=\"6\" w:color=\"BFBFBF\"/>"
+                    ))
+                    .concat()
+            ),
+            &format!(
+                "<w:rFonts w:ascii=\"Consolas\" w:hAnsi=\"Consolas\" w:cs=\"Consolas\"/><w:noProof/>{}",
+                size(18)
+            )
+        ),
+        style(
             "TableText",
             "여백 표 글",
             "<w:spacing w:before=\"60\" w:after=\"60\" w:line=\"240\" w:lineRule=\"auto\"/>",
@@ -283,6 +315,7 @@ pub fn render(title: &str, out: &[Out], pics: &[Pic]) -> Result<Vec<u8>, String>
                     b.para("ListBullet", &i, false);
                 }
             }
+            Out::Code(_, code) => b.para("Code", &code_runs(code), false),
             Out::Figure(f) => b.figure(f, pics),
             Out::Refs(title, items) => {
                 b.para("Heading1", &run(title), false);
@@ -371,17 +404,46 @@ pub fn render(title: &str, out: &[Out], pics: &[Pic]) -> Result<Vec<u8>, String>
     Ok(z.finish().map_err(|e| fail(e.to_string()))?.into_inner())
 }
 
-/// 만든 파일을 다시 열어 보이는 글을 줄로 읽는다(확인용)
-pub fn read_lines(bytes: &[u8]) -> Result<Vec<String>, String> {
+fn open(bytes: &[u8], name: &str) -> Result<String, String> {
     let fail = |e: String| format!("만든 Word 문서를 다시 읽지 못했습니다: {e}");
     let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).map_err(|e| fail(e.to_string()))?;
     let mut xml = String::new();
-    zip.by_name("word/document.xml")
+    zip.by_name(name)
         .map_err(|e| fail(e.to_string()))?
         .read_to_string(&mut xml)
         .map_err(|e| fail(e.to_string()))?;
+    Ok(xml)
+}
+
+/// 만든 파일을 다시 열어 보이는 글을 줄로 읽는다(확인용)
+pub fn read_lines(bytes: &[u8]) -> Result<Vec<String>, String> {
+    let xml = open(bytes, "word/document.xml")?;
     let body = xml.split_once("<w:body>").map_or("", |(_, b)| b);
     Ok(super::audit::text_lines(body, |tag| {
         tag == "/w:p" || tag == "w:br"
     }))
+}
+
+/// 걸린 주소들(확인용)
+pub fn read_links(bytes: &[u8]) -> Result<Vec<String>, String> {
+    let rels = open(bytes, "word/_rels/document.xml.rels")?;
+    let links = rels.split("/hyperlink\" Target=\"").skip(1);
+    Ok(links
+        .filter_map(|l| l.split_once('"'))
+        .map(|(u, _)| unescape(u))
+        .collect())
+}
+
+/// 코드 상자마다 빈칸까지 그대로의 글(확인용)
+pub fn read_code(bytes: &[u8]) -> Result<Vec<String>, String> {
+    let xml = open(bytes, "word/document.xml")?;
+    let boxes = xml.split("<w:pStyle w:val=\"Code\"/>").skip(1);
+    Ok(boxes
+        .filter_map(|b| b.split_once("</w:p>"))
+        .map(|(b, _)| {
+            let b = b.replace("<w:tab/>", "\t").replace("<w:br/>", "\n");
+            let text = b.split('<').filter_map(|p| p.split_once('>'));
+            unescape(&text.map(|(_, t)| t).collect::<String>())
+        })
+        .collect())
 }

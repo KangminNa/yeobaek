@@ -52,14 +52,21 @@ fn last_word(s: &str) -> &str {
 /// 번호를 넣을 자리: 낱말 가운데면 그 낱말 뒤, 문장 끝의 마침표 뒤면 그 앞(`낮았다[1].`)
 fn mark_at(text: &str, cursor: usize) -> usize {
     let mut at = cursor;
-    // 이미 단 번호 안이면 그 뒤
+    // 이미 단 번호, 주소, `[글](주소)`의 안이면 그 뒤
     let line = text[..at].rfind('\n').map_or(0, |i| i + 1);
-    if let Some(open) = text[line..at].rfind('[').map(|i| i + line)
-        && let Some(close) = text[open..].find(']').map(|i| i + open)
-        && at <= close
-        && doc::citation_numbers(&text[open + 1..close]).is_some()
-    {
-        at = close + 1;
+    let mut end = line;
+    for s in doc::spans(text[line..].lines().next().unwrap_or("")) {
+        let start = end;
+        end += s.size();
+        if start < at && at < end && !matches!(s, doc::Span::Text(_)) {
+            at = end;
+            if !matches!(s, doc::Span::Cite(..)) {
+                // 바로 붙은 조사("…를")까지
+                let word = text[at..].find(|c: char| !c.is_alphanumeric());
+                at += word.unwrap_or(text.len() - at);
+            }
+            break;
+        }
     }
     let before = |at: usize| text[..at].chars().next_back();
     let after = |at: usize| text[at..].chars().next();
@@ -266,6 +273,11 @@ mod tests {
             ("숲은 시원|하다. 길은 덥다.", "숲은 시원하다[1]. 길은 덥다."),
             ("숲은 2|.3도 낮다.", "숲은 2.3도[1] 낮다."),
             ("“시원하다.”|", "“시원하다.”[1]"),
+            (
+                "[안|내](https://b.kr/x)를 보라",
+                "[안내](https://b.kr/x)를[1] 보라",
+            ),
+            ("https://b.|kr/x 를 보라", "https://b.kr/x[1] 를 보라"),
             ("숲은| 시원하다", "숲은[1] 시원하다"),
             ("- 숲😀|", "- 숲😀[1]"),
         ] {
@@ -307,6 +319,7 @@ mod tests {
             "가[1].\n\n[1] 자료 a, https://a.kr/1|",
             "가[1].\n\n참고문헌|\n[1] 자료 a, https://a.kr/1",
             "[[블록 1]]|",
+            "```\n가|\n```",
             "|",
         ] {
             assert!(cite(doc, "b").unwrap_err().contains("커서를"), "{doc}");

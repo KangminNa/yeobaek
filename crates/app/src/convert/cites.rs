@@ -50,14 +50,17 @@ pub(crate) fn read<'a>(text: &'a str, made: &'a [(usize, i64, usize)]) -> Read<'
 }
 
 impl Read<'_> {
-    /// 이 줄의 문장에 새 출처를 단다면 둘 자리, 알맞은 것부터. 글이 아닌 줄(빈 줄, 블록, 목록)이면 없다
+    /// 이 줄의 문장에 새 출처를 단다면 둘 자리, 알맞은 것부터. 글이 아닌 줄(빈 줄, 블록, 코드, 목록)이면 없다
     pub(crate) fn spots(&self, line: usize) -> Option<Vec<Spot>> {
         let row = self.text.lines().nth(line)?;
         if row.trim().is_empty() || doc::is_refs_title(row) {
             return None;
         }
         let at = self.lines.iter().rposition(|(start, _)| *start <= line)?;
-        if matches!(self.lines[at].1, Part::Refs { .. } | Part::Block(_)) {
+        if matches!(
+            self.lines[at].1,
+            Part::Refs { .. } | Part::Block(_) | Part::Code(..)
+        ) {
             return None;
         }
         let refs = Refs::new(self.text, &self.lines, self.made);
