@@ -10,6 +10,7 @@
 //! - 블록 제목은 모델이 지은 글이라 넣지 않는다. 사용자가 쓴 캡션만 나간다. AI 그림 표시는 늘 붙는다.
 
 mod audit;
+pub(crate) mod cites;
 mod docx;
 mod html;
 mod markdown;

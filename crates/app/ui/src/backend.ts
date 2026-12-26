@@ -539,6 +539,19 @@ export const restoreLost = (path: string) => invoke<number>("restore_lost", { pa
 export const dropLost = (path: string) => invoke<void>("drop_lost", { path });
 /** 카드의 `index`번째 출처를 브라우저로 연다 */
 export const openSource = (card: string, index: number) => invoke<void>("open_source", { card, index });
+/** 넣을 글 하나. 자리는 넣기 전 본문의 것 */
+export interface Put {
+  at: number;
+  text: string;
+}
+/** listed: 출처 목록에 새로 더했나(아니면 이미 있던 번호) */
+export interface Cited {
+  n: number;
+  listed: boolean;
+  puts: Put[];
+}
+/** 카드의 `index`번째 출처를 커서가 있는 문장에 달려면 본문에 넣을 것. 본문은 화면이 바꾼다 */
+export const cite = (card: string, index: number, cursor: number, path: string) => invoke<Cited>("cite", { card, index, cursor, path });
 /** 낱말로 브라우저에 검색 결과를 연다. 사용자가 누를 때만 부른다 */
 export const searchWeb = (words: string) => invoke<void>("search_web", { words });
 export const savePurpose = (kind: PurposeKind, fields: [string, string][]) =>

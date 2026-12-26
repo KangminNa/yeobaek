@@ -111,6 +111,16 @@ pub fn numbered(line: &str) -> Option<(usize, String)> {
     Some((n.parse().ok()?, text.trim().to_string()))
 }
 
+/// 출처 목록 위에 적은 제목인가("참고문헌", "# 출처")
+pub fn is_refs_title(line: &str) -> bool {
+    refs_title(line).is_some()
+}
+
+fn refs_title(line: &str) -> Option<String> {
+    let t = heading(line).map_or(line.trim(), |(_, t)| t);
+    REF_TITLES.contains(&t).then(|| t.to_string())
+}
+
 /// 출처 목록인가: 줄마다 `[1]`, `[2]` …로 이어진다. 한 줄뿐이면 주소로 끝나야 한다("[1] 이 말은"으로 시작한 문단일 수 있다)
 fn refs(lines: &[&str]) -> Option<Vec<(usize, String)>> {
     let items: Vec<_> = lines.iter().map(|l| numbered(l)).collect::<Option<_>>()?;
@@ -152,10 +162,7 @@ pub fn parse_lines(doc: &str) -> Vec<(usize, Part)> {
 fn flush(chunk: &mut Vec<&str>, end: usize, out: &mut Vec<(usize, Part)>) {
     let mut lines = std::mem::take(chunk);
     // 목록 제목이 같은 덩이의 첫 줄에 있을 수도, 바로 앞 문단일 수도 있다
-    let named = |l: &str| {
-        let t = heading(l).map_or(l.trim(), |(_, t)| t);
-        REF_TITLES.contains(&t).then(|| t.to_string())
-    };
+    let named = refs_title;
     // 출처 목록 바로 다음 줄이나 앞 줄에 빈 줄 없이 이어 쓴 글: 목록은 목록이다
     let runs = |l: &&&str| numbered(l).is_some();
     let head = lines.iter().take_while(runs).count();

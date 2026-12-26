@@ -18,6 +18,7 @@ import { createBlocks } from "./blocks";
 import { cardDrop } from "./card-drop";
 import { createChat } from "./chat";
 import { createCards } from "./cards";
+import { putCite } from "./cite";
 import { copy } from "./clipboard";
 import { createColumns } from "./columns";
 import { createLost } from "./lost";
@@ -616,13 +617,14 @@ window.addEventListener("resize", () => writer?.place());
 
 $("open").addEventListener("click", () => void openPicked());
 $("purpose-edit").addEventListener("click", purpose.edit);
-// 카드의 출처: 브라우저로 열거나 주소를 복사한다. 검색 단추: 그 낱말로 브라우저에서 검색한다
+// 카드의 출처: 브라우저로 열거나, 주소를 복사하거나, 본문에 단다. 검색 단추: 그 낱말로 브라우저에서 검색한다
 $("panel").addEventListener("click", (e) => {
   const words = searchClick(e.target);
   if (words) return void backend.searchWeb(words).catch((why) => notice(String(why)));
   const at = sourceClick(e.target);
   if (!at) return;
-  if (at.copy) notice(copy(at.address) ? "주소를 복사했습니다" : "주소를 복사하지 못했습니다");
+  if (at.act === "cite") void putCite(desk, at.card, at.index);
+  else if (at.act === "copy") notice(copy(at.address) ? "주소를 복사했습니다" : "주소를 복사하지 못했습니다");
   else backend.openSource(at.card, at.index).catch((why) => notice(String(why)));
 });
 void backend.onCloseRequested(() => void beforeClose()).catch(() => undefined);

@@ -13,6 +13,7 @@ use yeobaek_core::purpose::PurposeKind;
 use yeobaek_library::root::{RealProbe, check_doc};
 
 use crate::block::BlockView;
+use crate::cite::Cited;
 use crate::collect::Job;
 use crate::commands::auto::{add_from_library, spawn_collect, spawn_review, spawn_suggest};
 use crate::commands::library::spawn_reindex;
@@ -298,6 +299,18 @@ pub(crate) async fn open_source(card: String, index: usize, app: AppHandle) -> R
         crate::open::browse(&address)
     })
     .await
+}
+
+/// 카드의 `index`번째 출처를 커서가 있는 문장에 달려면 본문에 넣을 것
+#[tauri::command]
+pub(crate) fn cite(
+    card: String,
+    index: usize,
+    cursor: usize,
+    path: String,
+    state: State<'_, AppState>,
+) -> Result<Cited, String> {
+    with_doc(&state, &path, |s| s.cite(&card, index, cursor))
 }
 
 /// 화면에 보인 검색어로 브라우저에 검색 결과를 연다. 사용자가 누를 때만 부른다

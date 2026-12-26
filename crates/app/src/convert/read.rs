@@ -35,17 +35,17 @@ pub(super) fn cited_spans(line: &str, top: usize) -> Vec<Span> {
 }
 
 /// 가장 긴 출처 목록의 줄 수. 목록의 번호는 1부터 이어진다
-pub(super) fn top_number(parts: &[Part]) -> usize {
+pub(super) fn top_number<'a>(parts: impl IntoIterator<Item = &'a Part>) -> usize {
     let len = |p: &Part| match p {
         Part::Refs { items, .. } => items.len(),
         _ => 0,
     };
-    parts.iter().map(len).max().unwrap_or(0)
+    parts.into_iter().map(len).max().unwrap_or(0)
 }
 
 /// 흩어진 출처 목록과 번호를 하나로 잇는다. 번호는 본문에서 처음 부른 차례
 pub(super) struct Refs<'a> {
-    parts: &'a [Part],
+    parts: &'a [(usize, Part)],
     /// 덩이마다 그 글을 넣은 요청. 목록이 달린 요청만 있다(손으로 쓴 글과 출처 없는 글은 없음)
     owner: Vec<Option<i64>>,
     /// 목록이 있는 덩이의 차례와 줄
@@ -63,28 +63,68 @@ pub(super) struct Refs<'a> {
     guessed: Vec<String>,
 }
 
-impl Refs<'_> {
+impl<'a> Refs<'a> {
+    pub(super) fn new(
+        text: &str,
+        lines: &'a [(usize, Part)],
+        made: &[(usize, i64, usize)],
+    ) -> Self {
+        Refs {
+            parts: lines,
+            owner: owners(lines, made),
+            lists: lines
+                .iter()
+                .enumerate()
+                .filter_map(|(i, (_, p))| match p {
+                    Part::Refs { items, .. } => Some((i, items.as_slice())),
+                    _ => None,
+                })
+                .collect(),
+            top: top_number(lines.iter().map(|l| &l.1)),
+            order: vec![],
+            cited: BTreeSet::new(),
+            renumbered: 0,
+            unknown: vec![],
+            mixed: mixed(text, lines, made),
+            guessed: vec![],
+        }
+    }
+
     /// `at`번째 덩이에서 부른 `n`. 앱이 넣은 글이면 함께 넣은 목록, 아니면 바로 아래의 목록, 그다음은 손으로 단 목록이다
     /// (앱이 넣은 글과 그 목록이 내 글과 내 참고 문헌 사이에 있어도 섞이지 않는다). 모두 없으면 아무 목록이나.
     /// 같은 조건이면 그 뒤 첫 목록, 없으면 바로 앞 목록
     pub(super) fn find(&self, at: usize, n: usize) -> Option<(usize, &str)> {
-        let nearest = |want: &dyn Fn(usize) -> bool| {
-            let has =
-                |l: &&(usize, &[(usize, String)])| want(l.0) && l.1.iter().any(|(k, _)| *k == n);
-            let next = self.lists.iter().filter(|l| l.0 > at).find(has);
-            next.or_else(|| self.lists.iter().rev().filter(|l| l.0 < at).find(has))
-        };
+        self.lists_for(at).into_iter().find_map(|(_, l)| {
+            let (_, items) = self.lists.iter().find(|x| x.0 == l)?;
+            let (_, text) = items.iter().find(|(k, _)| *k == n)?;
+            Some((l, text.as_str()))
+        })
+    }
+
+    /// [`Self::lists_for`]의 마지막 조건: 다른 글의 목록이다
+    pub(super) const ANY: usize = 3;
+
+    /// `at`번째 덩이의 번호를 찾아볼 목록: (맞은 조건, 덩이의 차례). 앞의 것이 먼저다
+    pub(super) fn lists_for(&self, at: usize) -> Vec<(usize, usize)> {
         let mine = self.owner[at];
         let blocks = self.parts[at + 1..]
             .iter()
-            .take_while(|p| matches!(p, Part::Block(_)))
+            .take_while(|(_, p)| matches!(p, Part::Block(_)))
             .count();
-        let list = nearest(&|l| mine.is_some() && self.owner[l] == mine)
-            .or_else(|| nearest(&|l| l == at + 1 + blocks))
-            .or_else(|| nearest(&|l| mine.is_none() && self.owner[l].is_none()))
-            .or_else(|| nearest(&|_| true))?;
-        let (_, text) = list.1.iter().find(|(k, _)| *k == n)?;
-        Some((list.0, text))
+        let tier = |l: usize| {
+            if mine.is_some() && self.owner[l] == mine {
+                0
+            } else if l == at + 1 + blocks {
+                1
+            } else if mine.is_none() && self.owner[l].is_none() {
+                2
+            } else {
+                Self::ANY
+            }
+        };
+        let mut out: Vec<(usize, usize)> = self.lists.iter().map(|(l, _)| (tier(*l), *l)).collect();
+        out.sort_by_key(|&(t, l)| (t, l < at, l.abs_diff(at)));
+        out
     }
 
     /// 손으로 쓴 글이 부른 번호를, 아직 본문에 있는 넣은 글의 출처로 이었는가. 앱은 어느 자료를 뜻했는지 모른다
@@ -213,32 +253,11 @@ pub(super) fn build(
     format: Format,
 ) -> Built {
     let lines = doc::parse_lines(text);
-    let owner = owners(&lines, made);
-    let mixed = mixed(text, &lines, made);
-    let parts: Vec<Part> = lines.into_iter().map(|(_, p)| p).collect();
-    let mut refs = Refs {
-        parts: &parts,
-        owner,
-        lists: parts
-            .iter()
-            .enumerate()
-            .filter_map(|(i, p)| match p {
-                Part::Refs { items, .. } => Some((i, items.as_slice())),
-                _ => None,
-            })
-            .collect(),
-        top: top_number(&parts),
-        order: vec![],
-        cited: BTreeSet::new(),
-        renumbered: 0,
-        unknown: vec![],
-        mixed,
-        guessed: vec![],
-    };
+    let mut refs = Refs::new(text, &lines, made);
     // 목록에 없는 번호와 있는 번호를 함께 부른 곳(`[1, 9]`)이 있으면 번호를 바꾸지 않는다. 그곳의 1이 다른 자료를 가리키게 된다
     let total: usize = refs.lists.iter().map(|l| l.1.len()).sum();
     if let [(_, items)] = refs.lists[..]
-        && parts.iter().any(|p| half_known(p, refs.top))
+        && lines.iter().any(|(_, p)| half_known(p, refs.top))
     {
         refs.order = items.iter().map(|(_, t)| one_line(t)).collect();
     }
@@ -252,7 +271,7 @@ pub(super) fn build(
     };
     let (mut headings, mut lists, mut figures, mut tables, mut quotes) = (0, 0, 0, 0, 0);
     let mut own_sources = false;
-    for (at, p) in parts.iter().enumerate() {
+    for (at, (_, p)) in lines.iter().enumerate() {
         match p {
             Part::Heading(level, t) => {
                 headings += 1;
@@ -359,7 +378,7 @@ pub(super) fn build(
         }
     }
     let mut title = None;
-    for p in &parts {
+    for (_, p) in &lines {
         if let Part::Refs { title: t, items } = p {
             title = title.or(t.clone());
             for (_, text) in items {
@@ -416,7 +435,7 @@ pub(super) fn build(
         }
     }
     // 적은 출처 줄이 하나도 빠지지 않았는가
-    for p in &parts {
+    for (_, p) in &lines {
         if let Part::Refs { items, .. } = p {
             for (_, t) in items {
                 if !refs.order.iter().any(|o| same_ref(o, &one_line(t))) {

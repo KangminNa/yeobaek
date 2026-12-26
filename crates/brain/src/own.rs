@@ -234,6 +234,70 @@ mod tests {
             .text
     }
 
+    /// 모은 카드의 자료는 이번에 찾지 않았어도 댈 수 있다. 확인은 카드의 구절로 다시 한다
+    #[test]
+    fn cards_sent_along_can_be_cited() {
+        struct Quote;
+        impl crate::SourceCheck for Quote {
+            fn check(&self, _: &str, quote: &str) -> Result<(), String> {
+                (quote == "카드의 구절")
+                    .then_some(())
+                    .ok_or("없는 구절".into())
+            }
+        }
+        struct Card(Vec<String>);
+        impl Brain for Card {
+            fn name(&self) -> &str {
+                "card"
+            }
+            fn model(&self) -> &str {
+                "card"
+            }
+            fn collect(
+                &mut self,
+                p: &crate::CollectPacket,
+            ) -> Result<crate::Collected, BrainError> {
+                MockBrain::default().collect(p)
+            }
+            fn ask(&mut self, r: &crate::AskRequest) -> Result<crate::Reply, BrainError> {
+                MockBrain::default().ask(r)
+            }
+            fn make(&mut self, _: &MakeRequest) -> Result<Made, BrainError> {
+                Ok(Made {
+                    text: "숲은 시원하다[1]. 바다도 그렇다[2].".into(),
+                    sources: ["https://a.kr/1", "https://b.kr/2"]
+                        .map(|url| SourceDraft {
+                            title: "두뇌가 적은 제목".into(),
+                            url: url.into(),
+                            quote: String::new(),
+                        })
+                        .to_vec(),
+                    seen: self.0.clone(),
+                    ..Default::default()
+                })
+            }
+        }
+        let req = MakeRequest {
+            instruction: "근거".into(),
+            research: true,
+            known: vec![SourceDraft {
+                title: "숲".into(),
+                url: "https://a.kr/1".into(),
+                quote: "카드의 구절".into(),
+            }],
+            ..Default::default()
+        };
+        // 이번 검색에 또 나왔는데 구절을 비워 둔 때도 카드의 것으로
+        for seen in [vec![], vec!["https://a.kr/1".to_string()]] {
+            let made = make(&mut Card(seen), &req, &Quote).unwrap();
+            assert_eq!(
+                made.text,
+                "숲은 시원하다[1]. 바다도 그렇다[확인 필요].\n\n[1] 숲, https://a.kr/1"
+            );
+            assert_eq!(made.sources[0].quote, "카드의 구절");
+        }
+    }
+
     #[test]
     fn citations_already_in_the_text_survive_an_edit() {
         for same in [

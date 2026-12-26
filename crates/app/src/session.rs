@@ -551,7 +551,11 @@ impl Session {
             Via::Block if self.is_block_insert(&e.deleted, &e.inserted) => {
                 (kind::BLOCK_INSERT, Insert::As(Origin::AiWrite, None))
             }
-            Via::Block => (kind::AI_UNVERIFIED, Insert::As(Origin::Unknown, None)),
+            // 출처 번호와 목록도 글쓴이가 지은 말이 아니다
+            Via::Cite if crate::cite::is_cite_insert(&e.deleted, &e.inserted) => {
+                (kind::EDIT, Insert::As(Origin::AiWrite, None))
+            }
+            Via::Block | Via::Cite => (kind::AI_UNVERIFIED, Insert::As(Origin::Unknown, None)),
         }
     }
 

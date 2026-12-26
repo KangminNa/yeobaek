@@ -2,6 +2,7 @@
 //! 화면에 파일 권한을 주지 않는다: 화면은 열기 대화상자로 경로만 고르고, 읽기·쓰기는 명령으로 부탁한다.
 
 pub mod block;
+pub mod cite;
 pub mod collect;
 mod commands;
 pub mod convert;
@@ -172,6 +173,7 @@ pub fn run() {
             commands::doc::list_cards,
             commands::doc::set_card_off,
             commands::doc::open_source,
+            commands::doc::cite,
             commands::doc::search_web,
             commands::doc::restore_lost,
             commands::doc::drop_lost,

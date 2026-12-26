@@ -245,12 +245,7 @@ impl Session {
     fn evidence(&self, cursor: Option<usize>, used: &[&str]) -> Result<Vec<Evidence>, String> {
         let mut out = Vec::new();
         if used.contains(&"cards") {
-            for c in self
-                .cards()?
-                .into_iter()
-                .filter(|c| !matches!(c.status, CardStatus::Bad | CardStatus::Faded))
-                .take(crate::talk::CONTEXT_CARDS)
-            {
+            for c in self.context_cards()? {
                 for s in &c.sources {
                     if let Some(q) = s.quote.as_deref().filter(|q| !q.trim().is_empty()) {
                         out.push(Evidence {

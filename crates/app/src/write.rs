@@ -13,7 +13,7 @@
 use serde::Serialize;
 use serde_json::json;
 use yeobaek_brain::proxy::Routed;
-use yeobaek_brain::{BrainError, Made, MakeRequest, Previous};
+use yeobaek_brain::{BrainError, Made, MakeRequest, Previous, SourceDraft};
 use yeobaek_core::card::{CardKind, Source};
 use yeobaek_store::kind;
 
@@ -151,6 +151,19 @@ impl Session {
                 used.push(item.key);
                 req.context.extend(part);
             }
+        }
+        if research && used.contains(&"cards") {
+            let sources = self.context_cards()?.into_iter().flat_map(|c| c.sources);
+            req.known = sources
+                .filter(|s| crate::cite::web(&s.locator))
+                .filter_map(|s| {
+                    Some(SourceDraft {
+                        title: s.title,
+                        url: s.locator,
+                        quote: s.quote.filter(|q| !q.trim().is_empty())?,
+                    })
+                })
+                .collect();
         }
         let data = json!({
             "instruction": instruction,
@@ -353,6 +366,43 @@ mod tests {
             .unwrap();
         let r = p.make(&mk.req, &Pass, &mut NoUsage);
         s.finish_make(&mk, &r, "2026-12-19", at + 1).unwrap()
+    }
+
+    /// 찾아 쓰기에는 맥락으로 보낸 카드의 자료를 확인할 구절과 함께 넘긴다. 카드를 빼면 넘기지 않는다
+    #[test]
+    fn research_make_may_cite_the_cards_it_sent() {
+        let path = temp_doc("cards");
+        let (mut s, _) = Session::open(&path).unwrap();
+        for (id, status, url) in [
+            ("a", "new", "https://a.kr/1"),
+            ("b", "bad", "https://b.kr/2"),
+            ("f", "new", "/서재/책.pdf"),
+        ] {
+            s.store()
+                .add_card(&yeobaek_store::CardRow {
+                    id: id.into(),
+                    kind: "evidence".into(),
+                    status: status.into(),
+                    sources: format!(r#"[{{"title":"숲","locator":"{url}","quote":"구절"}}]"#),
+                    trigger_reason: "{}".into(),
+                    ..Default::default()
+                })
+                .unwrap();
+        }
+        let mut known = |research, exclude: &[&str]| {
+            let ask = MakeAsk {
+                instruction: "근거".into(),
+                research,
+                exclude: exclude.iter().map(|e| e.to_string()).collect(),
+                ..MakeAsk::default()
+            };
+            let req = s.begin_make(&ask, clock(now_ms())).unwrap().req;
+            req.known.into_iter().map(|k| k.url).collect::<Vec<_>>()
+        };
+        assert_eq!(known(true, &[]), ["https://a.kr/1"]);
+        assert!(known(true, &["cards"]).is_empty());
+        assert!(known(false, &[]).is_empty());
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 
     /// 찾아 쓰기: 확인한 출처만 [n]과 목록으로 남고, 모은 것에 카드로 쌓이며, 같은 자료는 두 번 쌓이지 않는다

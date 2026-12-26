@@ -93,6 +93,9 @@ pub struct MakeRequest {
     pub previous: Option<Previous>,
     /// 웹에서 찾아 쓴다. 출처 번호([1])를 달고, 출처는 확인을 지난 것만 남는다
     pub research: bool,
+    /// 맥락의 cards에 든 자료. 이번에 찾지 않았어도 출처로 댈 수 있다. 두뇌에는 구절을 보내지 않으므로 여기 것으로 다시 확인한다
+    #[serde(skip)]
+    pub known: Vec<SourceDraft>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
@@ -738,10 +741,17 @@ pub fn make(
         check.known_entries(&made.entries);
         let seen: Vec<String> = made.seen.iter().map(|u| seen_key(u)).collect();
         for mut s in raw {
-            let result = if !seen.contains(&seen_key(&s.url)) {
-                Err(UNSEEN.to_string())
-            } else {
+            let key = seen_key(&s.url);
+            let found = seen.contains(&key);
+            let known = req.known.iter().find(|k| seen_key(&k.url) == key);
+            // 이번에 다시 찾지 않았거나, 카드에서 가져와 구절을 비워 둔 자료
+            if let Some(k) = known.filter(|_| !found || s.quote.trim().is_empty()) {
+                s = k.clone();
+            }
+            let result = if found || known.is_some() {
                 check.confirm(&s.url, &s.quote)
+            } else {
+                Err(UNSEEN.to_string())
             };
             match result {
                 Ok(c) => match made

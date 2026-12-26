@@ -14,7 +14,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use yeobaek_brain::proxy::Routed;
 use yeobaek_brain::{AskRequest, BrainError, ContextPart};
-use yeobaek_core::card::{CardKind, CardStatus};
+use yeobaek_core::card::{Card, CardKind, CardStatus};
 use yeobaek_core::guard::{Item, ItemKind};
 use yeobaek_core::keyword;
 use yeobaek_core::text::{char_len, paragraphs};
@@ -312,6 +312,13 @@ impl Session {
         Ok(())
     }
 
+    /// 맥락에 넣는 카드: 치우지 않은 것 가운데 앞의 몇 장
+    pub(crate) fn context_cards(&self) -> Result<Vec<Card>, String> {
+        let keep = |c: &Card| !matches!(c.status, CardStatus::Bad | CardStatus::Faded);
+        let cards = self.cards()?.into_iter().filter(keep);
+        Ok(cards.take(CONTEXT_CARDS).collect())
+    }
+
     /// 맥락 항목과 두뇌로 갈 글. 목적과 고정한 결정은 `AskRequest`의 제자리로 가므로 글이 없다
     pub(crate) fn context(
         &self,
@@ -390,12 +397,7 @@ impl Session {
             out.push((item("hesitations", label, false), part("hesitations", body)));
         }
 
-        let cards: Vec<_> = self
-            .cards()?
-            .into_iter()
-            .filter(|c| !matches!(c.status, CardStatus::Bad | CardStatus::Faded))
-            .take(CONTEXT_CARDS)
-            .collect();
+        let cards = self.context_cards()?;
         if !cards.is_empty() {
             let body = cards
                 .iter()

@@ -318,23 +318,25 @@ export function droppable(c: Card): { numbers: boolean } | null {
   return quotes.length ? { numbers: quotes.some((q) => /\d/.test(q)) } : null;
 }
 
-/** 웹 주소면 여는 단추와 복사 단추, 아니면(서재의 파일, 지난 글) 글자 */
+/** 웹 주소면 여는 단추와 복사 단추, 본문에 다는 단추. 아니면(서재의 파일, 지난 글) 글자 */
 function address(locator: string, index: number): Child[] {
   if (!/^https?:\/\//i.test(locator)) return [locator];
   return [
     el("button", { type: "button", class: "link source-open", "data-index": String(index), title: "브라우저로 엽니다" }, locator),
     " ",
     el("button", { type: "button", class: "link source-copy", title: "주소를 복사합니다" }, "복사"),
+    " ",
+    el("button", { type: "button", class: "link source-cite", title: "커서가 있는 문장에 [번호]를 달고, 출처 목록에 제목과 주소를 적습니다" }, "출처 달기"),
   ];
 }
 
 /** 누른 것이 카드의 출처 단추면 무엇을 할지. 카드가 다시 그려져도 되게 칸에서 위임으로 받는다 */
-export function sourceClick(target: EventTarget | null): { card: string; index: number; address: string; copy: boolean } | null {
-  const btn = target instanceof Element ? target.closest(".source-open, .source-copy") : null;
+export function sourceClick(target: EventTarget | null): { card: string; index: number; address: string; act: "open" | "copy" | "cite" } | null {
+  const btn = target instanceof Element ? target.closest(".source-open, .source-copy, .source-cite") : null;
   const card = btn?.closest<HTMLElement>(".card");
   const open = btn?.parentElement?.querySelector<HTMLElement>(".source-open");
   if (!btn || !card || !open) return null;
-  return { card: card.dataset.id!, index: Number(open.dataset.index), address: open.textContent!, copy: btn !== open };
+  return { card: card.dataset.id!, index: Number(open.dataset.index), address: open.textContent!, act: btn === open ? "open" : btn.matches(".source-copy") ? "copy" : "cite" };
 }
 
 function cardEl(c: Card): HTMLElement {
