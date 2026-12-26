@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use tauri::{AppHandle, State};
 use yeobaek_brain::proxy::Models;
 use yeobaek_library::root::RealProbe;
-use yeobaek_library::{Imported, claude_code};
+use yeobaek_library::{Forgotten, Imported, claude_code};
 
 use crate::commands::library::{current_library, spawn_reindex, with_index};
 use crate::session::now_ms;
@@ -128,6 +128,26 @@ pub(crate) async fn import_sessions(app: AppHandle) -> Result<Imported, String> 
             setup::import_sessions(&config_path()?, &lib, idx, &dir, now_ms())
         })?;
         state.set_config(config);
+        Ok(r)
+    })
+    .await
+}
+
+/// 지난 대화 가져오기를 끄고, 가져온 것을 색인과 서재의 사본에서 지운다. 원래 기록은 그대로다
+#[tauri::command]
+pub(crate) async fn forget_sessions(app: AppHandle) -> Result<Forgotten, String> {
+    aside(app, move |state| {
+        // 먼저 끈다: 앱을 켤 때 뒤에서 도는 가져오기가 지운 뒤에 다시 넣지 않게
+        let config = setup::stop_import(&config_path()?)?;
+        state.config.lock().map_err(|e| e.to_string())?.import = config.import;
+        let lib = current_library(&state);
+        let r = with_index(&state, |idx| idx.forget_claude_code(lib.as_ref()))?;
+        // 다음 부탁에 붙이려고 찾아 둔 구절도 버린다
+        if let Ok(mut g) = state.session.lock()
+            && let Some(s) = g.as_mut()
+        {
+            s.forget_sessions();
+        }
         Ok(r)
     })
     .await

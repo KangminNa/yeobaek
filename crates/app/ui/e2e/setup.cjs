@@ -31,7 +31,7 @@ const OPENAI = 'sk-proj-OPENSECRET0123456789abcdef';
       ],
       library: null,
       default_library: '/home/me/여백',
-      sessions: { found: 3, projects: 2, enabled: false, imported_turns: 0 },
+      sessions: { found: 3, projects: 2, enabled: false, imported_turns: 0, only_copies: 0 },
       editor: { font: 'serif', size: 20, line_height: 2.2, width: 600 },
     };
     const copy = () => JSON.parse(JSON.stringify(v));
@@ -73,6 +73,12 @@ const OPENAI = 'sk-proj-OPENSECRET0123456789abcdef';
         v.sessions.enabled = true;
         v.sessions.imported_turns = 120;
         return { sessions: 3, unchanged: 0, turns: 120, redacted: window.__clean ? 0 : 2, failed: [] };
+      }
+      if (cmd === 'forget_sessions') {
+        v.sessions.enabled = false;
+        if (window.__stuck) throw '서재 색인을 열지 못했습니다';
+        v.sessions.imported_turns = 0;
+        return { sessions: 3, turns: 120, left: [], elsewhere: 1, traces: false };
       }
       if (cmd === 'new_doc') {
         if (args.title.includes('<')) throw `제목에 쓸 수 없는 글자가 있습니다: '<'`;
@@ -170,7 +176,8 @@ const OPENAI = 'sk-proj-OPENSECRET0123456789abcdef';
 
   // 5) 지난 대화 가져오기(선택)
   assert.match(await page.textContent('.setup-step:nth-of-type(3) .setup-state'), /지우지만 놓칠 수 있습니다/);
-  assert.match(await page.textContent('.setup-step:nth-of-type(3) .setup-state'), /대화 3개\(프로젝트 2개\)/);
+  assert.match(await page.textContent('.setup-step:nth-of-type(3) .setup-state'), /대화 3개\(이 컴퓨터의 모든 프로젝트 2개\)/);
+  assert.strictEqual(await page.isVisible('text=끄고 가져온 대화 지우기'), false, '가져온 것이 없으면 지우기도 없다');
   await page.click('.setup-step:nth-of-type(3) button');
   await page.waitForFunction(() => document.querySelector('.setup-step:nth-of-type(3) .setup-msg').textContent.includes('가져왔습니다'));
   assert.strictEqual(
@@ -183,6 +190,29 @@ const OPENAI = 'sk-proj-OPENSECRET0123456789abcdef';
   await page.click('.setup-step:nth-of-type(3) button');
   await page.waitForFunction(() => document.querySelector('.setup-step:nth-of-type(3) .setup-msg').textContent.includes('지운 비밀 없음'));
   if (process.argv[2]) await page.screenshot({ path: process.argv[2], fullPage: true });
+
+  // 5-2) 끄고 지우기: 한 번 누르면 무엇이 지워지는지 말하고, 다른 곳으로 가면 거둔다. 두 번째에 지운다
+  const sess = '.setup-step:nth-of-type(3)';
+  const said = (t) => page.waitForFunction(([s, t]) => document.querySelector(`${s} .setup-msg`).textContent.includes(t), [sess, t]);
+  await page.click(`${sess} >> text=끄고 가져온 대화 지우기`);
+  await said('원래 Claude Code 기록은 건드리지 않습니다');
+  await page.locator(`${sess} .setup-row button`).first().focus();
+  await page.waitForSelector(`${sess} >> text=끄고 가져온 대화 지우기`);
+  assert.strictEqual((await calls('forget_sessions')).length, 0);
+  // 못 지우면 까닭을 말하고 단추를 남긴다
+  await page.evaluate(() => (window.__stuck = true));
+  await page.click(`${sess} >> text=끄고 가져온 대화 지우기`);
+  if (process.argv[2]) await page.screenshot({ path: process.argv[2].replace('.png', '-forget.png'), fullPage: true });
+  await page.click(`${sess} >> text=정말 지우기`);
+  await said('다 지우지 못했습니다: 서재 색인을 열지 못했습니다');
+  await page.evaluate(() => (window.__stuck = false));
+  await page.click(`${sess} >> text=끄고 가져온 대화 지우기`);
+  await page.click(`${sess} >> text=정말 지우기`);
+  await said('대화 3개(말 120개)를 지웠습니다. 1개는 이 서재에 사본이 없었습니다');
+  assert.strictEqual((await calls('forget_sessions')).length, 2);
+  assert.strictEqual(await page.isVisible(`${sess} >> text=지우기`), false);
+  assert.strictEqual(await page.evaluate(() => document.activeElement.textContent), '가져오기', '초점을 잃지 않는다');
+  assert.match(await page.textContent(`${sess} .setup-state`), /대화 3개.*를 찾았습니다/);
 
   // 6) 첫 글: 쓸 수 없는 제목은 까닭, 맞으면 화면이 닫히고 그 글이 열린다
   await page.fill('input[aria-label="새 글 제목"] >> nth=-1', '<b>제목</b>');

@@ -64,7 +64,10 @@ export function createSetup(root: HTMLElement, d: SetupDeps) {
   // 3. 지난 대화
   const sessState = el("p", { class: "setup-state" });
   const sessGo = el("button", { type: "button" }, "가져오기") as HTMLButtonElement;
+  const sessDel = el("button", { type: "button", class: "link" }) as HTMLButtonElement;
   const sessMsg = el("p", { class: "setup-msg", "aria-live": "polite" });
+  /** 지우기는 두 번 눌러야 한다. 무엇이 지워지는지 읽고 누르게 한다 */
+  let sessSure = false;
 
   // 4. 글씨: 움직이는 동안 바로 보이고, 손을 떼면 저장한다
   let typeSaved: backend.Editor = { ...DEFAULT_EDITOR };
@@ -151,7 +154,7 @@ export function createSetup(root: HTMLElement, d: SetupDeps) {
         el("div", { class: "setup-row" }, libPath, libHere, libPick),
         libMsg,
       ),
-      section("3", "지난 대화 가져오기 (선택)", sessState, el("div", { class: "setup-row" }, sessGo), sessMsg),
+      section("3", "지난 대화 가져오기 (선택)", sessState, el("div", { class: "setup-row" }, sessGo, sessDel), sessMsg),
       section(
         "4",
         "글씨",
@@ -220,9 +223,12 @@ export function createSetup(root: HTMLElement, d: SetupDeps) {
       ? `가져오기가 켜져 있습니다. 가져온 말 ${s.imported_turns.toLocaleString("ko-KR")}개. 앱을 열 때 새 대화를 더 가져옵니다.`
       : s.found === 0
         ? "이 컴퓨터에서 Claude Code 대화를 찾지 못했습니다. 건너뛰어도 됩니다."
-        : `Claude Code 대화 ${s.found}개(프로젝트 ${s.projects}개)를 찾았습니다. 가져오면 예전 대화 맥락을 여백에서 쓸 수 있습니다. 내 말과 모델의 말을 나눠 서재의 세션 폴더에 사본을 두고, 키·토큰·비밀번호처럼 보이는 글은 지우지만 놓칠 수 있습니다. 원래 파일은 읽기만 합니다.`;
+        : `Claude Code 대화 ${s.found}개(이 컴퓨터의 모든 프로젝트 ${s.projects}개)를 찾았습니다. 가져오면 예전 대화 맥락을 여백에서 쓸 수 있습니다. 내 말과 모델의 말을 나눠 서재의 세션 폴더에 사본을 두고, 키·토큰·비밀번호처럼 보이는 글은 지우지만 놓칠 수 있습니다. 원래 파일은 읽기만 합니다.`;
     sessGo.textContent = s.enabled ? "새 대화 가져오기" : "가져오기";
     sessGo.disabled = busy || !v.library || s.found === 0;
+    sessDel.hidden = !s.enabled && s.imported_turns === 0;
+    sessDel.disabled = busy;
+    sessDel.textContent = sessSure ? "정말 지우기" : "끄고 가져온 대화 지우기";
     if (!v.library && s.found > 0) sessMsg.textContent = "서재를 먼저 골라 주세요.";
 
     titleInput.disabled = titleGo.disabled = busy || !v.library;
@@ -486,6 +492,47 @@ export function createSetup(root: HTMLElement, d: SetupDeps) {
     }),
   );
 
+  sessDel.addEventListener("blur", () => {
+    if (!sessSure || busy) return;
+    sessSure = false;
+    sessMsg.textContent = "";
+    draw();
+  });
+  sessDel.addEventListener("click", async () => {
+    if (busy) return;
+    if (!sessSure) {
+      sessSure = true;
+      const lost = v!.sessions.only_copies;
+      sessMsg.textContent =
+        "가져온 대화를 서재의 사본과 찾기에서 모두 지우고, 앞으로 가져오지 않습니다. 원래 Claude Code 기록은 건드리지 않습니다. " +
+        (lost ? `그 가운데 ${lost}개는 원래 기록이 이미 사라져 다시 가져올 수 없습니다. ` : "") +
+        "이미 카드가 된 구절은 그 글에 남습니다.";
+      draw();
+      return;
+    }
+    await run(async () => {
+      sessSure = false;
+      sessMsg.textContent = "지우는 중…";
+      try {
+        const r = await backend.forgetSessions();
+        const parts = [`가져오기를 끄고 대화 ${r.sessions}개(말 ${r.turns.toLocaleString("ko-KR")}개)를 지웠습니다.`];
+        if (r.left.length)
+          parts.push(`사본 ${r.left.length}개는 지우지 못했습니다. 서재의 "세션/claude-code" 폴더를 직접 지워 주세요.`);
+        if (r.traces)
+          parts.push("색인 파일을 정리하지 못해 글자 조각이 남았을 수 있습니다. 디스크 여유를 만든 뒤 가져오고 다시 지우면 없어집니다.");
+        if (r.elsewhere)
+          parts.push(
+            `${r.elsewhere}개는 이 서재에 사본이 없었습니다. 서재를 옮긴 적이 있으면 예전 서재의 "세션/claude-code" 폴더도 지워 주세요.`,
+          );
+        sessMsg.textContent = parts.join(" ");
+      } catch (err) {
+        sessMsg.textContent = `다 지우지 못했습니다: ${err}`;
+      }
+      v = await backend.setupView().catch(() => v); // 못 지웠어도 가져오기는 꺼졌을 수 있다
+    });
+    if (sessDel.hidden) (sessGo.disabled ? close : sessGo).focus(); // 누른 단추가 사라지면 초점도 사라져 Esc가 듣지 않는다
+  });
+
   titleForm.addEventListener("submit", (e) => {
     e.preventDefault();
     void run(async () => {
@@ -518,6 +565,7 @@ export function createSetup(root: HTMLElement, d: SetupDeps) {
     async show() {
       v = await backend.setupView();
       libCandidate = null;
+      sessSure = false;
       typeSaved = normalize(v.editor);
       for (const m of [modelMsg, libMsg, sessMsg, titleMsg, typeMsg]) m.textContent = "";
       for (const r of keyRows.values()) r.msg.textContent = "";

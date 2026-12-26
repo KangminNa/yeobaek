@@ -439,7 +439,7 @@ export interface SetupView {
   images: Choice[];
   library: string | null;
   default_library: string | null;
-  sessions: { found: number; projects: number; enabled: boolean; imported_turns: number };
+  sessions: { found: number; projects: number; enabled: boolean; imported_turns: number; only_copies: number };
   editor: Editor;
 }
 
@@ -524,6 +524,9 @@ export const planSources = (ask: string) => invoke<SourcePlan>("plan_sources", {
 export const checkSource = (id: string) => invoke<SourceView[]>("check_source", { id });
 export const chooseLibrary = (path: string) => invoke<SetupView>("choose_library", { path });
 export const importSessions = () => invoke<Imported>("import_sessions");
+/** 가져오기를 끄고 가져온 것을 지운다. elsewhere: 이 서재에 사본이 없던 대화 */
+export const forgetSessions = () =>
+  invoke<{ sessions: number; turns: number; left: string[]; elsewhere: number; traces: boolean }>("forget_sessions");
 export const newDoc = (title: string) => invoke<string>("new_doc", { title });
 
 /** 이 글을 열 자리. 동기화 폴더의 글이면 앱이 서재에 사본을 만들지 묻고 사본의 경로를 준다. 그만두면 null */

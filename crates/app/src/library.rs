@@ -152,6 +152,11 @@ impl Session {
         self.library = hits;
     }
 
+    /// 가져온 대화를 지웠다: 찾아 둔 구절에서도 뺀다
+    pub fn forget_sessions(&mut self) {
+        self.library.retain(|h| h.kind != HitKind::Session);
+    }
+
     pub fn take_library_due(&mut self) -> Option<LibraryAsk> {
         self.library_due.take()
     }

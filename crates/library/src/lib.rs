@@ -112,6 +112,21 @@ pub struct Imported {
     pub failed: Vec<String>,
 }
 
+/// 가져온 대화를 지운 결과
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct Forgotten {
+    /// 지운 대화 수
+    pub sessions: usize,
+    /// 지운 말 수
+    pub turns: usize,
+    /// 지우지 못한 사본(경로와 까닭)
+    pub left: Vec<String>,
+    /// 이 서재에 사본이 없던 대화 수. 서재를 옮겼으면 예전 서재에 남아 있다
+    pub elsewhere: usize,
+    /// 색인 파일을 새로 쓰지 못해 지운 글자의 조각이 남았을 수 있다
+    pub traces: bool,
+}
+
 /// 서재 색인
 pub struct Index {
     pub(crate) conn: Connection,
@@ -188,13 +203,11 @@ impl Index {
             .collect();
 
         // 사본(읽기 전용). 늘어난 파일이면 통째로 다시 쓴다
-        let dir = lib
-            .root()
-            .join("세션")
-            .join(claude_code::SOURCE)
-            .join(safe_name(&f.project));
-        fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-        let copy = dir.join(format!("{}.jsonl", safe_name(&f.session_id)));
+        let dir = lib.root().join("세션").join(claude_code::SOURCE);
+        let copy = copy_path(&dir, &f.project, &f.session_id);
+        if let Some(d) = copy.parent() {
+            fs::create_dir_all(d).map_err(|e| e.to_string())?;
+        }
         let lines: String = clean
             .iter()
             .map(|t| {
@@ -233,6 +246,70 @@ impl Index {
         Ok(Some((added, redacted)))
     }
 
+    /// 가져온 Claude Code 대화를 색인과 서재의 사본에서 모두 지운다. 원래 기록 파일과 색인한 자료는 그대로 둔다.
+    /// 놓친 비밀이 들어 있을 수 있으므로 색인 파일의 빈 자리에도 남기지 않는다
+    pub fn forget_claude_code(&mut self, lib: Option<&Library>) -> Result<Forgotten, String> {
+        let e = |e: rusqlite::Error| e.to_string();
+        let source = claude_code::SOURCE;
+        let turns = self.turn_count(source).map_err(e)?;
+        let copies: Vec<(String, String)> = self
+            .conn
+            .prepare("SELECT DISTINCT project, session_id FROM imports WHERE source = ?1")
+            .and_then(|mut st| {
+                st.query_map([source], |r| Ok((r.get(0)?, r.get(1)?)))?
+                    .collect()
+            })
+            .map_err(e)?;
+        let dir = lib.map(|l| l.root().join("세션").join(source));
+        let elsewhere = copies
+            .iter()
+            .filter(|(project, session)| {
+                !dir.as_ref()
+                    .is_some_and(|d| copy_path(d, project, session).is_file())
+            })
+            .count();
+
+        // 끝에 파일을 새로 써야 흔적까지 없어진다. 그럴 자리가 있는지 먼저 해 본다:
+        // 디스크가 모자라면 아무것도 지우지 않고 알린다(다시 누를 수 있게)
+        self.conn.execute_batch("VACUUM").map_err(|e| {
+            format!("색인 파일을 정리하지 못했습니다(디스크 여유를 확인해 주세요): {e}")
+        })?;
+        // 글자 색인은 지운 줄의 글자를 한동안 품고 있어 새로 만든다
+        let tx = self.conn.transaction().map_err(e)?;
+        tx.execute("DELETE FROM turns WHERE source = ?1", [source])
+            .map_err(e)?;
+        tx.execute("DELETE FROM imports WHERE source = ?1", [source])
+            .map_err(e)?;
+        tx.execute_batch("DROP TABLE turns_fts").map_err(e)?;
+        tx.execute_batch(INDEX_SCHEMA).map_err(e)?;
+        tx.execute_batch("INSERT INTO turns_fts (rowid, text) SELECT id, text FROM turns")
+            .map_err(e)?;
+        tx.commit().map_err(e)?;
+        // SQLite는 지운 글자를 파일의 빈 자리에 남긴다(`secure_delete`를 켜도 쪽을 합칠 때의 조각은 남는다)
+        let traces = self.conn.execute_batch("VACUUM").is_err();
+
+        Ok(Forgotten {
+            sessions: copies.len(),
+            turns,
+            left: dir.map(|d| remove_copies(&d)).unwrap_or_default(),
+            elsewhere,
+            traces,
+        })
+    }
+
+    /// 원래 기록이 사라져, 지우면 다시 가져올 수 없는 대화 수
+    pub fn only_copies(&self, source: &str) -> rusqlite::Result<usize> {
+        let mut st = self
+            .conn
+            .prepare("SELECT path FROM imports WHERE source = ?1")?;
+        let paths = st.query_map([source], |r| r.get::<_, String>(0))?;
+        let mut n = 0;
+        for p in paths {
+            n += usize::from(!Path::new(&p?).exists());
+        }
+        Ok(n)
+    }
+
     /// 가져온 말 수(출처별)
     pub fn turn_count(&self, source: &str) -> rusqlite::Result<usize> {
         self.conn.query_row(
@@ -269,13 +346,60 @@ fn safe_name(s: &str) -> String {
     if t.is_empty() { "_".into() } else { t }
 }
 
+/// 대화 사본의 자리: `<프로젝트>/<세션>.jsonl`
+fn copy_path(dir: &Path, project: &str, session: &str) -> PathBuf {
+    dir.join(safe_name(project))
+        .join(format!("{}.jsonl", safe_name(session)))
+}
+
+/// 대화 사본을 지운다. 사본의 자리에 있는 `.jsonl` 파일만 지우고, 사용자가 둔 다른 파일과 바로 가기 폴더는 건드리지 않는다.
+/// 지우지 못한 것을 돌려준다
+fn remove_copies(dir: &Path) -> Vec<String> {
+    let mut left = Vec::new();
+    let list = |d: &Path, left: &mut Vec<String>| match fs::read_dir(d) {
+        Ok(it) => it.flatten().collect::<Vec<_>>(),
+        Err(e) => {
+            if e.kind() != io::ErrorKind::NotFound {
+                left.push(format!("{}: {e}", d.display()));
+            }
+            Vec::new()
+        }
+    };
+    for project in list(dir, &mut left) {
+        if !project.file_type().is_ok_and(|t| t.is_dir()) {
+            continue;
+        }
+        for f in list(&project.path(), &mut left) {
+            let path = f.path();
+            if path.extension().is_none_or(|x| x != "jsonl")
+                || !f.file_type().is_ok_and(|t| t.is_file())
+            {
+                continue;
+            }
+            // 읽기 전용이면 지우지 못하는 운영체제가 있다
+            let _ = writable(&path);
+            if let Err(e) = fs::remove_file(&path) {
+                left.push(format!("{}: {e}", path.display()));
+            }
+        }
+        // 비었을 때만 지워진다
+        let _ = fs::remove_dir(project.path());
+    }
+    let _ = fs::remove_dir(dir);
+    left
+}
+
+fn writable(path: &Path) -> io::Result<()> {
+    let mut p = fs::metadata(path)?.permissions();
+    #[allow(clippy::permissions_set_readonly_false)]
+    p.set_readonly(false);
+    fs::set_permissions(path, p)
+}
+
 /// 읽기 전용 사본을 (다시) 쓴다
 fn write_read_only(path: &Path, text: &str) -> io::Result<()> {
-    if let Ok(meta) = fs::metadata(path) {
-        let mut p = meta.permissions();
-        #[allow(clippy::permissions_set_readonly_false)]
-        p.set_readonly(false);
-        fs::set_permissions(path, p)?;
+    if path.exists() {
+        writable(path)?;
     }
     fs::write(path, text)?;
     let mut p = fs::metadata(path)?.permissions();
@@ -469,6 +593,82 @@ mod tests {
         let mut gone = found.clone();
         gone[0].path = proj.join("없음.jsonl");
         assert_eq!(idx.import_claude_code(&lib, &gone, 4).failed.len(), 1);
+        fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// 가져온 대화를 지우면 색인 파일과 사본 어디에도 글자가 남지 않는다. 자료와 원래 기록, 사용자가 둔 파일은 남는다
+    #[test]
+    fn forgetting_leaves_no_trace_and_touches_nothing_else() {
+        let base = temp("forget");
+        let proj = base.join("projects/-home-me-논문");
+        fs::create_dir_all(&proj).unwrap();
+        let file = proj.join("s1.jsonl");
+        // 여러 쪽에 걸치게: 지운 자리가 파일에 남는지 본다
+        let many: String = (0..400)
+            .map(|i| {
+                format!(
+                    r#"{{"type":"user","uuid":"n{i}","timestamp":"2026-12-19T01:00:00Z","message":{{"role":"user","content":"놓친비밀 qzxsecret {i} 번째 말"}}}}"#
+                ) + "\n"
+            })
+            .collect();
+        fs::write(&file, claude_code::tests::sample() + &many).unwrap();
+        let original = fs::read(&file).unwrap();
+        let lib = Library::init(base.join("서재")).unwrap();
+        fs::write(lib.root().join("자료/메모.txt"), "그늘 자료는 남는다").unwrap();
+        let db = base.join("index.db");
+        let mut idx = Index::open(&db).unwrap();
+        idx.reindex(&lib, 1);
+        let found = claude_code::scan(&base.join("projects"));
+        idx.import_claude_code(&lib, &found, 1);
+        let has = |what: &str| {
+            let b = fs::read(&db).unwrap();
+            b.windows(what.len()).any(|w| w == what.as_bytes())
+        };
+        assert!(has("qzxsecret"));
+        assert!(!idx.search_turns("qzxsecret").unwrap().is_empty());
+        let mine = lib.root().join("세션/claude-code/논문/내 메모.txt");
+        fs::write(&mine, "내가 둔 것").unwrap();
+        // 원래 기록이 있으면 다시 가져올 수 있다
+        assert_eq!(idx.only_copies(claude_code::SOURCE).unwrap(), 0);
+
+        let r = idx.forget_claude_code(Some(&lib)).unwrap();
+        assert_eq!((r.sessions, r.turns, r.elsewhere), (1, 403, 0));
+        assert!(r.left.is_empty() && !r.traces, "{:?}", r.left);
+        assert!(!has("qzxsecret") && !has("놓친비밀") && !has("s1.jsonl"));
+        assert!(idx.search_turns("qzxsecret").unwrap().is_empty());
+        // 글자 색인에 세 글자 조각도 남지 않는다: 새로 만든 색인과 크기가 같다
+        let size = |i: &Index| -> i64 {
+            i.conn
+                .query_row("SELECT sum(length(block)) FROM turns_fts_data", [], |r| {
+                    r.get(0)
+                })
+                .unwrap()
+        };
+        assert_eq!(size(&idx), size(&Index::in_memory().unwrap()));
+        assert!(!mine.with_file_name("s1.jsonl").exists());
+        assert_eq!(fs::read_to_string(&mine).unwrap(), "내가 둔 것");
+        assert_eq!(fs::read(&file).unwrap(), original);
+        assert_eq!(idx.reindex(&lib, 2).unchanged, 1, "자료는 다시 읽지 않는다");
+        assert_eq!(idx.search("그늘 자료", 5, None).len(), 1);
+        // 두 번 눌러도 된다
+        assert_eq!(
+            idx.forget_claude_code(Some(&lib)).unwrap(),
+            Forgotten::default()
+        );
+
+        // 지운 뒤 다시 가져오면 처음부터 다 들어온다
+        assert_eq!(idx.import_claude_code(&lib, &found, 3).turns, 403);
+        assert!(!idx.search_turns("qzxsecret").unwrap().is_empty());
+        // 서재를 옮겼으면 사본이 다른 곳에 남았다고 알린다. 비면 폴더도 지운다
+        let moved = Library::init(base.join("새 서재")).unwrap();
+        fs::remove_file(&file).unwrap();
+        assert_eq!(idx.only_copies(claude_code::SOURCE).unwrap(), 1);
+        assert_eq!(idx.forget_claude_code(Some(&moved)).unwrap().elsewhere, 1);
+        assert!(mine.with_file_name("s1.jsonl").exists());
+        fs::remove_file(&mine).unwrap();
+        idx.forget_claude_code(Some(&lib)).unwrap();
+        assert!(!lib.root().join("세션/claude-code").exists());
+        assert!(lib.root().join("세션").exists());
         fs::remove_dir_all(&base).unwrap();
     }
 

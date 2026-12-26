@@ -150,6 +150,10 @@ pub fn run() {
                     };
                     let found = claude_code::scan(&dir);
                     let r = with_index(&state, |idx| {
+                        // 기다리는 사이 사용자가 끄고 지웠을 수 있다
+                        if !state.config()?.import.claude_code {
+                            return Ok(Default::default());
+                        }
                         Ok(idx.import_claude_code(&lib, &found, now_ms()))
                     });
                     match r {
@@ -201,6 +205,7 @@ pub fn run() {
             commands::settings::save_models,
             commands::settings::choose_library,
             commands::settings::import_sessions,
+            commands::settings::forget_sessions,
             commands::library::new_doc,
             commands::library::add_materials,
             commands::library::search_library,

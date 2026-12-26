@@ -81,6 +81,8 @@ pub struct SessionsView {
     pub enabled: bool,
     /// 이미 가져온 말 수
     pub imported_turns: usize,
+    /// 가져온 대화 가운데 원래 기록이 사라진 수(지우면 다시 가져올 수 없다)
+    pub only_copies: usize,
 }
 
 fn choice(id: impl Into<String>, label: impl Into<String>) -> Choice {
@@ -218,6 +220,9 @@ pub fn view(config: &Config, store: &dyn KeyStore, index: Option<&Index>) -> Set
             imported_turns: index
                 .and_then(|i| i.turn_count(claude_code::SOURCE).ok())
                 .unwrap_or(0),
+            only_copies: index
+                .and_then(|i| i.only_copies(claude_code::SOURCE).ok())
+                .unwrap_or(0),
         },
     }
 }
@@ -333,6 +338,11 @@ pub fn import_sessions(
     let r = index.import_claude_code(lib, &found, now_ms);
     let config = yeobaek_brain::config::update_at(config_path, &[Change::ImportClaudeCode(true)])?;
     Ok((r, config))
+}
+
+/// 가져오기를 끈다(앞으로 앱을 열 때 새 대화를 가져오지 않는다)
+pub fn stop_import(config_path: &Path) -> Result<Config, String> {
+    yeobaek_brain::config::update_at(config_path, &[Change::ImportClaudeCode(false)])
 }
 
 /// 서재 색인 자리(앱 데이터 폴더. 다시 만들 수 있으므로 서재 밖)
