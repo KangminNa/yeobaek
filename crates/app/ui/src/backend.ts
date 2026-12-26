@@ -545,6 +545,8 @@ export const savePurpose = (kind: PurposeKind, fields: [string, string][]) =>
   invoke<{ purpose: PurposeView; status: Status }>("save_purpose", { kind, fields });
 export const initialPath = () => invoke<string | null>("initial_path");
 export const listCards = () => invoke<Card[]>("list_cards");
+/** 카드를 치우거나 되돌린다. 다시 그릴 모은 것과 곧 필요할 것을 준다 */
+export const setCardOff = (card: string, off: boolean) => invoke<[Card[], PredictView]>("set_card_off", { card, off });
 export const onCollected = (f: (note: CollectedNote) => void) =>
   listen<CollectedNote>("collected", (e) => f(e.payload));
 /** 검토 보기를 켜고 끈다. 켜면 앱이 바로 한 번 검토한다 */

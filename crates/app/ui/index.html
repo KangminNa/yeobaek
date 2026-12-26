@@ -57,6 +57,7 @@
         </form>
       </aside>
       <aside id="panel" class="panel" aria-label="정보" tabindex="-1">
+        <div class="cards-new"><button id="cards-new" type="button" hidden></button></div>
         <section>
           <h2>지금</h2>
           <div id="now"><p class="muted">글을 열면 진행 과정이 여기에 정리됩니다.</p></div>
@@ -68,6 +69,10 @@
         <section>
           <h2>모은 것</h2>
           <div id="cards"><p class="muted">글을 열면 모은 자료가 여기에 쌓입니다.</p></div>
+          <details id="cards-off" hidden>
+            <summary></summary>
+            <div></div>
+          </details>
         </section>
         <section id="predict-section">
           <h2>곧 필요할 것</h2>

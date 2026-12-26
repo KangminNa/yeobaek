@@ -277,6 +277,19 @@ pub(crate) fn list_cards(state: State<'_, AppState>) -> Result<Vec<Card>, String
     with_session(&state, |s| s.cards())
 }
 
+/// 카드를 치우거나 되돌리고, 다시 그릴 "모은 것"과 "곧 필요할 것"을 준다
+#[tauri::command]
+pub(crate) fn set_card_off(
+    card: String,
+    off: bool,
+    state: State<'_, AppState>,
+) -> Result<(Vec<Card>, PredictView), String> {
+    with_session(&state, |s| {
+        s.set_card_off(&card, off, now_ms())?;
+        Ok((s.cards()?, s.predictions_view()?))
+    })
+}
+
 /// 카드의 `index`번째(0부터) 출처를 브라우저로 연다
 #[tauri::command]
 pub(crate) async fn open_source(card: String, index: usize, app: AppHandle) -> Result<(), String> {

@@ -17,6 +17,7 @@ import * as backend from "./backend";
 import { createBlocks } from "./blocks";
 import { cardDrop } from "./card-drop";
 import { createChat } from "./chat";
+import { createCards } from "./cards";
 import { copy } from "./clipboard";
 import { createColumns } from "./columns";
 import { createLost } from "./lost";
@@ -28,7 +29,7 @@ import { applyEditor } from "./editor-style";
 import { finder, openFind } from "./find";
 import { aiMake, type Edit } from "./input";
 import { createLibrary } from "./library";
-import { collectResult, renderCards, renderNow, renderPredictions, searchClick, sourceClick } from "./panel";
+import { collectResult, renderNow, renderPredictions, searchClick, sourceClick } from "./panel";
 import { createPurpose } from "./purpose";
 import { createReading } from "./reading";
 import { recorder } from "./recorder";
@@ -162,7 +163,8 @@ const columns = createColumns(desk);
 const blocks = createBlocks(desk);
 const review = createReview(desk);
 const reading = createReading(desk);
-const suggest = createSuggest(desk);
+const cards = createCards(desk, showFound);
+const suggest = createSuggest(desk, cards.reveal);
 const chat = createChat(desk, () => (writer?.isOpen() ? writer.marks() : null));
 
 const rec = recorder((edits) => void queue.push(...edits));
@@ -362,8 +364,8 @@ async function openPicked() {
 }
 
 /** 모은 것과 곧 필요할 것. 읽는 동안에도 오므로 desk.paint로 그려 누르던 단추와 읽던 자리를 지킨다 */
-function showFound(cards: backend.Card[] | null, predictions: backend.PredictView | null) {
-  if (cards) desk.paint("cards", () => renderCards($("cards"), cards));
+function showFound(found: backend.Card[] | null, predictions: backend.PredictView | null) {
+  if (found) desk.paint("cards", () => cards.draw(found));
   if (predictions) desk.paint("predictions", () => renderPredictions($("predictions"), $("predict-status"), predictions));
 }
 
@@ -401,8 +403,7 @@ async function openPath(path: string, before?: () => Promise<void>) {
     setDirty(false);
     lastCollect = "";
     showNow(doc.now);
-    // 앞 글의 줄과 번호가 같을 수 있다. 비우고 그린다
-    $("cards").replaceChildren();
+    cards.clear();
     $("predictions").replaceChildren();
     showFound(doc.cards, doc.predictions);
     purpose.show(doc.purpose);
@@ -554,10 +555,10 @@ void backend
     if (nowShown) showNow(nowShown);
     try {
       const seq = openSeq;
-      const cards = await backend.listCards();
+      const found = await backend.listCards();
       const predictions = await backend.predictionsView();
       if (seq !== openSeq) return; // 그사이 다른 글을 열었다
-      showFound(cards, predictions);
+      showFound(found, predictions);
     } catch {
       // 다음 멈춤에 다시 그린다
     }

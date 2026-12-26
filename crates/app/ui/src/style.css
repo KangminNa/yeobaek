@@ -125,7 +125,17 @@ ul.cards { list-style: none; padding: 0; margin: 0; }
 .card { padding: 10px 0; border-top: 1px solid var(--rule); }
 .card:first-child { border-top: 0; padding-top: 0; }
 .card p + p { margin-top: 4px; }
-.card .kind { color: var(--muted); }
+.card .kind, .card-off .kind { color: var(--muted); }
+.card .fresh { margin-left: 6px; padding: 0 5px; border: 1px solid var(--ink); border-radius: 3px; font-size: 11px; }
+.card-actions { display: flex; gap: 12px; }
+.card .card-dismiss { margin-left: auto; color: var(--muted); }
+#cards-off { margin-top: 10px; color: var(--muted); }
+#cards-off summary { cursor: pointer; }
+.card-off { padding: 4px 0; overflow-wrap: anywhere; }
+.card-off.picked { outline: 1px solid var(--ink); outline-offset: 4px; }
+/* 자리를 차지하지 않고 칸 위에 떠 있는다. 나타나도 읽던 것이 밀리지 않는다 */
+.cards-new { position: sticky; top: 0; z-index: 1; height: 0; text-align: center; }
+.cards-new button { padding: 3px 10px; border: 1px solid var(--ink); border-radius: 4px; background: #fff; font-size: 12px; cursor: pointer; }
 .card blockquote { margin: 6px 0 2px; padding-left: 8px; border-left: 2px solid var(--rule); }
 .card .url { color: var(--muted); font-size: 11px; overflow-wrap: anywhere; user-select: text; }
 .card .url button.link { font-size: inherit; color: inherit; text-align: left; overflow-wrap: anywhere; }
@@ -354,7 +364,6 @@ ul.predictions { list-style: none; padding: 0; margin: 0; }
 
 /* 11-3: 끌어다 놓기 */
 .card[draggable="true"] { cursor: grab; }
-.card .card-insert { margin-top: 4px; }
 .card.picked { outline: 1px solid var(--ink); outline-offset: 4px; }
 .drop-line { position: fixed; height: 2px; background: var(--ink); pointer-events: none; z-index: 20; }
 .drop-menu { position: fixed; z-index: 30; display: flex; gap: 6px; align-items: center; padding: 6px 8px; background: #fff; border: 1px solid var(--ink); border-radius: 4px; font-size: 13px; }

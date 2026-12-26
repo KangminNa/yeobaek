@@ -13,7 +13,7 @@ use std::collections::{HashMap, HashSet};
 use serde::Serialize;
 use serde_json::{Value, json};
 use yeobaek_brain::Gathered;
-use yeobaek_core::card::Card;
+use yeobaek_core::card::{Card, CardStatus};
 use yeobaek_core::predict::{self, Outcome};
 use yeobaek_store::{PredictionRow, kind};
 
@@ -78,6 +78,8 @@ impl Session {
         for c in self.all_cards()? {
             let of = predict_of(&c.trigger_reason).and_then(|id| status.get(&id));
             match of.map(String::as_str) {
+                // 치운 것은 접어 두지 않고 "치운 자료"로 보낸다. 새로 모은 것으로는 세지 않는다
+                Some("open") if c.status == CardStatus::Bad => missed.push(c),
                 Some("open") => {}
                 Some("missed") => missed.push(c),
                 _ => ready.push(c),
@@ -200,6 +202,8 @@ impl Session {
     pub fn predictions_view(&self) -> Result<PredictView, String> {
         let rows = self.store.predictions().map_err(err)?;
         let cards = self.all_cards()?;
+        let of =
+            |c: &Card, id| c.status != CardStatus::Bad && predict_of(&c.trigger_reason) == Some(id);
         let open = rows
             .iter()
             .rev()
@@ -210,11 +214,7 @@ impl Session {
                 why: p.why.clone(),
                 terms: serde_json::from_str(&p.terms).unwrap_or_default(),
                 at: p.at,
-                cards: cards
-                    .iter()
-                    .filter(|c| predict_of(&c.trigger_reason) == Some(p.id))
-                    .cloned()
-                    .collect(),
+                cards: cards.iter().filter(|c| of(c, p.id)).cloned().collect(),
             })
             .collect();
         let mut closed: Vec<&PredictionRow> = rows.iter().filter(|p| p.status != "open").collect();
@@ -230,10 +230,7 @@ impl Session {
                     topic: p.topic.clone(),
                     hit: p.status == "hit",
                     at: p.resolved_at.unwrap_or(p.at),
-                    cards: cards
-                        .iter()
-                        .filter(|c| predict_of(&c.trigger_reason) == Some(p.id))
-                        .count(),
+                    cards: cards.iter().filter(|c| of(c, p.id)).count(),
                 })
                 .collect(),
         })
@@ -348,6 +345,8 @@ mod tests {
             "빗나간 예측의 카드는 새것이어도 맨 아래"
         );
         assert_eq!(s.gathered_count().unwrap(), 1, "새로 모은 카드는 아니다");
+        s.set_card_off("c1", true, 2_000).unwrap();
+        assert_eq!(s.predictions_view().unwrap().recent[0].cards, 0);
         assert_eq!(s.store.event_count(kind::PREDICTION_MISSED).unwrap(), 1);
     }
 

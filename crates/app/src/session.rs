@@ -782,11 +782,33 @@ impl Session {
     }
 
     /// "모은 것"의 카드, 최근 것부터. 빗나간 예측에 묶인 카드는 맨 뒤에 둔다
-    /// (맥락에 넣는 앞의 몇 장을 차지하지 않게). 열린 예측에 묶인 카드(접어 둔 것)는 빠진다
+    /// (맥락에 넣는 앞의 몇 장을 차지하지 않게). 열린 예측에 묶인 카드(접어 둔 것)는 빠진다.
+    /// 치운 카드(`Bad`)도 들어 있다: 화면은 접어 두고, 두뇌에 보내는 쪽은 저마다 거른다
     pub fn cards(&self) -> Result<Vec<Card>, String> {
         let (mut cards, missed) = self.split_cards()?;
         cards.extend(missed);
         Ok(cards)
+    }
+
+    /// 카드를 치우거나(`off`) 되돌린다. 치운 카드는 두뇌에 보내지 않는다. 같은 자료를 다시 모으지 않게 지우지는 않는다
+    pub fn set_card_off(&mut self, card: &str, off: bool, at_ms: u64) -> Result<(), String> {
+        let status = if off {
+            CardStatus::Bad
+        } else {
+            CardStatus::New
+        };
+        let found = self
+            .store
+            .set_card_status(card, &enum_name(&status))
+            .map_err(err)?;
+        if !found {
+            return Err("이 글에 없는 카드입니다".into());
+        }
+        let data = json!({ "card": card, "off": off }).to_string();
+        self.store
+            .append_event(at_ms, kind::CARD_OFF, &data)
+            .map_err(err)?;
+        Ok(())
     }
 
     /// 지금 글을 위해 모은 카드 수. 빗나간 예측의 카드가 "모은 것"에 나온 것은 새 자료가 아니다
@@ -1801,9 +1823,37 @@ pub(crate) mod tests {
         assert_eq!(s.store().event_count(kind::SAVE).unwrap(), 0);
         assert_eq!(collector.used_on("2026-12-19").searches, 1);
 
-        // 같은 자료는 다시 쌓지 않는다. 같은 주제는 다시 예측하지 않는다
+        // 치운 카드는 두뇌에 보내지 않고, 접어 둔 예측에서도 빠지고, 저절로 추천할 까닭이 되지 않는다
+        let sends = |s: &Session| {
+            let items = s.context(None, clock(11_500)).unwrap();
+            items.iter().any(|(i, _)| i.key == "cards")
+        };
+        assert!(sends(&s));
+        let both = [cards[0].id.clone(), pv.open[0].cards[0].id.clone()];
+        for id in &both {
+            s.set_card_off(id, true, 11_500).unwrap();
+        }
+        assert!(!sends(&s));
+        assert!(s.predictions_view().unwrap().open[0].cards.is_empty());
+        assert!(
+            s.cards()
+                .unwrap()
+                .iter()
+                .all(|c| c.status == CardStatus::Bad)
+        );
+        assert_eq!(s.cards().unwrap().len(), 2, "화면은 치운 것도 받는다");
+        assert_eq!(s.gathered_count().unwrap(), 1);
+        assert!(s.set_card_off("없음", true, 11_500).is_err());
+        assert_eq!(s.store().event_count(kind::CARD_OFF).unwrap(), 2);
+
+        // 같은 자료는 치웠어도 다시 쌓지 않는다. 같은 주제는 다시 예측하지 않는다
         let got = s.add_gathered(&p, &result, 12_000).unwrap();
         assert_eq!(got.added, 0);
+        for id in &both {
+            s.set_card_off(id, false, 12_500).unwrap();
+        }
+        assert!(sends(&s));
+        assert_eq!(s.predictions_view().unwrap().open[0].cards.len(), 1);
         assert_eq!(got.dropped, [(DropKind::Known, 3), (DropKind::Unseen, 1)]);
         assert_eq!(s.cards().unwrap().len(), 1);
         assert_eq!(s.store().predictions().unwrap().len(), 1);

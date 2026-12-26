@@ -78,6 +78,8 @@ pub mod kind {
     pub const SUGGEST_FAILED: &str = "suggest_failed";
     /// 추천을 치움(`suggested` 번호와 차례). `back`이면 치운 것을 되돌림
     pub const SUGGEST_OFF: &str = "suggest_off";
+    /// 카드를 치웠거나 되돌렸다
+    pub const CARD_OFF: &str = "card_off";
     /// 변환해 파일로 저장함(형식, 문장 수, 폴더)
     pub const CONVERTED: &str = "converted";
 }
@@ -735,6 +737,15 @@ impl Store {
             ],
         )?;
         Ok(())
+    }
+
+    /// 카드의 상태를 바꾼다. 그런 카드가 없으면 `false`
+    pub fn set_card_status(&self, id: &str, status: &str) -> Result<bool> {
+        let n = self.conn.execute(
+            "UPDATE cards SET status = ?1 WHERE id = ?2",
+            params![status, id],
+        )?;
+        Ok(n > 0)
     }
 
     /// 쌓인 카드, 최근 것부터

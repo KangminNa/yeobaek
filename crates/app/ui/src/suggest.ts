@@ -66,7 +66,8 @@ function marked(text: string): (HTMLElement | string)[] {
   return [...out, text.slice(end)];
 }
 
-export function createSuggest(d: Desk) {
+/** `reveal`은 정보 칸의 그 카드를 보인다. 없으면 거짓 */
+export function createSuggest(d: Desk, reveal: (card: string) => boolean) {
   /** 멈추면 저절로 추천. 이 컴퓨터에 남긴다. 끄지 않았으면 켜져 있다 */
   const AUTO_KEY = "yeobaek.suggest";
   const auto = $("suggest-auto") as HTMLInputElement;
@@ -365,11 +366,7 @@ export function createSuggest(d: Desk) {
   /** 정보 칸의 그 카드로 간다 */
   function showCard(id: string) {
     d.show("panel");
-    const card = [...$("cards").querySelectorAll<HTMLElement>(".card")].find((c) => c.dataset.id === id);
-    if (!card) return d.notice("그 자료는 모은 것에 더 보이지 않습니다");
-    for (const c of $("cards").querySelectorAll(".picked")) c.classList.remove("picked");
-    card.classList.add("picked");
-    card.scrollIntoView({ block: "nearest" });
+    if (!reveal(id)) d.notice("그 자료는 모은 것에 더 보이지 않습니다");
   }
 
   async function insert(key: string, atCursor: boolean) {

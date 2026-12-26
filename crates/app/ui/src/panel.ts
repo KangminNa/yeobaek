@@ -262,7 +262,13 @@ const KIND_TEXT: Record<CardKind, string> = {
 };
 
 /** 모은 카드. 주소는 단추다(링크로 만들면 앱 창이 그 쪽으로 넘어간다). 누르면 앱이 브라우저로 연다([`sourceClick`]) */
-export function renderCards(target: HTMLElement, cards: Card[]) {
+export function renderCards(target: HTMLElement, offBox: HTMLDetailsElement, all: Card[]) {
+  const off = all.filter((c) => c.status === "bad");
+  offBox.hidden = off.length === 0;
+  if (!off.length) offBox.open = false;
+  offBox.querySelector("summary")!.textContent = `치운 자료 ${off.length}`;
+  syncList(offBox.querySelector("div")!, "cards", off, cardOffEl);
+  const cards = all.filter((c) => c.status !== "bad");
   if (cards.length === 0) {
     target.replaceChildren(
       el("p", { class: "muted" }, "신호가 쌓이고 입력이 멈추면 자료를 찾아 여기에 쌓습니다. 출처를 확인한 것만 남깁니다."),
@@ -270,6 +276,19 @@ export function renderCards(target: HTMLElement, cards: Card[]) {
     return;
   }
   syncList(target, "cards", cards, cardEl);
+}
+
+/** 치운 카드 한 줄. 두뇌에는 가지 않는다 */
+function cardOffEl(c: Card): HTMLElement {
+  return el(
+    "li",
+    { class: "card-off", "data-id": c.id },
+    el("span", { class: "kind" }, KIND_TEXT[c.kind] ?? c.kind),
+    " ",
+    c.about,
+    " ",
+    el("button", { type: "button", class: "link card-back", "aria-label": `되돌리기: ${c.about}` }, "되돌리기"),
+  );
 }
 
 /** 그려 둔 줄이 무엇을 보였는지 */
@@ -332,7 +351,7 @@ function cardEl(c: Card): HTMLElement {
   return el(
     "li",
     attrs,
-    el("p", {}, el("span", { class: "kind" }, KIND_TEXT[c.kind] ?? c.kind), " ", el("strong", {}, c.about)),
+    el("p", {}, el("span", { class: "kind" }, KIND_TEXT[c.kind] ?? c.kind), " ", el("strong", {}, c.about), el("span", { class: "fresh", hidden: "" }, "새것")),
     el("p", {}, c.summary),
     ...c.sources.map((s, i) =>
       el(
@@ -343,7 +362,12 @@ function cardEl(c: Card): HTMLElement {
         el("p", { class: "url" }, ...address(s.locator, i)),
       ),
     ),
-    drop ? el("button", { type: "button", class: "link card-insert", title: "커서가 있는 문단 뒤에 표·도표·인용 블록으로 넣습니다" }, "블록으로 넣기") : null,
+    el(
+      "p",
+      { class: "card-actions" },
+      drop ? el("button", { type: "button", class: "link card-insert", title: "커서가 있는 문단 뒤에 표·도표·인용 블록으로 넣습니다" }, "블록으로 넣기") : null,
+      el("button", { type: "button", class: "link card-dismiss", title: "AI에게 보내지 않고, 다시 모으지도 않습니다", "aria-label": `치우기: ${c.about}` }, "치우기"),
+    ),
   );
 }
 
