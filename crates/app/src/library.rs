@@ -137,6 +137,11 @@ fn passage(title: &str, text: &str, terms: &[String]) -> Option<Passage> {
     })
 }
 
+/// 가져온 지난 대화에서 온 카드인가. 저절로 부르는 일에는 보내지 않는다
+pub fn from_talk(sources: &[Source]) -> bool {
+    sources.iter().any(|s| s.locator.starts_with("서재:세션/"))
+}
+
 impl Session {
     /// 쓰는 곳 문단의 키워드(없으면 지금 초점)로 서재에서 찾을 말
     pub fn library_query(&self, cursor: Option<usize>) -> String {
@@ -155,6 +160,12 @@ impl Session {
     /// 가져온 대화를 지웠다: 찾아 둔 구절에서도 뺀다
     pub fn forget_sessions(&mut self) {
         self.library.retain(|h| h.kind != HitKind::Session);
+    }
+
+    /// 저절로 부르는 일에 보낼 서재 조각. 가져온 지난 대화는 뺀다: 다른 일로 한 말이 묻지 않고 나가지 않게
+    pub(crate) fn library_unasked(&self) -> Vec<Hit> {
+        let mine = self.library.iter().filter(|h| h.kind != HitKind::Session);
+        mine.take(CONTEXT_HITS).cloned().collect()
     }
 
     pub fn take_library_due(&mut self) -> Option<LibraryAsk> {

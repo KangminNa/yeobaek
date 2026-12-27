@@ -27,6 +27,7 @@ use yeobaek_core::text::{char_len, one_line};
 use yeobaek_store::kind;
 
 use crate::block::without_markers;
+use crate::library::{CONTEXT_HITS, from_talk};
 use crate::place::{self, BRIEF_CHARS, Piece, begins};
 use crate::session::{Clock, Session, err};
 
@@ -307,7 +308,7 @@ impl Session {
     ) -> Result<PendingSuggest, String> {
         self.can_suggest()?;
         let pieces = place::pieces(self.tracker.doc(), FULL_CHARS);
-        let materials = self.materials(&pieces, cursor)?;
+        let materials = self.materials(&pieces, cursor, auto)?;
         let already = {
             let mut a: Vec<String> = self
                 .suggested()?
@@ -350,7 +351,7 @@ impl Session {
             .s;
         let ask: String = ask.trim().chars().take(ASK_CHARS).collect();
         let pieces = place::pieces(self.tracker.doc(), FULL_CHARS);
-        let mut materials = self.materials(&pieces, cursor)?;
+        let mut materials = self.materials(&pieces, cursor, false)?;
         let mut basis: Vec<usize> = Vec::new();
         for b in &old.basis {
             basis.extend(number(&mut materials, &pieces, b));
@@ -414,7 +415,13 @@ impl Session {
         })
     }
 
-    fn materials(&self, pieces: &[Piece], cursor: Option<usize>) -> Result<Vec<Material>, String> {
+    /// `auto`(저절로 부름)면 가져온 지난 대화의 구절과 그것으로 만든 카드를 뺀다
+    fn materials(
+        &self,
+        pieces: &[Piece],
+        cursor: Option<usize>,
+        auto: bool,
+    ) -> Result<Vec<Material>, String> {
         let m = |kind, title: &str, text: String| Material {
             kind,
             title: title.into(),
@@ -472,6 +479,7 @@ impl Session {
             .cards()?
             .into_iter()
             .filter(|c| !matches!(c.status, CardStatus::Bad | CardStatus::Faded))
+            .filter(|c| !(auto && from_talk(&c.sources)))
             .take(CARDS)
         {
             let quoted = c.sources.iter().find(|s| s.quote.is_some());
@@ -497,7 +505,12 @@ impl Session {
                 end: None,
             });
         }
-        for h in self.library.iter().take(crate::library::CONTEXT_HITS) {
+        let hits = if auto {
+            self.library_unasked()
+        } else {
+            self.library.iter().take(CONTEXT_HITS).cloned().collect()
+        };
+        for h in &hits {
             out.push(m(
                 MaterialKind::Library,
                 &crate::library::source_label(h),
@@ -1338,6 +1351,70 @@ mod tests {
         let v = finish(&mut s, &p, &answer(&p), 20);
         let v = last(&v.items[0]);
         assert!(v.make.is_some() && !v.text.is_empty());
+    }
+
+    /// 저절로 부를 때는 가져온 지난 대화가 나가지 않는다. 누르면 나간다
+    #[test]
+    fn past_talk_is_sent_only_when_asked() {
+        use yeobaek_library::claude_code::Speaker;
+        use yeobaek_library::search::{Hit, HitKind};
+        let hit = |kind, text: &str, locator: &str| Hit {
+            kind,
+            title: "느티나무".into(),
+            locator: locator.into(),
+            page: None,
+            at_ms: None,
+            speaker: (kind == HitKind::Session).then_some(Speaker::User),
+            text: text.into(),
+            snippet: text.into(),
+            score: 1,
+        };
+        let mut s = open(BODY, PURPOSE);
+        let ask = crate::library::LibraryAsk {
+            terms: vec!["느티나무".into(), "주차장".into()],
+            anchor: String::new(),
+            reason: json!({}),
+        };
+        let carded = [
+            hit(
+                HitKind::Session,
+                "느티나무 주차장 회사카드",
+                "세션/claude-code/a/1.jsonl#u1",
+            ),
+            hit(HitKind::Material, "느티나무 주차장 자료카드", "자료/a.pdf"),
+        ];
+        assert_eq!(s.add_library_cards(&ask, &carded, 1).unwrap(), 2);
+        // 대화가 앞을 차지해도 자료는 간다
+        let mut hits: Vec<Hit> = (0..CONTEXT_HITS)
+            .map(|i| {
+                hit(
+                    HitKind::Session,
+                    "회사구절",
+                    &format!("세션/claude-code/a/1.jsonl#m{i}"),
+                )
+            })
+            .collect();
+        hits.push(hit(HitKind::Writing, "내글구절", "글/나/본문.txt"));
+        s.set_library(hits);
+        let sent = |s: &mut Session, auto| {
+            let p = s.begin_suggest(None, at(10), auto).unwrap();
+            serde_json::to_string(&p.req.materials).unwrap()
+        };
+        let by_itself = sent(&mut s, true);
+        assert!(!by_itself.contains("회사"), "{by_itself}");
+        assert!(by_itself.contains("자료카드") && by_itself.contains("내글구절"));
+        let asked = sent(&mut s, false);
+        assert!(asked.contains("회사카드") && asked.contains("회사구절"));
+
+        // 검토도 저절로 돈다
+        s.reviewing = true;
+        let p = s.take_review(at(20), None, true).unwrap().unwrap();
+        let context = serde_json::to_string(&p.req.context).unwrap();
+        assert!(
+            !context.contains("회사") && !context.contains("세션/"),
+            "{context}"
+        );
+        assert!(context.contains("자료/a.pdf") && context.contains("내글구절"));
     }
 
     #[test]

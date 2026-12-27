@@ -1,0 +1,117 @@
+# 설치 파일 만들기: 맥(.dmg, 애플 칩)과 윈도(.exe).
+# `v0.1.0` 같은 태그를 올리면 만들어서 Releases에 올린다. Actions 화면에서 손으로 돌리면 만들기만 한다.
+# 비공개 저장소에서는 실행 시간이 계정의 무료 몫에서 나간다(맥은 10배, 윈도는 2배로 센다). 그래서 push마다 돌리지 않는다.
+name: 설치 파일
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: app-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: mac, os: macos-15, bundles: "app,dmg" }
+          - { name: windows, os: windows-2025, bundles: nsis }
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+
+      - name: 태그와 앱의 판이 같은가
+        if: github.ref_type == 'tag'
+        run: |
+          have=v$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)
+          [ "$have" = "$GITHUB_REF_NAME" ] || { echo "::error::태그는 $GITHUB_REF_NAME, Cargo.toml은 $have"; exit 1; }
+
+      # 저장소와 서재는 운영체제마다 다르게 도는 곳(폴더 검사, 파일 권한)이 있다
+      - name: 시험(저장, 서재)
+        run: cargo test --locked --release -p yeobaek-store -p yeobaek-library
+
+      - name: 만들기
+        working-directory: crates/app/ui
+        run: |
+          npm ci
+          npm run app:build -- --ci --bundles ${{ matrix.bundles }} -- --locked
+
+      - name: 띄워 보기(맥)
+        if: runner.os == 'macOS'
+        run: |
+          app=target/release/bundle/macos/여백.app
+          codesign --verify --deep --strict --verbose=2 "$app"
+          ls "$app/Contents/Resources/licenses"
+          "$app/Contents/MacOS/yeobaek-app" & pid=$!
+          sleep 15
+          kill -0 $pid
+          kill $pid
+
+      - name: 띄워 보기(윈도)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $p = Start-Process target/release/yeobaek-app.exe -PassThru
+          Start-Sleep 15
+          if ($p.HasExited) { throw "앱이 바로 꺼졌습니다: $($p.ExitCode)" }
+          Stop-Process -Id $p.Id
+
+      # GitHub는 파일 이름의 한글을 지운다
+      - name: 이름 바꾸기
+        run: |
+          version=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)
+          mkdir out
+          if [ "$RUNNER_OS" = macOS ]; then
+            cp target/release/bundle/dmg/*.dmg "out/yeobaek_${version}_mac_arm64.dmg"
+          else
+            cp target/release/bundle/nsis/*-setup.exe "out/yeobaek_${version}_windows_x64_setup.exe"
+          fi
+          ls -l out
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: yeobaek-${{ matrix.name }}
+          path: out/*
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    name: Releases에 올리기
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: out
+          merge-multiple: true
+      - name: 올리기
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          (cd out && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt)
+          gh release create "$GITHUB_REF_NAME" out/* --verify-tag --prerelease \
+            --title "여백 $GITHUB_REF_NAME" --notes-file docs/설치.md

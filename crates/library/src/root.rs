@@ -218,6 +218,7 @@ fn normalize(p: &Path) -> PathBuf {
 pub struct RealProbe;
 
 /// Linux 마운트 표에서 네트워크로 보는 파일 시스템
+#[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
 const NETWORK_FS: [&str; 16] = [
     "nfs",
     "nfs4",

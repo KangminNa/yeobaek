@@ -213,7 +213,7 @@ impl Session {
         }))
     }
 
-    /// 주장이 있는 문단, 모은 자료, 서재 조각
+    /// 주장이 있는 문단, 모은 자료, 서재 조각. 저절로 도는 일이라 가져온 지난 대화는 뺀다
     fn review_context_parts(&self, picked: &[Claim]) -> Result<Vec<ContextPart>, String> {
         let mut out = Vec::new();
         let mut paras: Vec<String> = Vec::new();
@@ -233,6 +233,7 @@ impl Session {
             .cards()?
             .into_iter()
             .filter(|c| !matches!(c.status, CardStatus::Bad | CardStatus::Faded))
+            .filter(|c| !crate::library::from_talk(&c.sources))
             .take(CONTEXT_CARDS)
             .map(|c| {
                 let src = c
@@ -255,12 +256,7 @@ impl Session {
                 body: cards.join("\n"),
             });
         }
-        let hits: Vec<_> = self
-            .library
-            .iter()
-            .take(crate::library::CONTEXT_HITS)
-            .cloned()
-            .collect();
+        let hits = self.library_unasked();
         if !hits.is_empty() {
             out.push(ContextPart {
                 tag: "library".into(),

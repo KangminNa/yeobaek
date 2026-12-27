@@ -11,7 +11,7 @@
 //! - 답을 받아도 CLI를 바로 끊지 않는다. 뒤에서 로그인을 갱신하거나 기록을 치우는 중일 수 있다([`let_finish`]).
 
 use std::io::{BufRead, BufReader, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, mpsc};
 use std::thread;
@@ -110,11 +110,64 @@ impl Cli {
     }
 }
 
-/// `YEOBAEK_CLAUDE`가 있으면 그것(시험·다른 설치 위치), 없으면 PATH의 `claude`
+/// `YEOBAEK_CLAUDE`가 있으면 그것(시험·다른 설치 위치), 없으면 PATH와 흔한 설치 자리에서 찾은 `claude`.
+/// Finder나 Dock에서 띄운 앱은 터미널의 PATH를 받지 못한다
 fn program() -> PathBuf {
-    std::env::var_os("YEOBAEK_CLAUDE")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("claude"))
+    if let Some(p) = std::env::var_os("YEOBAEK_CLAUDE") {
+        return p.into();
+    }
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    find(std::env::split_paths(&path), dirs::home_dir().as_deref()).unwrap_or("claude".into())
+}
+
+/// 윈도에서 npm이 까는 `claude.cmd`는 찾지 않는다: 배치 파일에는 여러 줄 인자(지시문)를 넘길 수 없다
+const NAME: &str = if cfg!(windows) {
+    "claude.exe"
+} else {
+    "claude"
+};
+
+fn find(path: impl Iterator<Item = PathBuf>, home: Option<&Path>) -> Option<PathBuf> {
+    let mut dirs: Vec<PathBuf> = path.collect();
+    let in_home = [
+        ".local/bin",
+        ".claude/local",
+        ".npm-global/bin",
+        ".volta/bin",
+        ".bun/bin",
+    ];
+    dirs.extend(home.into_iter().flat_map(|h| in_home.map(|d| h.join(d))));
+    dirs.extend(["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from));
+    // nvm은 node 판마다 폴더가 따로다. 최근에 깐 것부터
+    let mut nvm: Vec<_> = home
+        .and_then(|h| std::fs::read_dir(h.join(".nvm/versions/node")).ok())
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| (e.metadata().and_then(|m| m.modified()).ok(), e.path()))
+        .collect();
+    nvm.sort();
+    dirs.extend(nvm.into_iter().rev().map(|(_, p)| p.join("bin")));
+    dirs.into_iter()
+        .filter(|d| d.is_absolute())
+        .map(|d| d.join(NAME))
+        .find(|p| p.is_file())
+}
+
+/// claude를 부르는 명령. npm으로 깐 claude는 옆에 있는 node가 필요하므로 그 폴더를 PATH 앞에 넣는다
+fn command(program: &Path) -> Command {
+    let mut c = Command::new(program);
+    if let Some(dir) = program.parent().filter(|d| d.is_absolute()) {
+        let old = std::env::var_os("PATH").unwrap_or_default();
+        let all = std::iter::once(dir.to_path_buf()).chain(std::env::split_paths(&old));
+        if let Ok(path) = std::env::join_paths(all) {
+            c.env("PATH", path);
+        }
+    }
+    // 창 앱이 부르면 검은 콘솔 창이 떴다 사라진다(CREATE_NO_WINDOW)
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut c, 0x0800_0000);
+    c
 }
 
 /// 글에서 http(s) 주소를 뽑는다
@@ -384,7 +437,7 @@ impl Backend for Cli {
     fn run(&mut self, call: &Call) -> Result<Raw, BrainError> {
         let dir = TempDir::new("cli")
             .map_err(|_| BrainError::Unavailable("임시 폴더를 만들지 못했습니다".into()))?;
-        let mut child = Command::new(&self.program)
+        let mut child = command(&self.program)
             .args(self.args(call))
             .current_dir(dir.path())
             .stdin(Stdio::piped())
@@ -487,7 +540,7 @@ impl Drop for TempDir {
 
 /// 명령이 있고 실행되는지(로그인은 보지 않는다)
 pub fn available() -> bool {
-    Command::new(program())
+    command(&program())
         .arg("--version")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -529,6 +582,37 @@ mod tests {
         .unwrap();
         std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
         p
+    }
+
+    /// Finder에서 띄운 앱처럼 PATH에 없어도 흔한 자리에서 찾고, npm으로 깐 것이 옆의 node를 찾는다
+    #[test]
+    fn claude_is_found_outside_the_path() {
+        let d = TempDir::new("find").unwrap();
+        let home = d.path().join("home");
+        let put = |dir: &str, name: &str, text: &str| {
+            let dir = home.join(dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let p = dir.join(name);
+            std::fs::write(&p, text).unwrap();
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+            p
+        };
+        let system = || std::iter::once(PathBuf::from("/없는 폴더"));
+        let nvm = ".nvm/versions/node/v24.0.0/bin";
+        let by_npm = put(nvm, "claude", "#!/usr/bin/env yeobaek-node\n");
+        put(nvm, "yeobaek-node", "#!/bin/sh\necho 옆의 node\n");
+        // 이 컴퓨터에 깔린 것이 있으면(/usr/local/bin) 그것이 먼저다
+        let found = find(system(), Some(&home)).unwrap();
+        assert!(found == by_npm || !found.starts_with(&home), "{found:?}");
+        let out = command(&by_npm).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "옆의 node");
+
+        let native = put(".local/bin", "claude", "#!/bin/sh\n");
+        assert_eq!(find(system(), Some(&home)).unwrap(), native);
+        // 터미널의 PATH에 있는 것이 먼저다
+        let first = put("먼저", "claude", "#!/bin/sh\n");
+        let path = std::iter::once(home.join("먼저"));
+        assert_eq!(find(path, Some(&home)).unwrap(), first);
     }
 
     fn result(extra: Value) -> Value {

@@ -8,6 +8,15 @@ AI를 얼마나 쓸지는 쓰는 사람이 정하고, 여백은 그것을 재거
 - 글 한 편 써 보기(로그인한 Claude Code로): [docs/확인-순서표.md](docs/확인-순서표.md)
 - 아직 고치지 않은 것: [docs/개선점.md](docs/개선점.md)
 
+## 설치 파일
+
+이 저장소의 [Releases](https://github.com/KangminNa/yeobaek/releases)에서 맥(애플 칩) `.dmg`와 윈도 `.exe`를 받는다. 처음 여는 법은 [docs/설치.md](docs/설치.md).
+새 판은 `Cargo.toml`의 `version`을 올려 커밋한 뒤 같은 번호의 태그를 올리면 GitHub가 만들어 올린다.
+
+```bash
+git tag v0.1.1 && git push origin v0.1.1
+```
+
 ## 빌드
 
 Rust stable(1.94.1 이상)과 Node.js 20 이상이 필요하다. 리눅스는 WebKitGTK 개발 패키지도 필요하다
