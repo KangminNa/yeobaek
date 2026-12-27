@@ -669,6 +669,7 @@ mod tests {
         idx.forget_claude_code(Some(&lib)).unwrap();
         assert!(!lib.root().join("세션/claude-code").exists());
         assert!(lib.root().join("세션").exists());
+        drop(idx); // 윈도는 열린 파일을 지우지 못한다
         fs::remove_dir_all(&base).unwrap();
     }
 

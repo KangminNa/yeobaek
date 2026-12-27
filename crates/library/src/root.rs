@@ -318,6 +318,15 @@ mod tests {
 
     use super::*;
 
+    /// 윈도에서는 드라이브가 있어야 전체 경로다
+    fn full(p: &str) -> PathBuf {
+        if cfg!(windows) && p.starts_with('/') {
+            format!("C:{p}").into()
+        } else {
+            p.into()
+        }
+    }
+
     #[derive(Default)]
     struct Fake {
         dirs: HashSet<PathBuf>,
@@ -336,19 +345,19 @@ mod tests {
                 "/Users/me/Library",
                 "/Users/me/Desktop",
             ] {
-                f.dirs.insert(d.into());
+                f.dirs.insert(full(d));
             }
             f
         }
         fn dir(mut self, d: &str) -> Self {
-            let p = PathBuf::from(d);
+            let p = full(d);
             for a in p.ancestors() {
                 self.dirs.insert(a.to_path_buf());
             }
             self
         }
         fn file(mut self, f: &str) -> Self {
-            let p = PathBuf::from(f);
+            let p = full(f);
             self = self.dir(p.parent().unwrap().to_str().unwrap());
             self.files.insert(p);
             self
@@ -357,7 +366,7 @@ mod tests {
 
     impl Probe for Fake {
         fn home(&self) -> Option<PathBuf> {
-            Some("/Users/me".into())
+            Some(full("/Users/me"))
         }
         fn exists(&self, p: &Path) -> bool {
             self.dirs.contains(p) || self.files.contains(p)
@@ -385,22 +394,22 @@ mod tests {
     }
 
     fn refused(p: &str, f: &Fake) -> Refusal {
-        check(Path::new(p), f).unwrap_err()
+        check(&full(p), f).unwrap_err()
     }
 
     #[test]
     fn local_folders_pass_even_before_they_exist() {
         let f = Fake::new();
         assert_eq!(
-            check(Path::new("/Users/me/여백"), &f).unwrap(),
-            PathBuf::from("/Users/me/여백")
+            check(&full("/Users/me/여백"), &f).unwrap(),
+            full("/Users/me/여백")
         );
         assert_eq!(
-            check(Path::new("/Users/me/글/../여백/."), &f).unwrap(),
-            PathBuf::from("/Users/me/여백")
+            check(&full("/Users/me/글/../여백/."), &f).unwrap(),
+            full("/Users/me/여백")
         );
         assert!(
-            check(Path::new("/Users/me/Desktop/여백"), &f).is_ok(),
+            check(&full("/Users/me/Desktop/여백"), &f).is_ok(),
             "iCloud 데스크탑이 꺼져 있으면 된다"
         );
     }
@@ -435,13 +444,13 @@ mod tests {
         }
         let mut f = Fake::new();
         f.env
-            .insert("OneDrive".into(), "/Users/me/원드라이브".into());
+            .insert("OneDrive".into(), full("/Users/me/원드라이브"));
         assert_eq!(
             refused("/Users/me/원드라이브/여백", &f),
             Refusal::Synced("OneDrive".into())
         );
         assert!(
-            check(Path::new("/Users/me/Dropboxes/여백"), &Fake::new()).is_ok(),
+            check(&full("/Users/me/Dropboxes/여백"), &Fake::new()).is_ok(),
             "이름 앞부분만 같은 폴더는 된다"
         );
     }
@@ -449,7 +458,7 @@ mod tests {
     #[test]
     fn network_and_too_broad_are_refused() {
         let mut f = Fake::new().dir("/Volumes/nas");
-        f.mounts.push(("/Volumes/nas".into(), "smbfs".into()));
+        f.mounts.push((full("/Volumes/nas"), "smbfs".into()));
         assert_eq!(
             refused("/Volumes/nas/여백", &f),
             Refusal::Network("smbfs".into())
@@ -478,8 +487,8 @@ mod tests {
         let mut f = Fake::new()
             .dir("/Users/me/Library/Mobile Documents/com~apple~CloudDocs/Desktop")
             .dir("/Volumes/nas");
-        f.mounts.push(("/Volumes/nas".into(), "smbfs".into()));
-        let at = |p: &str| check_doc(Path::new(p), &f);
+        f.mounts.push((full("/Volumes/nas"), "smbfs".into()));
+        let at = |p: &str| check_doc(&full(p), &f);
         assert_eq!(
             at("/Users/me/Documents/초고.txt").unwrap_err(),
             "iCloud(데스크탑 및 문서) 동기화 폴더"
