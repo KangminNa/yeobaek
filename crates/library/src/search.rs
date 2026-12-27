@@ -22,7 +22,7 @@ use crate::{Index, Library, content_hash};
 
 /// 조각 하나의 길이(글자). 문단을 이 길이까지 모은다
 const CHUNK: usize = 700;
-/// 낱말 하나로 모으는 후보 수
+/// 자료·글과 대화에서 저마다 점수를 매겨 볼 조각 수. 맞은 낱말이 많은 것, 새것부터 고른다
 const CANDIDATES: usize = 400;
 
 /// 자료를 넣은 결과
@@ -367,21 +367,21 @@ impl Index {
             return Vec::new();
         }
         let mut hits: Vec<Hit> = Vec::new();
-        for (id, path, page, text) in self.candidates(
+        for (path, page, text) in self.candidates(
             "chunks",
-            "chunks_fts",
-            "id, path, page, text",
+            "t.path, t.page, t.text",
+            "LEFT JOIN files f ON f.path = t.path",
+            // 새로 읽은 자료부터, 한 자료 안에서는 앞에서부터
+            "f.indexed_at DESC, t.id",
             &terms,
             |r| {
                 Ok((
-                    r.get::<_, i64>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, Option<u32>>(2)?,
-                    r.get::<_, String>(3)?,
+                    r.get::<_, String>(0)?,
+                    r.get::<_, Option<u32>>(1)?,
+                    r.get::<_, String>(2)?,
                 ))
             },
         ) {
-            let _ = id;
             if Some(path.as_str()) == exclude {
                 continue;
             }
@@ -414,19 +414,21 @@ impl Index {
             });
         }
         let sessions = self.candidates(
-            "turns t LEFT JOIN imports i ON i.session_id = t.session_id AND i.source = t.source",
-            "turns_fts",
-            "t.id, t.source, t.session_id, t.uid, t.at, t.speaker, t.text, i.project",
+            "turns",
+            "t.source, t.session_id, t.uid, t.at, t.speaker, t.text, \
+             (SELECT project FROM imports i WHERE i.session_id = t.session_id AND i.source = t.source)",
+            "",
+            "t.at DESC, t.id DESC",
             &terms,
             |r| {
                 Ok((
+                    r.get::<_, String>(0)?,
                     r.get::<_, String>(1)?,
                     r.get::<_, String>(2)?,
-                    r.get::<_, String>(3)?,
-                    r.get::<_, i64>(4)?,
+                    r.get::<_, i64>(3)?,
+                    r.get::<_, String>(4)?,
                     r.get::<_, String>(5)?,
-                    r.get::<_, String>(6)?,
-                    r.get::<_, Option<String>>(7)?,
+                    r.get::<_, Option<String>>(6)?,
                 ))
             },
         );
@@ -451,7 +453,7 @@ impl Index {
                 score,
             });
         }
-        // 점수 → 자료 → 글 → 대화(같은 점수면 원본 자료를 먼저) → 최근 대화
+        // 점수 → 자료 → 글 → 대화(같은 점수면 원본 자료를 먼저) → 최근 대화. 그래도 같으면 고른 차례(새것부터)
         hits.sort_by(|a, b| {
             b.score
                 .cmp(&a.score)
@@ -462,42 +464,39 @@ impl Index {
         hits
     }
 
-    /// 낱말 하나라도 든 행(세 글자 이상은 trigram, 두 글자는 LIKE)
+    /// 낱말이 든 행에서 맞은 낱말 가짓수가 많은 순, 같으면 `newest` 순으로 [`CANDIDATES`]개.
+    /// 번호로 먼저 고르고 고른 것의 글만 읽는다. 세 글자 이상은 trigram(`<table>_fts`), 두 글자는 글을 훑어서
     fn candidates<T>(
         &self,
         table: &str,
-        fts: &str,
         cols: &str,
+        join: &str,
+        newest: &str,
         terms: &[String],
         row: impl Fn(&rusqlite::Row) -> rusqlite::Result<T>,
     ) -> Vec<T> {
-        let id = cols.split(',').next().unwrap_or("id").trim();
-        let text = id.replace("id", "text");
-        let long: Vec<String> = terms
-            .iter()
-            .filter(|t| t.chars().count() >= 3)
-            .map(|t| format!("\"{}\"", t.replace('"', "\"\"")))
-            .collect();
-        let short: Vec<String> = terms
-            .iter()
-            .filter(|t| t.chars().count() < 3)
-            .map(|t| format!("%{}%", t.replace(['%', '_'], "")))
-            .collect();
-        let mut conds = Vec::new();
+        let (long, short): (Vec<&String>, Vec<&String>) =
+            terms.iter().partition(|t| t.chars().count() >= 3);
+        let mut each: Vec<String> = Vec::new();
         let mut args: Vec<String> = Vec::new();
-        if !long.is_empty() {
-            conds.push(format!(
-                "{id} IN (SELECT rowid FROM {fts} WHERE {fts} MATCH ?)"
+        for t in long {
+            each.push(format!(
+                "SELECT rowid AS id, 1 AS n FROM {table}_fts WHERE {table}_fts MATCH ?"
             ));
-            args.push(long.join(" OR "));
+            args.push(format!("\"{}\"", t.replace('"', "\"\"")));
         }
-        for s in short {
-            conds.push(format!("{text} LIKE ?"));
-            args.push(s);
+        // 두 글자 낱말은 글을 모두 훑어야 한다. 몇 개든 한 번에 훑는다
+        if !short.is_empty() {
+            let has = vec!["(text LIKE ?)"; short.len()].join(" + ");
+            each.push(format!("SELECT id, {has} AS n FROM {table}"));
+            args.extend(short.iter().map(|t| format!("%{t}%")));
         }
         let sql = format!(
-            "SELECT {cols} FROM {table} WHERE {} LIMIT {CANDIDATES}",
-            conds.join(" OR ")
+            "WITH m AS (SELECT id, sum(n) AS kinds FROM ({}) GROUP BY id HAVING kinds > 0), \
+             best AS (SELECT t.id, m.kinds FROM m JOIN {table} t ON t.id = m.id {join} \
+             ORDER BY m.kinds DESC, {newest} LIMIT {CANDIDATES}) \
+             SELECT {cols} FROM best b JOIN {table} t ON t.id = b.id {join} ORDER BY b.kinds DESC, {newest}",
+            each.join(" UNION ALL ")
         );
         self.conn
             .prepare(&sql)
@@ -737,6 +736,57 @@ mod tests {
         assert_eq!(idx.reindex(&lib, 3).removed, 1);
         assert!(idx.search("정확도", 3, None).is_empty());
         assert!(idx.search("", 3, None).is_empty());
+        fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// 맞는 조각이 [`CANDIDATES`]보다 많아도 낱말이 많이 맞은 것, 새로 넣은 것이 빠지지 않는다
+    #[test]
+    fn what_came_later_is_found_in_a_full_library() {
+        let base = temp("full");
+        let lib = Library::init(&base).unwrap();
+        let mut idx = Index::in_memory().unwrap();
+        let put =
+            |name: &str, text: String| fs::write(lib.root().join("자료").join(name), text).unwrap();
+        put("옛 자료.txt", "인코딩과 그늘막".into());
+        idx.reindex(&lib, 0);
+        // 낱말 하나씩만 맞는 긴 자료들(조각이 저마다 하나)
+        for f in 0..3 {
+            let one = |i| format!("{} {}", ["모델", "인코딩"][i % 2], "가".repeat(CHUNK - 10));
+            let all: Vec<String> = (0..CANDIDATES).map(one).collect();
+            put(&format!("긴 자료 {f}.txt"), all.join("\n\n"));
+        }
+        idx.reindex(&lib, 1);
+        put("새 자료.txt", "모델의 위치 인코딩".into());
+        idx.reindex(&lib, 2);
+        let title = |q: &str| idx.search(q, 3, None).remove(0).title;
+        assert_eq!(title("모델 인코딩"), "새 자료.txt", "두 낱말이 다 맞는다");
+        assert_eq!(title("인코딩 그늘막"), "옛 자료.txt", "오래돼도 더 맞으면");
+        assert_eq!(title("모델"), "새 자료.txt", "똑같이 맞으면 새것");
+        assert_eq!(title("인코딩"), "새 자료.txt");
+        // 한 자료 안에서는 앞에서부터
+        let order: Vec<String> = idx
+            .search("가가가", 2, None)
+            .into_iter()
+            .map(|h| h.snippet.chars().take(3).collect())
+            .collect();
+        assert_eq!(order, ["모델 ", "인코딩"]);
+
+        // 지난 대화: 최근에 한 말이 먼저. 가져온 차례와 상관없다
+        for i in 0..CANDIDATES as i64 * 2 {
+            let at = if i == 0 { 9_000_000 } else { i };
+            idx.conn
+                .execute(
+                    "INSERT INTO turns (source, session_id, uid, at, speaker, text) VALUES ('cc', 's', ?1, ?2, 'user', '느티나무 그늘')",
+                    params![format!("u{i}"), at],
+                )
+                .unwrap();
+            idx.conn
+                .execute("INSERT INTO turns_fts (rowid, text) VALUES (last_insert_rowid(), '느티나무 그늘')", [])
+                .unwrap();
+        }
+        let hits = idx.search("느티나무 그늘", 3, None);
+        let at: Vec<_> = hits.iter().map(|h| h.at_ms.unwrap()).collect();
+        assert_eq!(at, [9_000_000, 799, 798]);
         fs::remove_dir_all(&base).unwrap();
     }
 
