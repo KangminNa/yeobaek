@@ -122,7 +122,7 @@ pub struct Made {
     pub usage: Usage,
 }
 
-/// 맥락 항목 하나. `tag`는 두뇌에게 보내는 이름(`near`, `cards` 등), `body`는 그대로 보내는 글
+/// 맥락 항목 하나. `tag`는 두뇌에게 보내는 이름(`near`, `cards` 등), `body`는 보내는 글(바깥에서 온 글이면 태그 꼴만 바뀐다)
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct ContextPart {
     pub tag: String,
