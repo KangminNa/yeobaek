@@ -200,7 +200,7 @@ function newState(doc: string, hint = "여기에 씁니다. 문장은 당신이 
           key: "Space",
           run: (v) => {
             const r = v.state.selection.main;
-            if (!opened || !r.empty || !writer || v.composing) return false;
+            if (!opened || !r.empty || !writer || writer.isFolded() || v.composing) return false;
             if (v.state.doc.lineAt(r.head).length !== 0) return false;
             writer.open("write", r.head, null, "space");
             return true;
@@ -242,6 +242,7 @@ function newState(doc: string, hint = "여기에 씁니다. 문장은 당신이 
       ]),
       finder,
       EditorView.lineWrapping,
+      EditorView.scrollMargins.of(() => ({ bottom: writer?.covers() ?? 0 })),
       cardDrop(blocks.chooseCardKind),
       textOnly(notice),
       contextMarks,

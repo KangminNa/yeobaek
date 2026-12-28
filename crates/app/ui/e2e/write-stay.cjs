@@ -1,6 +1,7 @@
 // AI 쓰기 칸이 글을 상하게 하지 않는지 본다.
 // 긴 글 끝에서 열어도 칸과 "넣기"가 창 안에 있고, 쓰던 줄이 보인다. 미리보기가 길면 그 안에서 굴린다.
 // 기다리는 동안 "그만"(적은 말은 남는다)과 Esc(칸에서도, 본문에서도)로 멈추고, 늦게 온 답은 버린다. 바로 다시 보낼 수 있다.
+// 기다리다 본문에 이어 쓰면 칸은 한 줄로 접혀 쓰는 줄을 가리지 않는다. 답이 와도 접힌 채이고 "보기"로 펼친다.
 // 문단을 줄바꿈까지 골라 고쳐도 다음 문단이 붙지 않는다. 고치는 칸은 웹에서 찾기를 끈 채로 열고 쓰는 칸의 기억을 바꾸지 않는다.
 // 그림만 붙이거나 놓으면 본문은 그대로이고 까닭을 알린다. 글이 함께 있으면 글을 붙인다.
 // Tauri 백엔드는 가짜다. 실행: ui에서 `npm run dev`를 띄운 뒤 `node e2e/write-stay.cjs [스크린샷 경로]`.
@@ -128,6 +129,85 @@ const DOC = Array.from({ length: 30 }, (_, i) => `${i + 1}번째 문단이다. �
   await page.keyboard.press('Escape');
   await release();
 
+  // 4-2) 기다리는 동안 그 자리에서 이어 쓴다: 칸이 한 줄로 접히고, 몇 문단을 써도 치는 줄이 보인다
+  const base = await doc();
+  const bare = async (what) => {
+    const [b, line, focus] = await page.evaluate(() => {
+      const v = window.yeobaek.view;
+      const r = document.querySelector('#write').getBoundingClientRect();
+      const c = v.coordsAtPos(v.state.selection.main.head);
+      return [[r.top, r.bottom], c && [c.top, c.bottom], v.hasFocus];
+    });
+    assert.ok(focus, `${what}: 초점은 본문에`);
+    assert.ok(b[1] - b[0] < 50 && b[1] <= 800, `${what}: 한 줄이다 ${b}`);
+    assert.ok(line && line[0] >= 0 && line[1] <= b[0], `${what}: 치는 줄이 보인다 ${line} ${b}`);
+  };
+  const seen = () => page.$$eval('.write-actions button', (b) => b.filter((x) => x.offsetParent).map((x) => x.textContent));
+  await page.click('.cm-content');
+  await page.keyboard.press('Control+End');
+  await page.keyboard.press('Enter');
+  await page.keyboard.press('Enter');
+  await page.keyboard.press('Space');
+  await page.keyboard.type('이어쓰기');
+  await page.keyboard.press('Enter');
+  await waiting(7);
+  await page.evaluate(() => window.yeobaek.view.focus());
+  const mine = Array.from({ length: 12 }, (_, i) => `기다리며 쓴 ${i + 1}번째 문단이다. ` + '나무 그늘은 한낮의 길을 식힌다. '.repeat(3).trim());
+  for (const [i, p] of mine.entries()) {
+    if (i) {
+      await page.keyboard.press('Enter');
+      await page.keyboard.press('Enter');
+    }
+    await page.keyboard.type(p);
+    await page.waitForTimeout(30);
+    await bare(`${i + 1}번째 문단`);
+  }
+  assert.deepStrictEqual(await seen(), ['그만']);
+  if (process.argv[2]) await page.screenshot({ path: process.argv[2].replace(/(\.png)?$/, '-fold.png') });
+  // 빈 줄의 Space는 그냥 공백이다(새 칸을 열어 기다리던 답을 잃지 않는다)
+  await page.keyboard.press('Enter');
+  await page.keyboard.press('Space');
+  await page.keyboard.press('Backspace');
+  await page.keyboard.press('Backspace');
+  await release();
+  await bare('답이 온 뒤');
+  assert.deepStrictEqual(await seen(), ['보기', '버리기']);
+  assert.strictEqual(await page.textContent('.write-preview'), '써 달라고 한 글이 왔습니다');
+  await page.keyboard.type('.');
+  await bare('답이 온 뒤에 이어 쓴다');
+  await page.keyboard.press('Backspace');
+  const grown = `${base}\n\n${mine.join('\n\n')}`;
+  assert.strictEqual(await doc(), grown);
+  // 보기: 멀리 있어도 넣을 자리로 와서 펼친다. Mod-J도 같다. 이어 쓴 글과 다른 문단으로 들어간다
+  await page.keyboard.press('Control+j');
+  await page.waitForTimeout(150);
+  assert.deepStrictEqual(await seen(), ['넣기', '다시', '버리기']);
+  assert.strictEqual(await page.textContent('.write-preview'), '답 7');
+  const [at, wbox] = await page.evaluate((n) => {
+    const r = document.querySelector('#write').getBoundingClientRect();
+    return [window.yeobaek.view.coordsAtPos(n), [r.top, r.bottom]];
+  }, base.length + 2);
+  assert.ok(at && at.top >= 0 && at.bottom <= wbox[0] && wbox[1] <= 792.5, `넣을 자리 바로 아래 ${JSON.stringify(at)} ${wbox}`);
+  assert.strictEqual(await page.evaluate(() => document.activeElement === document.querySelector('#write textarea')), true);
+  await page.click('.write-actions >> text=넣기');
+  assert.strictEqual(await doc(), `${base}\n\n답 7\n\n${mine.join('\n\n')}`);
+  // 접은 채 그만: 적은 말이 있는 칸으로 돌아온다
+  await page.keyboard.press('Control+j');
+  await page.keyboard.type('멈출 말');
+  await page.keyboard.press('Enter');
+  await waiting(8);
+  await page.evaluate(() => window.yeobaek.view.focus());
+  await page.click('.write-actions >> text=그만');
+  await page.waitForTimeout(100);
+  assert.strictEqual(await page.inputValue('#write textarea'), '멈출 말');
+  assert.strictEqual(await page.isVisible('#write .quick'), true);
+  await page.keyboard.press('Escape');
+  await release();
+  await page.evaluate((base) => {
+    const v = window.yeobaek.view;
+    v.dispatch({ changes: { from: 0, to: v.state.doc.length, insert: base } });
+  }, base);
+
   // 5) 문단을 세 번 눌러(줄바꿈까지) 고친다. 웹에서 찾기는 꺼져 있고, 켜도 쓰는 칸의 기억은 그대로다
   await page.evaluate(() => {
     const v = window.yeobaek.view;
@@ -150,7 +230,7 @@ const DOC = Array.from({ length: 30 }, (_, i) => `${i + 1}번째 문단이다. �
   const last = (await makes()).at(-1);
   assert.deepStrictEqual([last.selection, last.research], [[0, picked.length - 1], false]);
   await page.click('.write-actions >> text=넣기');
-  assert.strictEqual(await doc(), before.replace(picked, '답 7\n'), '다음 문단이 붙지 않는다');
+  assert.strictEqual(await doc(), before.replace(picked, '답 9\n'), '다음 문단이 붙지 않는다');
 
   // 6) 그림만 붙이면 고른 글도 그대로이고 알린다. 글이 함께 있으면 글을 붙인다. 그림을 놓아도 같다
   const now = await doc();
