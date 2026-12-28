@@ -322,7 +322,8 @@ async function send(idleAt: number | null) {
       if (collected.seq !== seen) st.now.next.hold = collected.hold;
       showNow(st.now);
     }
-    showFound(st.cards, st.predictions);
+    // 답을 기다리는 사이 새 카드가 왔으면 이 답의 목록은 낡았다. 알림(onCollected)이 새로 받아 그린다
+    if (collected.seq === seen) showFound(st.cards, st.predictions);
     if (idleAt !== null) blocks.settle();
     if (st.review) review.show(st.review);
     // 읽힌 뒤로 글이 바뀌었는지, 주장 자리가 그대로인지 멈출 때 다시 본다(모델 호출 없음)

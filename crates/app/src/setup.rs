@@ -79,10 +79,31 @@ pub struct SessionsView {
     pub projects: usize,
     /// 가져오기를 켰다
     pub enabled: bool,
+    /// 색인이 바빠 아직 세지 못했으면 없음
+    #[serde(flatten)]
+    pub counts: Option<Counts>,
+}
+
+/// 가져온 대화를 센 것
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct Counts {
     /// 이미 가져온 말 수
     pub imported_turns: usize,
     /// 가져온 대화 가운데 원래 기록이 사라진 수(지우면 다시 가져올 수 없다)
     pub only_copies: usize,
+}
+
+impl Counts {
+    pub fn of(index: Option<&Index>) -> Self {
+        let Some(i) = index else {
+            return Self::default();
+        };
+        let source = claude_code::SOURCE;
+        Self {
+            imported_turns: i.turn_count(source).unwrap_or(0),
+            only_copies: i.only_copies(source).unwrap_or(0),
+        }
+    }
 }
 
 fn choice(id: impl Into<String>, label: impl Into<String>) -> Choice {
@@ -181,7 +202,7 @@ fn base_images(models: &Models) -> Vec<Choice> {
     }
 }
 
-pub fn view(config: &Config, store: &dyn KeyStore, index: Option<&Index>) -> SetupView {
+pub fn view(config: &Config, store: &dyn KeyStore, counts: Option<Counts>) -> SetupView {
     let keychain_error = store.get("anthropic").err().map(|e| e.to_string());
     let choices = base_choices(&config.models);
     let images = base_images(&config.models);
@@ -217,12 +238,7 @@ pub fn view(config: &Config, store: &dyn KeyStore, index: Option<&Index>) -> Set
             found: found.len(),
             projects: projects.len(),
             enabled: config.import.claude_code,
-            imported_turns: index
-                .and_then(|i| i.turn_count(claude_code::SOURCE).ok())
-                .unwrap_or(0),
-            only_copies: index
-                .and_then(|i| i.only_copies(claude_code::SOURCE).ok())
-                .unwrap_or(0),
+            counts,
         },
     }
 }

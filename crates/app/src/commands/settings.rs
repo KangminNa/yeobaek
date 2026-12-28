@@ -1,6 +1,7 @@
 //! 첫 실행과 설정 명령: 키, 모델, 글씨, 서재 고르기, 지난 대화 가져오기.
 
 use std::path::PathBuf;
+use std::time::Duration;
 
 use tauri::{AppHandle, State};
 use yeobaek_brain::proxy::Models;
@@ -11,14 +12,20 @@ use crate::commands::library::{current_library, spawn_reindex, with_index};
 use crate::session::now_ms;
 use crate::setup;
 use crate::setup::{KeySaved, SetupView};
-use crate::state::{AppState, aside, config_path};
+use crate::state::{AppState, aside, config_path, lock_within};
 
 /// 첫 실행·설정 화면
 #[tauri::command]
-pub(crate) fn setup_view(state: State<'_, AppState>) -> Result<SetupView, String> {
+pub(crate) async fn setup_view(app: AppHandle) -> Result<SetupView, String> {
+    aside(app, |state| look(&state)).await
+}
+
+/// 색인이 바쁘면(훑거나 가져오는 중) 기다리지 않고 센 수만 비운다. 앱을 켤 때 글을 열기 전에도 부른다
+fn look(state: &AppState) -> Result<SetupView, String> {
     let config = state.config()?;
-    let index = state.index.lock().map_err(|e| e.to_string())?;
-    Ok(setup::view(&config, state.keys.as_ref(), index.as_ref()))
+    let index = lock_within(&state.index, Duration::ZERO);
+    let counts = index.map(|i| setup::Counts::of(i.as_ref()));
+    Ok(setup::view(&config, state.keys.as_ref(), counts))
 }
 
 /// 고를 수 있는 모델 전체(키가 있는 회사의 목록, Claude Code 명령). 회사에 물으므로 따로 돈다
@@ -59,27 +66,30 @@ pub(crate) async fn save_key(
 
 /// 키체인에서 키를 지운다
 #[tauri::command]
-pub(crate) fn delete_key(
-    provider: String,
-    state: State<'_, AppState>,
-) -> Result<SetupView, String> {
-    if !yeobaek_brain::keys::PROVIDERS
-        .iter()
-        .any(|(p, _, _)| *p == provider)
-    {
-        return Err("키를 넣을 수 없는 회사입니다".into());
-    }
-    state.keys.delete(&provider).map_err(|e| e.to_string())?;
-    let config = state.config()?;
-    state.reconnect(&config);
-    setup_view(state)
+pub(crate) async fn delete_key(provider: String, app: AppHandle) -> Result<SetupView, String> {
+    aside(app, move |state| {
+        if !yeobaek_brain::keys::PROVIDERS
+            .iter()
+            .any(|(p, _, _)| *p == provider)
+        {
+            return Err("키를 넣을 수 없는 회사입니다".into());
+        }
+        state.keys.delete(&provider).map_err(|e| e.to_string())?;
+        let config = state.config()?;
+        state.reconnect(&config);
+        look(&state)
+    })
+    .await
 }
 
 #[tauri::command]
-pub(crate) fn save_models(models: Models, state: State<'_, AppState>) -> Result<SetupView, String> {
-    let config = setup::save_models(&config_path()?, models)?;
-    state.set_config(config);
-    setup_view(state)
+pub(crate) async fn save_models(models: Models, app: AppHandle) -> Result<SetupView, String> {
+    aside(app, move |state| {
+        let config = setup::save_models(&config_path()?, models)?;
+        state.set_config(config);
+        look(&state)
+    })
+    .await
 }
 
 /// 쓰는 화면의 글씨. 화면이 처음 뜰 때 받는다
@@ -105,16 +115,17 @@ pub(crate) fn save_editor(
 
 /// 서재를 고른다. 동기화 폴더와 네트워크 드라이브는 까닭을 돌려준다
 #[tauri::command]
-pub(crate) fn choose_library(
-    path: PathBuf,
-    app: AppHandle,
-    state: State<'_, AppState>,
-) -> Result<SetupView, String> {
-    let (lib, config) = setup::choose_library(&config_path()?, &path, &RealProbe)?;
-    *state.library.lock().map_err(|e| e.to_string())? = Some(lib);
-    state.set_config(config);
-    spawn_reindex(app);
-    setup_view(state)
+pub(crate) async fn choose_library(path: PathBuf, app: AppHandle) -> Result<SetupView, String> {
+    let handle = app.clone();
+    aside(app, move |state| {
+        let (lib, config) = setup::choose_library(&config_path()?, &path, &RealProbe)?;
+        *state.library.lock().map_err(|e| e.to_string())? = Some(lib);
+        state.set_config(config);
+        let view = look(&state);
+        spawn_reindex(handle);
+        view
+    })
+    .await
 }
 
 /// Claude Code 지난 대화를 가져온다(가져오기를 켠다)

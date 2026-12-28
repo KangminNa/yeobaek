@@ -220,19 +220,37 @@ export function createSetup(root: HTMLElement, d: SetupDeps) {
 
     const s = v.sessions;
     sessState.textContent = s.enabled
-      ? `가져오기가 켜져 있습니다. 가져온 말 ${s.imported_turns.toLocaleString("ko-KR")}개. 앱을 열 때 새 대화를 더 가져옵니다. 맞는 구절은 묻거나 추천받기를 누를 때 AI에 가고, 저절로 도는 추천과 검토에는 가지 않습니다.`
+      ? `가져오기가 켜져 있습니다. ${s.imported_turns === undefined ? "서재를 훑는 중이라 가져온 말은 잠시 뒤에 셉니다." : `가져온 말 ${s.imported_turns.toLocaleString("ko-KR")}개.`} 앱을 열 때 새 대화를 더 가져옵니다. 맞는 구절은 묻거나 추천받기를 누를 때 AI에 가고, 저절로 도는 추천과 검토에는 가지 않습니다.`
       : s.found === 0
         ? "이 컴퓨터에서 Claude Code 대화를 찾지 못했습니다. 건너뛰어도 됩니다."
         : `Claude Code 대화 ${s.found}개(이 컴퓨터의 모든 프로젝트 ${s.projects}개)를 찾았습니다. 가져오면 예전 대화 맥락을 여백에서 쓸 수 있습니다. 내 말과 모델의 말을 나눠 서재의 세션 폴더에 사본을 두고, 키·토큰·비밀번호처럼 보이는 글은 지우지만 놓칠 수 있습니다. 원래 파일은 읽기만 합니다.`;
     sessGo.textContent = s.enabled ? "새 대화 가져오기" : "가져오기";
     sessGo.disabled = busy || !v.library || s.found === 0;
-    sessDel.hidden = !s.enabled && s.imported_turns === 0;
-    sessDel.disabled = busy;
+    sessDel.hidden = !s.enabled && !s.imported_turns;
+    // 다시 가져올 수 없는 대화가 있는지 세기 전에는 지우지 못하게 한다
+    sessDel.disabled = busy || s.only_copies === undefined;
     sessDel.textContent = sessSure ? "정말 지우기" : "끄고 가져온 대화 지우기";
     if (!v.library && s.found > 0) sessMsg.textContent = "서재를 먼저 골라 주세요.";
 
     titleInput.disabled = titleGo.disabled = busy || !v.library;
     close.disabled = !v.library;
+    void recount();
+  }
+
+  let counting = false;
+  /** 서재가 바빠 세지 못했으면 끝날 때까지 가끔 다시 묻는다 */
+  async function recount() {
+    if (counting) return;
+    counting = true;
+    while (!root.hidden && v && v.sessions.imported_turns === undefined) {
+      await new Promise((r) => setTimeout(r, 2000));
+      if (busy || root.hidden) continue;
+      const got = await backend.setupView().catch(() => null);
+      if (!got || busy || root.hidden) continue;
+      v.sessions = got.sessions;
+      draw();
+    }
+    counting = false;
   }
 
   /** 이 역할로 고른 모델의 회사 키가 없으면 그 회사. Claude Code와 고르지 않은 사진은 키가 필요 없다 */

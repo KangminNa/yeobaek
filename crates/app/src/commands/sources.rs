@@ -1,6 +1,8 @@
 //! 자료원 명령: 보기, 말로 바꾸기, 저장, 등록, 지우기, 확인.
 
-use tauri::{AppHandle, State};
+use std::sync::{Mutex, MutexGuard};
+
+use tauri::AppHandle;
 use yeobaek_brain::config::Config;
 
 use crate::commands::auto::poll_feeds;
@@ -9,8 +11,8 @@ use crate::state::{AppState, aside, config_path};
 
 /// 자료원 화면
 #[tauri::command]
-pub(crate) fn sources_view(state: State<'_, AppState>) -> Result<Vec<sources::SourceView>, String> {
-    source_views(&state)
+pub(crate) async fn sources_view(app: AppHandle) -> Result<Vec<sources::SourceView>, String> {
+    aside(app, move |state| source_views(&state)).await
 }
 
 fn source_views(state: &AppState) -> Result<Vec<sources::SourceView>, String> {
@@ -40,35 +42,45 @@ pub(crate) async fn plan_sources(ask: String, app: AppHandle) -> Result<sources:
     .await
 }
 
+/// 자료원을 바꾸는 일은 하나씩 한다. 잇달아 눌러도 앞의 것이 뒤의 것을 덮지 않게
+fn in_turn() -> MutexGuard<'static, ()> {
+    static ONE: Mutex<()> = Mutex::new(());
+    ONE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// 자료원 하나를 켜고 끄거나 하루 횟수를 바꾼다. 바로 듣는다(두뇌를 다시 잇지 않는다)
 #[tauri::command]
-pub(crate) fn save_source(
+pub(crate) async fn save_source(
     id: String,
     on: bool,
     per_day: u32,
     every_hours: u32,
     app: AppHandle,
-    state: State<'_, AppState>,
 ) -> Result<Vec<sources::SourceView>, String> {
-    let shared = yeobaek_brain::sources::shared();
-    let config = sources::save(
-        &config_path()?,
-        &shared,
-        &id,
-        yeobaek_brain::sources::SourceConfig {
-            on,
-            per_day,
-            every_hours,
-        },
-    )?;
-    keep_sources(&state, config)?;
-    if shared.config(&id).every_hours == 0 {
-        state.feeds.forget(&id)?;
-    } else {
-        // 기준이 될 첫 목록을 바로 받아 둔다(그 뒤에 올라온 글이 새 글이 되게)
-        std::thread::spawn(move || poll_feeds(&app));
-    }
-    source_views(&state)
+    let handle = app.clone();
+    aside(app, move |state| {
+        let _turn = in_turn();
+        let shared = yeobaek_brain::sources::shared();
+        let config = sources::save(
+            &config_path()?,
+            &shared,
+            &id,
+            yeobaek_brain::sources::SourceConfig {
+                on,
+                per_day,
+                every_hours,
+            },
+        )?;
+        keep_sources(&state, config)?;
+        if shared.config(&id).every_hours == 0 {
+            state.feeds.forget(&id)?;
+        } else {
+            // 기준이 될 첫 목록을 바로 받아 둔다(그 뒤에 올라온 글이 새 글이 되게)
+            std::thread::spawn(move || poll_feeds(&handle));
+        }
+        source_views(&state)
+    })
+    .await
 }
 
 /// 등록하기 전에 불러와 본다. 키는 이 요청에만 쓰고 남기지 않는다
@@ -85,28 +97,36 @@ pub(crate) async fn inspect_source(
 
 /// 자료원을 등록한다. 키는 여기서 키체인으로만 간다
 #[tauri::command]
-pub(crate) fn add_source(
+pub(crate) async fn add_source(
     draft: yeobaek_brain::custom::Custom,
     key: String,
-    state: State<'_, AppState>,
+    app: AppHandle,
 ) -> Result<Vec<sources::SourceView>, String> {
-    let shared = yeobaek_brain::sources::shared();
-    let config = sources::add(&config_path()?, &shared, state.keys.as_ref(), &draft, &key)?;
-    keep_sources(&state, config)?;
-    source_views(&state)
+    aside(app, move |state| {
+        let _turn = in_turn();
+        let shared = yeobaek_brain::sources::shared();
+        let config = sources::add(&config_path()?, &shared, state.keys.as_ref(), &draft, &key)?;
+        keep_sources(&state, config)?;
+        source_views(&state)
+    })
+    .await
 }
 
 /// 등록한 자료원과 그 키를 지운다
 #[tauri::command]
-pub(crate) fn remove_source(
+pub(crate) async fn remove_source(
     id: String,
-    state: State<'_, AppState>,
+    app: AppHandle,
 ) -> Result<Vec<sources::SourceView>, String> {
-    let shared = yeobaek_brain::sources::shared();
-    let config = sources::remove(&config_path()?, &shared, state.keys.as_ref(), &id)?;
-    keep_sources(&state, config)?;
-    state.feeds.forget(&id)?;
-    source_views(&state)
+    aside(app, move |state| {
+        let _turn = in_turn();
+        let shared = yeobaek_brain::sources::shared();
+        let config = sources::remove(&config_path()?, &shared, state.keys.as_ref(), &id)?;
+        keep_sources(&state, config)?;
+        state.feeds.forget(&id)?;
+        source_views(&state)
+    })
+    .await
 }
 
 fn keep_sources(state: &AppState, config: Config) -> Result<(), String> {

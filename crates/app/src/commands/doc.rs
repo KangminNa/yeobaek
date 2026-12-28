@@ -1,6 +1,6 @@
 //! 글 명령: 열기, 편집 기록, 저장, 목적, 변환.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 
 use serde::Serialize;
@@ -15,7 +15,7 @@ use yeobaek_library::root::{RealProbe, check_doc};
 use crate::block::BlockView;
 use crate::cite::Cited;
 use crate::collect::Job;
-use crate::commands::auto::{add_from_library, spawn_collect, spawn_review, spawn_suggest};
+use crate::commands::auto::{spawn_cards, spawn_collect, spawn_review, spawn_suggest};
 use crate::commands::library::spawn_reindex;
 use crate::convert;
 use crate::doc_place::{Place, copy, place};
@@ -180,7 +180,7 @@ fn record_and_start(
     state: &AppState,
 ) -> Result<Status, String> {
     let c = clock();
-    let (mut status, pending, due, review, suggest) = with_doc(state, path, |s| {
+    let (status, pending, due, review, suggest) = with_doc(state, path, |s| {
         let mut status = s.record(edits, idle.then_some(c))?;
         let mut pending = None;
         if idle {
@@ -206,18 +206,8 @@ fn record_and_start(
         };
         Ok((status, pending, s.take_library_due(), review, suggest))
     })?;
-    // 서재와 모아 둔 새 글에서는 모델 없이 바로 카드를 만든다
-    if let Some(ask) = &due {
-        let mut added = add_from_library(state, Path::new(path), ask)?;
-        let found = state
-            .feeds
-            .matching(&yeobaek_brain::sources::shared(), &ask.terms);
-        if !found.is_empty() {
-            added += with_doc(state, path, |s| s.add_feed_cards(ask, &found, now_ms()))?;
-        }
-        if added > 0 {
-            status.cards = Some(with_doc(state, path, |s| s.cards())?);
-        }
+    if let Some(ask) = due {
+        spawn_cards(app.clone(), path.into(), ask);
     }
     if let Some(p) = pending {
         spawn_collect(app.clone(), p);

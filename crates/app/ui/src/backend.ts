@@ -439,7 +439,8 @@ export interface SetupView {
   images: Choice[];
   library: string | null;
   default_library: string | null;
-  sessions: { found: number; projects: number; enabled: boolean; imported_turns: number; only_copies: number };
+  /** 센 수는 서재를 훑거나 가져오는 중이면 없다 */
+  sessions: { found: number; projects: number; enabled: boolean; imported_turns?: number; only_copies?: number };
   editor: Editor;
 }
 

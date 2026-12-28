@@ -22,6 +22,15 @@ const view = (open) => ({ open, hits: 0, missed: 0, recent: [] });
       if (cmd === 'list_cards') return structuredClone(window.__cards);
       if (cmd === 'predictions_view') return structuredClone(window.__guesses);
       if (cmd === 'open_doc') return opened(args, { text: '서론.' });
+      if (cmd === 'record_edits' && args.idle && window.__late) {
+        // 앱이 멈춤에 답하는 사이 서재에서 새 카드가 나왔다: 답에는 아직 없다
+        const cards = structuredClone(window.__cards);
+        window.__cards = [window.__late, ...cards];
+        window.__late = null;
+        window.__emit('collected', { added: 1, error: null });
+        await new Promise((r) => setTimeout(r, 100));
+        return { weight: 0, signals: 0, out_of_sync: false, now, cards, review: null, predictions: null };
+      }
       return { weight: 0, signals: 0, out_of_sync: false, now: args.idle ? now : null, cards: null, review: null, predictions: null };
     });
   });
@@ -84,6 +93,12 @@ const view = (open) => ({ open, hits: 0, missed: 0, recent: [] });
   await page.mouse.up();
   await page.waitForFunction(() => document.querySelectorAll('#cards .card').length === 1);
   assert.deepStrictEqual(await page.evaluate(() => window.__calls.filter((c) => c.cmd === 'open_source').map((c) => c.args)), [{ card: 'p2', index: 0 }]);
+
+  // 7) 멈춤에 답하는 사이 온 카드를 그 답의 낡은 목록이 지우지 않는다
+  await page.evaluate((c) => { window.__late = c; }, card('late'));
+  await page.evaluate(() => window.yeobaek.flush(performance.now()));
+  await page.waitForTimeout(200);
+  assert.deepStrictEqual(await page.$$eval('#cards .card', (e) => e.map((x) => x.dataset.id)), ['late', 'z1']);
 
   await browser.close();
   console.log('ALL OK');

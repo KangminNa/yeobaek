@@ -34,7 +34,11 @@ const OPENAI = 'sk-proj-OPENSECRET0123456789abcdef';
       sessions: { found: 3, projects: 2, enabled: false, imported_turns: 0, only_copies: 0 },
       editor: { font: 'serif', size: 20, line_height: 2.2, width: 600 },
     };
-    const copy = () => JSON.parse(JSON.stringify(v));
+    const copy = () => {
+      const c = JSON.parse(JSON.stringify(v));
+      if (window.__indexing) delete c.sessions.imported_turns, delete c.sessions.only_copies; // 앱처럼: 색인이 바쁘면 세지 않는다
+      return c;
+    };
     const { opened } = window.__fake;
     window.__fake.install(async (cmd, args) => {
       if (cmd === 'setup_view') return copy();
@@ -190,6 +194,16 @@ const OPENAI = 'sk-proj-OPENSECRET0123456789abcdef';
   await page.click('.setup-step:nth-of-type(3) button');
   await page.waitForFunction(() => document.querySelector('.setup-step:nth-of-type(3) .setup-msg').textContent.includes('지운 비밀 없음'));
   if (process.argv[2]) await page.screenshot({ path: process.argv[2], fullPage: true });
+
+  // 5-1) 서재를 훑는 중이면 수를 비워 두고, 끝나면 저절로 센다. 세기 전에는 지우지 못한다
+  await page.evaluate(() => (window.__indexing = true));
+  await page.click('.setup-step:nth-of-type(3) button');
+  await page.waitForFunction(() => document.querySelector('.setup-step:nth-of-type(3) .setup-state').textContent.includes('잠시 뒤에 셉니다'));
+  const wipe = '.setup-step:nth-of-type(3) >> text=끄고 가져온 대화 지우기';
+  assert.strictEqual(await page.isDisabled(wipe), true);
+  await page.evaluate(() => (window.__indexing = false));
+  await page.waitForFunction(() => document.querySelector('.setup-step:nth-of-type(3) .setup-state').textContent.includes('가져온 말 120개'));
+  assert.strictEqual(await page.isDisabled(wipe), false);
 
   // 5-2) 끄고 지우기: 한 번 누르면 무엇이 지워지는지 말하고, 다른 곳으로 가면 거둔다. 두 번째에 지운다
   const sess = '.setup-step:nth-of-type(3)';

@@ -196,6 +196,9 @@ pub fn update(changes: &[Change]) -> Result<Config, String> {
 }
 
 pub fn update_at(path: &Path, changes: &[Change]) -> Result<Config, String> {
+    // 읽고 고쳐 쓰는 동안 다른 스레드가 끼어들면 한쪽이 바꾼 값이 사라진다
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     let err = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
     let raw = match std::fs::read_to_string(path) {
         Ok(s) => s,
@@ -366,6 +369,31 @@ mod tests {
         let c = update_at(&path, &[Change::ImportClaudeCode(true)]).unwrap();
         assert!(c.import.claude_code);
         assert!(c.library.root.is_none());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// 여러 스레드가 한꺼번에 고쳐도 서로의 값을 지우지 않는다
+    #[test]
+    fn changes_from_many_threads_are_all_kept() {
+        let dir = std::env::temp_dir().join(format!("yeobaek-config-many-{}", std::process::id()));
+        let path = dir.join("config.toml");
+        for i in 0..20 {
+            let _ = std::fs::remove_file(&path);
+            let root = format!("/서재/{i}");
+            let models = Models {
+                chat: format!("mock/{i}"),
+                ..Models::default()
+            };
+            std::thread::scope(|t| {
+                t.spawn(|| update_at(&path, &[Change::Models(models)]).unwrap());
+                t.spawn(|| update_at(&path, &[Change::ImportClaudeCode(true)]).unwrap());
+                t.spawn(|| update_at(&path, &[Change::LibraryRoot(root.clone().into())]).unwrap());
+            });
+            let raw = std::fs::read_to_string(&path).unwrap();
+            for want in [format!("mock/{i}"), "claude_code = true".into(), root] {
+                assert!(raw.contains(&want), "{want}: {raw}");
+            }
+        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

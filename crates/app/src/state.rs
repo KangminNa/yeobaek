@@ -3,7 +3,8 @@
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64};
-use std::sync::{Arc, Mutex, TryLockError};
+use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
+use std::time::{Duration, Instant};
 
 use tauri::{AppHandle, Manager, State};
 use yeobaek_brain::config::{self, Config};
@@ -193,7 +194,22 @@ impl Lane {
     }
 }
 
-/// 오래 걸리는 명령(두뇌, 서재, 조판)을 화면을 막지 않게 따로 돌린다
+/// 잠금을 `wait`까지만 기다려 빌린다. 그래도 바쁘면 `None`
+pub(crate) fn lock_within<T>(lock: &Mutex<T>, wait: Duration) -> Option<MutexGuard<'_, T>> {
+    let end = Instant::now() + wait;
+    loop {
+        match lock.try_lock() {
+            Ok(g) => return Some(g),
+            Err(TryLockError::WouldBlock) if Instant::now() < end => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(_) => return None,
+        }
+    }
+}
+
+/// 오래 걸리는 명령(두뇌, 서재, 키체인, 조판)을 화면을 막지 않게 따로 돌린다.
+/// `async`가 아닌 명령은 창과 같은 스레드에서 돌아, 도는 동안 창이 멎는다. 색인을 만지는 명령은 모두 이것을 지난다
 pub(crate) async fn aside<T: Send + 'static>(
     app: AppHandle,
     f: impl FnOnce(State<'_, AppState>) -> Result<T, String> + Send + 'static,
@@ -294,6 +310,61 @@ pub(crate) mod tests {
             }],
             ..Default::default()
         }
+    }
+
+    /// 바쁜 색인은 정한 만큼만 기다린다. 그 안에 풀리면 빌린다
+    #[test]
+    fn a_busy_lock_is_waited_for_only_so_long() {
+        let lock = Mutex::new(1);
+        let held = lock.lock().unwrap();
+        let at = Instant::now();
+        assert!(lock_within(&lock, Duration::ZERO).is_none());
+        assert!(at.elapsed() < Duration::from_millis(500));
+        assert!(lock_within(&lock, Duration::from_millis(30)).is_none());
+        std::thread::scope(|t| {
+            let got = t.spawn(|| lock_within(&lock, Duration::from_secs(10)).map(|g| *g));
+            std::thread::sleep(Duration::from_millis(30));
+            drop(held);
+            assert_eq!(got.join().unwrap(), Some(1));
+        });
+    }
+
+    /// `async`가 아닌 명령은 창의 스레드에서 돈다. 거기서 색인이나 키체인을 만지면 창이 멎는다
+    #[test]
+    fn commands_on_the_window_thread_do_not_touch_the_index() {
+        let files = [
+            include_str!("commands/asking.rs"),
+            include_str!("commands/auto.rs"),
+            include_str!("commands/blocks.rs"),
+            include_str!("commands/close.rs"),
+            include_str!("commands/doc.rs"),
+            include_str!("commands/library.rs"),
+            include_str!("commands/settings.rs"),
+            include_str!("commands/sources.rs"),
+        ];
+        let slow = [
+            "with_index(",
+            "try_search(",
+            "refresh_library(",
+            "add_from_library(",
+            "state.index",
+            "state.keys",
+            "look(",
+            "source_views(",
+        ];
+        let mut seen = 0;
+        for f in files {
+            let f = f.replace("\r\n", "\n");
+            for body in f.split("#[tauri::command]\n").skip(1) {
+                let body = body.split("\n}\n").next().unwrap();
+                seen += 1;
+                if !body.starts_with("pub(crate) async fn") {
+                    let bad: Vec<_> = slow.iter().filter(|s| body.contains(**s)).collect();
+                    assert!(bad.is_empty(), "{bad:?}: {body}");
+                }
+            }
+        }
+        assert!(seen > 40, "{seen}");
     }
 
     /// 두뇌를 부르는 동안(`hold`가 잠금을 쥔 동안) 설정을 바꿔도(`change`) 기다리지 않는다

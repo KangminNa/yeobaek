@@ -2,6 +2,7 @@
 
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
+use std::time::Duration;
 
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -9,7 +10,7 @@ use yeobaek_library::search::{Added, Hit, Reindexed};
 use yeobaek_library::{Index, Library};
 
 use crate::session::now_ms;
-use crate::state::{AppState, aside};
+use crate::state::{AppState, aside, lock_within};
 use crate::{library, setup};
 
 /// 색인을 (처음이면 열어서) 빌린다
@@ -32,14 +33,15 @@ pub(crate) fn current_library(state: &AppState) -> Option<Library> {
     state.library.lock().ok()?.clone()
 }
 
-/// 서재에서 찾는다. 색인이 바쁘면(훑는 중) 기다리지 않고 `None`
+/// 서재에서 찾는다. 색인이 `wait`보다 오래 바쁘면(훑는 중) `None`. 창의 스레드에서 부르지 않는다
 pub(crate) fn try_search(
     state: &AppState,
+    wait: Duration,
     query: &str,
     limit: usize,
     exclude: Option<&str>,
 ) -> Option<Vec<Hit>> {
-    let mut guard = state.index.try_lock().ok()?;
+    let mut guard = lock_within(&state.index, wait)?;
     if guard.is_none() {
         *guard = Some(Index::open(&setup::index_path().ok()?).ok()?);
     }
@@ -51,6 +53,9 @@ fn current_locator(lib: &Library, state: &AppState) -> Option<String> {
     let guard = state.session.lock().ok()?;
     lib.locator(guard.as_ref()?.path())
 }
+
+/// 맥락을 만들 때 색인을 기다리는 시간. 다른 찾기 하나가 끝날 만큼
+const CONTEXT_WAIT: Duration = Duration::from_millis(300);
 
 /// 쓰는 곳 문단으로 서재를 찾아 세션 맥락에 넣는다. 색인이 바쁘면 지난 결과를 그대로 둔다
 pub(crate) fn refresh_library(state: &AppState, cursor: Option<usize>) {
@@ -64,7 +69,13 @@ pub(crate) fn refresh_library(state: &AppState, cursor: Option<usize>) {
         return;
     };
     let exclude = lib.locator(&path);
-    let Some(hits) = try_search(state, &query, library::CONTEXT_HITS, exclude.as_deref()) else {
+    let Some(hits) = try_search(
+        state,
+        CONTEXT_WAIT,
+        &query,
+        library::CONTEXT_HITS,
+        exclude.as_deref(),
+    ) else {
         return;
     };
     if let Ok(mut g) = state.session.lock()

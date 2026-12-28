@@ -52,14 +52,17 @@ export function createChat(d: Desk, writerMarks: () => [number, number][] | null
     d.view.dispatch({ effects: setContextMarks.of(ranges) });
   }
 
+  /** 마지막으로 부른 것만 그린다. 앱은 차례대로 답하지 않을 수 있다 */
+  let refreshed = 0;
   /** 칸에 들어오면 지금 글 기준으로 맥락을 다시 받는다 */
   async function refreshContext() {
     if (!d.opened() || asking) return;
     const seq = d.seq();
+    const mine = ++refreshed;
     await d.flush();
     try {
       const v = await backend.chatView(cursor(d));
-      if (seq === d.seq() && !asking) showChat(v.context);
+      if (seq === d.seq() && mine === refreshed && !asking) showChat(v.context);
     } catch (e) {
       d.notice(`맥락을 읽지 못했습니다: ${e}`);
     }

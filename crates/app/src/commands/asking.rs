@@ -13,12 +13,12 @@ use crate::write::{MakeAsk, Preview};
 
 /// 대화창: 지난 대화, 지난 세션, 지금 들어갈 맥락 항목. `cursor`는 편집기 위치(UTF-16)
 #[tauri::command]
-pub(crate) fn chat_view(
-    cursor: Option<usize>,
-    state: State<'_, AppState>,
-) -> Result<ChatView, String> {
-    refresh_library(&state, cursor);
-    with_session(&state, |s| s.chat_view(cursor, clock()))
+pub(crate) async fn chat_view(cursor: Option<usize>, app: AppHandle) -> Result<ChatView, String> {
+    aside(app, move |state| {
+        refresh_library(&state, cursor);
+        with_session(&state, |s| s.chat_view(cursor, clock()))
+    })
+    .await
 }
 
 /// 묻는다. 두뇌는 몇 초 걸리므로 화면을 막지 않게 따로 돈다. `exclude`는 칸에서 뺀 맥락 항목
@@ -47,13 +47,16 @@ pub(crate) async fn ask(
 
 /// 써줘 칸 아래 맥락 항목. `selection`은 고칠 글(편집기 위치 [from, to))
 #[tauri::command]
-pub(crate) fn write_context(
+pub(crate) async fn write_context(
     cursor: Option<usize>,
     selection: Option<[usize; 2]>,
-    state: State<'_, AppState>,
+    app: AppHandle,
 ) -> Result<Vec<ContextItem>, String> {
-    refresh_library(&state, cursor);
-    with_session(&state, |s| s.write_context(cursor, selection, clock()))
+    aside(app, move |state| {
+        refresh_library(&state, cursor);
+        with_session(&state, |s| s.write_context(cursor, selection, clock()))
+    })
+    .await
 }
 
 /// 써줘. 미리보기만 돌려준다. 본문에 넣는 것은 화면이 넣기를 누를 때(편집으로) 한다

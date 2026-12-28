@@ -3,6 +3,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
+use std::time::Duration;
 
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -24,7 +25,7 @@ pub(crate) struct CollectedNote {
     dropped: Vec<(DropKind, usize)>,
     /// 사용자가 알아야 할 실패(연결 끊김 등). 버린 카드는 `dropped`에 센다
     error: Option<String>,
-    /// 어느 글의 일이었나. 그사이 다른 글을 열었으면 화면은 결과를 말하지 않는다. 새 글(RSS)이면 비어 있다
+    /// 어느 글의 일이었나. 그사이 다른 글을 열었으면 화면은 결과를 말하지 않는다. 새 글(RSS)이나 서재에서 만든 카드면 비어 있다
     path: Option<PathBuf>,
     /// 자동 수집이 지금 쉬는 까닭("다음 수집" 줄)
     hold: Option<String>,
@@ -47,20 +48,23 @@ pub(crate) fn poll_feeds(app: &AppHandle) {
         let found = state.feeds.matching(&shared, &ask.terms);
         s.add_feed_cards(&ask, &found, now_ms())
     });
-    if let Ok(added) = added
-        && added > 0
-    {
-        let _ = app.emit(
-            "collected",
-            CollectedNote {
-                added,
-                dropped: vec![],
-                error: None,
-                path: None,
-                hold: state.collector.hold(Job::Collect, &today()),
-            },
-        );
+    tell_cards(app, added.unwrap_or(0));
+}
+
+/// 모델 없이 만든 카드(계속 가져오기, 서재)가 있으면 화면에 알린다
+fn tell_cards(app: &AppHandle, added: usize) {
+    if added == 0 {
+        return;
     }
+    let state = app.state::<AppState>();
+    let note = CollectedNote {
+        added,
+        dropped: vec![],
+        error: None,
+        path: None,
+        hold: state.collector.hold(Job::Collect, &today()),
+    };
+    let _ = app.emit("collected", note);
 }
 
 /// 추천 칸에 보일 것. `shown`은 화면이 보고 있는 묶음. 저절로 하는 추천이 지금 도는지, 켜 두었는데 쉬면 왜인지도 붙인다
@@ -205,7 +209,32 @@ fn spawn_job(
     });
 }
 
-/// 서재에서 모델 없이 찾아 카드로 만든다. 만든 수를 돌려준다. 색인이 바쁘면(훑는 중) 이번은 건너뛴다
+/// 차면 보내기 때 서재와 모아 둔 새 글에서 모델 없이 카드를 만든다. 서재 찾기가 오래 걸릴 수 있어 뒤에서 하고,
+/// 더한 것이 있으면 화면에 알린다
+pub(crate) fn spawn_cards(app: AppHandle, path: PathBuf, ask: library::LibraryAsk) {
+    std::thread::spawn(move || {
+        let state = app.state::<AppState>();
+        let mut added = add_from_library(&state, &path, &ask)
+            .inspect_err(|e| eprintln!("{e}"))
+            .unwrap_or(0);
+        let found = state
+            .feeds
+            .matching(&yeobaek_brain::sources::shared(), &ask.terms);
+        if !found.is_empty() {
+            added += with_same(&state, &path, "새 글을", |s| {
+                s.add_feed_cards(&ask, &found, now_ms())
+            })
+            .inspect_err(|e| eprintln!("{e}"))
+            .unwrap_or(0);
+        }
+        tell_cards(&app, added);
+    });
+}
+
+/// 카드를 만들 때 색인을 기다리는 시간. 뒤에서 도는 일이라 넉넉히
+const CARD_WAIT: Duration = Duration::from_secs(5);
+
+/// 서재에서 모델 없이 찾아 카드로 만든다. 만든 수를 돌려준다. 색인이 오래 바쁘면(훑는 중) 이번은 건너뛴다
 pub(crate) fn add_from_library(
     state: &AppState,
     path: &Path,
@@ -216,7 +245,13 @@ pub(crate) fn add_from_library(
     };
     let exclude = lib.locator(path);
     let words = ask.terms.join(" ");
-    match try_search(state, &words, library::CARD_SEARCH, exclude.as_deref()) {
+    match try_search(
+        state,
+        CARD_WAIT,
+        &words,
+        library::CARD_SEARCH,
+        exclude.as_deref(),
+    ) {
         Some(hits) if !hits.is_empty() => with_same(state, path, "서재 카드를", |s| {
             s.add_library_cards(ask, &hits, now_ms())
         }),
