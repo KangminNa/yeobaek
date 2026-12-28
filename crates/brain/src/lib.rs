@@ -832,63 +832,40 @@ fn links(text: &str) -> impl Iterator<Item = &str> {
         .map(|m| m.as_str().trim_end_matches(['.', ',', ';', ':']))
 }
 
-/// 본문의 출처 번호를 바꾼다. 버린 번호는 `[확인 필요]`
-fn renumber(text: &str, map: &[Option<usize>]) -> String {
-    relabel(text, |n| {
+/// 본문의 출처 번호를 바꾼다. 버린 번호는 `[확인 필요]`. `around`는 [`doc::marks`]와 같다
+fn renumber(text: &str, around: &str, map: &[Option<usize>]) -> String {
+    relabel(text, around, |n| {
         n.checked_sub(1)
             .and_then(|i| map.get(i).copied().flatten())
             .map_or(Cited::Lost, Cited::Number)
     })
 }
 
-/// 본문의 출처 번호마다 `label`이 정한 대로 적는다. `[2]`, `[1, 3]`, `[1][3]` 꼴을 읽는다.
+/// 본문의 출처 번호마다 `label`이 정한 대로 적는다. `[2]`, `[1, 3]`, `[1][3]` 꼴을 읽는다. 코드 속의 번호는 그대로 둔다.
 /// 한 대괄호의 번호가 모두 그대로면 대괄호도 적은 그대로 둔다
-fn relabel(text: &str, mut label: impl FnMut(usize) -> Cited) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(open) = rest.find('[') {
-        out.push_str(&rest[..open]);
-        let after = &rest[open + 1..];
-        let Some(close) = after.find(']') else {
-            out.push_str(&rest[open..]);
-            return out;
-        };
-        let inner = &after[..close];
-        let nums = yeobaek_core::doc::citation_numbers(inner);
-        match nums {
-            Some(ns) if !inner.trim().is_empty() => {
-                let cited: Vec<(usize, Cited)> = ns.into_iter().map(|n| (n, label(n))).collect();
-                if cited.iter().all(|(_, c)| *c == Cited::Keep) {
-                    out.push_str(&rest[open..open + close + 2]);
-                } else {
-                    let mut new: Vec<String> = Vec::new();
-                    for (n, c) in cited {
-                        let one = match c {
-                            Cited::Keep => format!("[{n}]"),
-                            Cited::Number(m) => format!("[{m}]"),
-                            Cited::Inline(s) => s,
-                            Cited::Lost => continue,
-                        };
-                        if !new.contains(&one) {
-                            new.push(one);
-                        }
-                    }
-                    if new.is_empty() {
-                        new.push("[확인 필요]".into());
-                    }
-                    out.push_str(&new.concat());
-                }
-            }
-            _ => {
-                out.push('[');
-                out.push_str(inner);
-                out.push(']');
+fn relabel(text: &str, around: &str, mut label: impl FnMut(usize) -> Cited) -> String {
+    yeobaek_core::doc::replace_marks(text, around, |raw, ns| {
+        let cited: Vec<(usize, Cited)> = ns.iter().map(|n| (*n, label(*n))).collect();
+        if cited.iter().all(|(_, c)| *c == Cited::Keep) {
+            return raw.to_string();
+        }
+        let mut new: Vec<String> = Vec::new();
+        for (n, c) in cited {
+            let one = match c {
+                Cited::Keep => format!("[{n}]"),
+                Cited::Number(m) => format!("[{m}]"),
+                Cited::Inline(s) => s,
+                Cited::Lost => continue,
+            };
+            if !new.contains(&one) {
+                new.push(one);
             }
         }
-        rest = &after[close + 1..];
-    }
-    out.push_str(rest);
-    out
+        if new.is_empty() {
+            new.push("[확인 필요]".into());
+        }
+        new.concat()
+    })
 }
 
 #[cfg(test)]
@@ -977,12 +954,15 @@ mod tests {
     fn renumber_keeps_good_sources_and_marks_lost_ones() {
         let map = [Some(1), None, Some(2), Some(1)];
         assert_eq!(
-            renumber("가[1]. 나[2]. 다[3]. 라[1, 4].", &map),
+            renumber("가[1]. 나[2]. 다[3]. 라[1, 4].", "", &map),
             "가[1]. 나[확인 필요]. 다[2]. 라[1]."
         );
-        assert_eq!(renumber("[2][3] [9]", &map), "[확인 필요][2] [확인 필요]");
         assert_eq!(
-            renumber("[링크](주소) [확인 필요] [", &map),
+            renumber("[2][3] [9]", "", &map),
+            "[확인 필요][2] [확인 필요]"
+        );
+        assert_eq!(
+            renumber("[링크](주소) [확인 필요] [", "", &map),
             "[링크](주소) [확인 필요] ["
         );
     }
@@ -992,10 +972,10 @@ mod tests {
         let map = [Some(1), None, Some(2)];
         // 범위·각주 꼴도 읽는다. 읽지 못하는 꼴은 출처 번호가 아니다
         assert_eq!(
-            renumber("가[1-3]. 나[^2]. 다[2–3]", &map),
+            renumber("가[1-3]. 나[^2]. 다[2–3]", "", &map),
             "가[1][2]. 나[확인 필요]. 다[2]"
         );
-        assert_eq!(renumber("[a-b] [3-1]", &map), "[a-b] [3-1]");
+        assert_eq!(renumber("[a-b] [3-1]", "", &map), "[a-b] [3-1]");
         let kept = vec![seen_key("https://ok.example/a")];
         assert_eq!(
             unchecked_citations(

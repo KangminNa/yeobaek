@@ -21,6 +21,8 @@ pub(crate) enum Cited {
 #[derive(Default)]
 pub(crate) struct Own {
     text: String,
+    /// 코드인지 가릴 때 함께 볼 글: 위의 글과 쓰는 곳
+    around: String,
     /// 적혀 있던 번호
     numbers: BTreeSet<usize>,
     /// 이어 고치면 앞 미리보기의, 아니면 고칠 글의 출처 목록. 1번부터 이어진다
@@ -39,13 +41,9 @@ fn last_list(text: &str) -> Vec<(usize, String)> {
         .unwrap_or_default()
 }
 
-fn numbers(text: &str) -> BTreeSet<usize> {
-    let mut out = BTreeSet::new();
-    relabel(text, |n| {
-        out.insert(n);
-        Cited::Keep
-    });
-    out
+fn numbers(text: &str, around: &str) -> BTreeSet<usize> {
+    let marks = doc::marks(text, around);
+    marks.into_iter().flat_map(|m| m.numbers).collect()
 }
 
 impl Own {
@@ -57,10 +55,13 @@ impl Own {
             .flatten()
             .collect::<Vec<_>>()
             .join("\n\n");
+        let near = req.context.iter().filter(|p| p.tag == "near");
+        let around = near.fold(text.clone(), |all, p| all + "\n\n" + &p.body);
         Self {
-            numbers: numbers(&text),
+            numbers: numbers(&text, &around),
             list: last_list(previous.or(target).unwrap_or_default()),
             text,
+            around,
         }
     }
 
@@ -88,7 +89,7 @@ impl Own {
             .lines()
             .filter(|l| self.list.is_empty() || !fresh(l))
             .collect();
-        let cites_own = !numbers(&lines.join("\n")).is_disjoint(&self.numbers);
+        let cites_own = !numbers(&lines.join("\n"), &self.around).is_disjoint(&self.numbers);
         let kept = if self.list.is_empty() {
             vec![]
         } else {
@@ -136,7 +137,7 @@ impl Own {
             .chain(sources.iter().map(|s| s.url.as_str()))
             .map(seen_key)
             .collect();
-        let body = relabel(lines.join("\n").trim(), label);
+        let body = relabel(lines.join("\n").trim(), &self.around, label);
         let mut out: Vec<String> = unchecked_citations(&body, &pages, &self.text)
             .lines()
             .map(String::from)
@@ -232,6 +233,32 @@ mod tests {
         make(&mut Says(says, urls.to_vec()), &req, &Pass)
             .unwrap()
             .text
+    }
+
+    /// 코드 속의 `arr[1]`은 출처 번호가 아니다: 바꾸지 않고, 새 자료의 번호도 밀지 않는다
+    #[test]
+    fn code_indexes_are_left_alone() {
+        let target = "arr[0]과 arr[1]을 바꾼다.";
+        assert_eq!(edit(target, "arr[1]을 바꾼다.", &[]), "arr[1]을 바꾼다.");
+        assert_eq!(
+            edit(target, "arr[1]을 바꾼다[1]. `b[2]`도.", &["https://a.kr/1"]),
+            "arr[1]을 바꾼다[1]. `b[2]`도.\n\n[1] 새 자료, https://a.kr/1"
+        );
+        // 새로 쓸 때는 쓰는 곳의 글로 안다. 지어낸 출처는 그대로 표시한다
+        let req = MakeRequest {
+            instruction: "이어서".into(),
+            context: vec![crate::ContextPart {
+                tag: "near".into(),
+                body: "arr[0]은 처음이다.".into(),
+            }],
+            ..Default::default()
+        };
+        let says = Says("arr[1]은 다음이다[1]. BERT[2]도 그렇다.", vec![]);
+        let made = make(&mut { says }, &req, &Pass).unwrap();
+        assert_eq!(
+            made.text,
+            "arr[1]은 다음이다[확인 필요]. BERT[확인 필요]도 그렇다."
+        );
     }
 
     /// 모은 카드의 자료는 이번에 찾지 않았어도 댈 수 있다. 확인은 카드의 구절로 다시 한다

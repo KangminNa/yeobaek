@@ -4,6 +4,8 @@
 //! 울타리(```)로 감싼 코드, `> 인용문`, 줄 속의 `[글](주소)`, `**굵게**`, 역따옴표 하나로 감싼 코드.
 //! "1. 서론" 같은 줄이나 `*별표 하나*`는 짐작하지 않고 글자 그대로 둔다. 문장은 어디서도 고치지 않는다.
 
+use std::collections::HashSet;
+
 /// 출처 목록 바로 위에 있으면 목록의 제목으로 보는 말
 const REF_TITLES: &[&str] = &[
     "참고문헌",
@@ -84,6 +86,123 @@ pub fn citation_numbers(inner: &str) -> Option<Vec<usize>> {
         }
     }
     Some(out)
+}
+
+/// 글에 단 출처 번호 하나. `at`은 대괄호까지의 자리(바이트)
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Mark {
+    pub at: std::ops::Range<usize>,
+    pub numbers: Vec<usize>,
+}
+
+/// 글의 출처 번호들. 코드 속의 대괄호(`arr[1]`)는 뺀다.
+///
+/// 코드로 보는 것: 울타리와 역따옴표 안, 배열처럼 쓴 이름에 붙은 번호. 영어 글의 `BERT[1]`도 같은 꼴이라 이름만으로는 정하지 않고,
+/// 이 글이나 `around`(고칠 글, 쓰는 곳)에서 그 이름을 `arr[0]`, `arr[i]`처럼 쓴 적이 있거나 뒤에 `=`, `.name`이 이어질 때만 코드로 본다.
+/// 모르겠으면 출처 번호다: 확인하지 않은 출처가 그냥 지나가는 것보다 낫다
+pub fn marks(text: &str, around: &str) -> Vec<Mark> {
+    let inside = code_ranges(text);
+    let arrays: HashSet<&str> = brackets(text)
+        .chain(brackets(around))
+        .filter_map(array)
+        .collect();
+    brackets(text)
+        .filter(|b| !inside.iter().any(|r| r.contains(&b.at.start)))
+        .filter(|b| b.name.is_empty() || !(arrays.contains(b.name) || code_follows(b.rest)))
+        .filter_map(|b| {
+            Some(Mark {
+                numbers: citation_numbers(b.inner)?,
+                at: b.at,
+            })
+        })
+        .collect()
+}
+
+/// 출처 번호마다 `f`가 준 글로 바꾼다. `f`는 바꿀 글(대괄호까지)과 번호를 받는다
+pub fn replace_marks(
+    text: &str,
+    around: &str,
+    mut f: impl FnMut(&str, &[usize]) -> String,
+) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut at = 0;
+    for m in marks(text, around) {
+        out.push_str(&text[at..m.at.start]);
+        at = m.at.end;
+        out.push_str(&f(&text[m.at], &m.numbers));
+    }
+    out.push_str(&text[at..]);
+    out
+}
+
+struct Bracket<'a> {
+    at: std::ops::Range<usize>,
+    inner: &'a str,
+    /// 바로 앞에 붙은 영문 이름(`arr`). 없으면 빈 글
+    name: &'a str,
+    rest: &'a str,
+}
+
+/// 한 줄 안에서 닫히고 속에 대괄호가 없는 `[…]`
+fn brackets(text: &str) -> impl Iterator<Item = Bracket<'_>> {
+    text.match_indices('[').filter_map(|(i, _)| {
+        let after = &text[i + 1..];
+        let end = after.find(['[', ']', '\n'])?;
+        let rest = after[end..].strip_prefix(']')?;
+        let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+        let name = &text[text[..i].trim_end_matches(word).len()..i];
+        Some(Bracket {
+            at: i..i + end + 2,
+            inner: &after[..end],
+            name: if name.starts_with(|c: char| c.is_ascii_digit()) {
+                ""
+            } else {
+                name
+            },
+            rest,
+        })
+    })
+}
+
+/// 배열처럼 쓴 이름: `arr[0]`, `arr[i]`, `arr[n-1]`, `arr[1:3]`. `word[a]` 같은 각주 글자는 아니다
+fn array<'a>(b: Bracket<'a>) -> Option<&'a str> {
+    let base = b.inner.split(['+', '-']).next().unwrap_or("").trim();
+    let slice = b.inner.contains(':') && b.inner.bytes().all(|c| c.is_ascii_digit() || c == b':');
+    let index = b.inner == "0"
+        || slice
+        || ["i", "j", "k", "n", "x", "y", "idx", "index", "key"].contains(&base);
+    (!b.name.is_empty() && index).then_some(b.name)
+}
+
+/// `arr[1] = 5`, `arr[1].name`
+fn code_follows(rest: &str) -> bool {
+    let line = rest.trim_start_matches(' ');
+    let field = rest
+        .strip_prefix('.')
+        .is_some_and(|r| r.starts_with(|c: char| c.is_ascii_lowercase() || c == '_'));
+    line.starts_with('=') || line.starts_with("+=") || line.starts_with("-=") || field
+}
+
+/// 울타리 안과 역따옴표 하나로 감싼 코드의 자리(바이트)
+fn code_ranges(text: &str) -> Vec<std::ops::Range<usize>> {
+    let fences = code_fences(text);
+    let mut out = Vec::new();
+    let mut start = 0;
+    for (n, line) in text.split('\n').enumerate() {
+        if fences.iter().any(|(a, b)| (*a..*b).contains(&n)) {
+            out.push(start..start + line.len());
+        } else {
+            let mut i = 0;
+            while let Some(at) = line[i..].find('`').map(|p| i + p) {
+                let len =
+                    code(&line[at..], line[..at].chars().next_back()).map_or(1, |t| t.len() + 2);
+                out.push(start + at..start + at + len);
+                i = at + len;
+            }
+        }
+        start += line.len() + 1;
+    }
+    out
 }
 
 /// 숫자뿐인 대괄호 가운데 출처 번호일 수 없는 것을 거른다: `[0]`, `[+5]`, `[007]`, `[1,000]`
@@ -542,6 +661,44 @@ mod tests {
 
     fn s(v: &[&str]) -> Vec<String> {
         v.iter().map(|x| x.to_string()).collect()
+    }
+
+    #[test]
+    fn code_brackets_are_not_citations() {
+        let nums = |text: &str, around: &str| -> Vec<usize> {
+            marks(text, around)
+                .into_iter()
+                .flat_map(|m| m.numbers)
+                .collect()
+        };
+        for code in [
+            "`arr[1]`은 둘째다",
+            "arr[0]과 arr[1]을 바꾼다",
+            "for i: sum += arr[i]\n다음은 arr[2]다",
+            "arr[1] = 5",
+            "users[1].name을 읽는다",
+            "```\narr[1]\n[2]\n```",
+            "s[1:3]과 s[2]",
+        ] {
+            assert_eq!(nums(code, ""), [0; 0], "{code}");
+        }
+        assert_eq!(nums("arr[1]을 읽는다", "arr[0], arr[1]"), [0; 0]);
+        // 영어 글의 인용, 역따옴표 밖의 번호, 각주 글자, 홀로 쓴 0은 그대로 출처 번호로 본다
+        for (cited, want) in [
+            ("BERT[1] and GPT-4[2].", vec![1, 2]),
+            ("`arr[1]`은 둘째다[2].", vec![2]),
+            ("BERT[a] and BERT[1]", vec![1]),
+            ("arr[0]은 처음이다[1].", vec![1]),
+            ("그늘은 2.3도 낮다[1, 3][0]", vec![1, 3, 0]),
+            ("닫지 않은 `코드[1]", vec![1]),
+            ("[가 [1]", vec![1]),
+        ] {
+            assert_eq!(nums(cited, ""), want, "{cited}");
+        }
+        let got = replace_marks("가[1] `a[1]` 나[2, 3]", "", |raw, ns| {
+            format!("<{raw}{}>", ns.len())
+        });
+        assert_eq!(got, "가<[1]1> `a[1]` 나<[2, 3]2>");
     }
 
     #[test]
