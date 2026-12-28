@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use reqwest::Url;
-use reqwest::blocking::Client;
+use reqwest::blocking::{Client, Response};
 use reqwest::header::HeaderValue;
 use reqwest::redirect::Policy;
 
@@ -16,7 +16,7 @@ const TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_BYTES: u64 = 4 * 1024 * 1024;
 /// 429(너무 잦음)면 `Retry-After`만큼 기다렸다 한 번만 다시 묻는다. 이보다 오래 기다리라면 다시 묻지 않고,
 /// 그때가 될 때까지 새 물음도 보내지 않는다(부르는 쪽을 오래 세워 두지도, 서버의 말을 어기지도 않게)
-const MAX_RETRY_WAIT: Duration = Duration::from_secs(5);
+pub(crate) const MAX_RETRY_WAIT: Duration = Duration::from_secs(5);
 
 /// 서버가 터무니없이 긴 시간을 말해도 이만큼까지만 쉰다
 const MAX_HOLD: Duration = Duration::from_secs(3600);
@@ -26,6 +26,16 @@ const BUSY: &str = "자료원이 바쁩니다(HTTP 429)";
 
 /// 429: 이만큼 기다리라는 답
 struct Busy(Duration);
+
+/// 서버가 기다리라고 한 시간. 말하지 않았거나 날짜로 적었으면 1초로 본다
+pub(crate) fn retry_after(resp: &Response) -> Duration {
+    resp.headers()
+        .get(reqwest::header::RETRY_AFTER)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .map_or(Duration::from_secs(1), Duration::from_secs)
+        .min(MAX_HOLD)
+}
 
 /// 주소 하나에 묻는 길. 같은 주소면 앱 안의 모두가 간격을 함께 센다
 /// (두뇌의 찾기와 출처 확인이 따로 만든 것이라도 같은 곳을 한꺼번에 두드리지 않게)
@@ -98,7 +108,7 @@ impl Fetch {
             *next = Instant::now() + self.gap;
             match result {
                 Err(Busy(wait)) => {
-                    let wait = wait.min(MAX_HOLD).max(self.gap);
+                    let wait = wait.max(self.gap);
                     *next = Instant::now() + wait;
                     if retried || wait > MAX_RETRY_WAIT {
                         return Err(BUSY.into());
@@ -131,14 +141,7 @@ impl Fetch {
         };
         let status = resp.status();
         if status.as_u16() == 429 {
-            let wait = resp
-                .headers()
-                .get(reqwest::header::RETRY_AFTER)
-                .and_then(|v| v.to_str().ok())
-                .and_then(|v| v.trim().parse::<u64>().ok())
-                .map(Duration::from_secs)
-                .unwrap_or(Duration::from_secs(1));
-            return Err(Busy(wait));
+            return Err(Busy(retry_after(&resp)));
         }
         if status.as_u16() == 404 {
             return Ok(Ok(None));

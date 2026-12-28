@@ -5,17 +5,23 @@
 //! - 원문은 HTML이나 일반 글만 읽는다. PDF 등은 인용 구절을 확인할 수 없으니 통과시키지 않는다.
 //! - 비교는 글자와 숫자만 남겨서 한다. 띄어쓰기, 문장 부호, 태그, HTML 문자 참조가 달라도 같은 구절로 본다.
 //!
+//! - 받은 쪽은 [`Verifier`]가 사는 동안(두뇌를 한 번 부르는 동안) 기억한다. 같은 쪽의 다른 구절은 다시 받지 않고 본다.
+//! - 429(너무 잦음)면 말한 만큼 기다렸다 한 번만 다시 받는다. 오래 기다리라면 받지 않고, 그때까지 그 서버에 묻지 않는다.
+//!
 //! 한계: 이름 풀이(DNS) 결과가 사설 IP인 경우는 막지 못한다. 문자 집합이 UTF-8이 아닌 쪽은 구절을 못 찾아 버려진다.
 
+use std::collections::HashMap;
 use std::io::Read;
 use std::net::IpAddr;
-use std::time::Duration;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use reqwest::Url;
-use reqwest::blocking::Client;
+use reqwest::blocking::{Client, Response};
 use reqwest::redirect::Policy;
 use yeobaek_core::text::{char_len, one_line};
 
+use crate::fetch::{MAX_RETRY_WAIT, retry_after};
 use crate::{BrainError, SourceCheck};
 
 const MAX_BYTES: u64 = 4 * 1024 * 1024;
@@ -33,6 +39,36 @@ pub(crate) const UNREADABLE: &str = "원문을 읽을 수 없는 형식입니다
 pub struct Verifier {
     client: Client,
     allow_local: bool,
+    /// 주소(`#` 뒤 없이) → 받은 쪽, 또는 받지 못한 까닭(열리지 않는 쪽을 구절마다 기다리지 않게)
+    pages: Mutex<HashMap<String, Result<Arc<Page>, String>>>,
+}
+
+/// 받은 쪽 하나
+struct Page {
+    title: Option<String>,
+    /// 비교 꼴([`comparable`])
+    text: String,
+}
+
+/// 429로 쉬라고 한 서버 → 다시 물어도 되는 때. 앱 안에서 함께 본다(다음 수집도 지킨다)
+fn holds() -> std::sync::MutexGuard<'static, HashMap<String, Instant>> {
+    static HOLDS: OnceLock<Mutex<HashMap<String, Instant>>> = OnceLock::new();
+    HOLDS
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+}
+
+fn server(url: &Url) -> String {
+    let port = url.port_or_known_default().unwrap_or(0);
+    format!("{}:{port}", url.host_str().unwrap_or(""))
+}
+
+/// 기억할 때의 열쇠. `#` 뒤는 같은 쪽의 자리일 뿐이다
+fn page_key(url: &Url) -> String {
+    let mut u = url.clone();
+    u.set_fragment(None);
+    u.into()
 }
 
 impl Verifier {
@@ -64,6 +100,97 @@ impl Verifier {
         Ok(Self {
             client,
             allow_local,
+            pages: Mutex::default(),
+        })
+    }
+
+    /// 이 쪽을 이미 받았거나 받아 보았다. 다시 물어도 밖으로 나가지 않는다
+    pub(crate) fn remembers(&self, url: &str) -> bool {
+        let Ok(url) = Url::parse(url) else {
+            return false;
+        };
+        self.pages
+            .lock()
+            .is_ok_and(|p| p.contains_key(&page_key(&url)))
+    }
+
+    fn page(&self, url: Url) -> Result<Arc<Page>, String> {
+        let key = page_key(&url);
+        if let Some(p) = self.pages.lock().ok().and_then(|p| p.get(&key).cloned()) {
+            return p;
+        }
+        let page = self.fetch(url).map(Arc::new);
+        if let Ok(mut p) = self.pages.lock() {
+            p.insert(key, page.clone());
+        }
+        page
+    }
+
+    /// 쪽을 연다. 429면 한 번만 기다렸다 다시 연다
+    fn open(&self, url: Url) -> Result<Response, String> {
+        const BUSY: &str = "HTTP 429";
+        let mut retried = false;
+        loop {
+            // 쉬라고 한 서버에는 묻지 않는다. 끝난 것은 지운다
+            let now = Instant::now();
+            let held = {
+                let mut holds = holds();
+                holds.retain(|_, until| *until > now);
+                holds.contains_key(&server(&url))
+            };
+            if held {
+                return Err(format!("{NOT_OPEN} ({BUSY})"));
+            }
+            let resp = self
+                .client
+                .get(url.clone())
+                .send()
+                .map_err(|e| format!("{NOT_OPEN} ({})", short(&e)))?;
+            let status = resp.status();
+            if status.is_success() {
+                return Ok(resp);
+            }
+            if status.as_u16() != 429 {
+                return Err(format!("{NOT_OPEN} (HTTP {})", status.as_u16()));
+            }
+            let wait = retry_after(&resp);
+            if retried || wait > MAX_RETRY_WAIT {
+                // 넘겨준 곳이 막았으면 그곳을 쉰다
+                holds().insert(server(resp.url()), Instant::now() + wait);
+                return Err(format!("{NOT_OPEN} ({BUSY})"));
+            }
+            retried = true;
+            std::thread::sleep(wait);
+        }
+    }
+
+    fn fetch(&self, url: Url) -> Result<Page, String> {
+        let resp = self.open(url)?;
+        let ctype = resp
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let html = ctype.is_empty() || ctype.contains("html");
+        if !(html || ctype.starts_with("text/")) {
+            return Err(format!("{UNREADABLE} ({ctype})"));
+        }
+        let mut body = Vec::new();
+        resp.take(MAX_BYTES)
+            .read_to_end(&mut body)
+            .map_err(|_| CUT_OFF.to_string())?;
+        let body = String::from_utf8_lossy(&body);
+        Ok(if html {
+            Page {
+                title: page_title(&body),
+                text: comparable(&html_text(&body)),
+            }
+        } else {
+            Page {
+                title: None,
+                text: comparable(&body),
+            }
         })
     }
 }
@@ -87,38 +214,9 @@ impl SourceCheck for Verifier {
         allowed(&url, self.allow_local)?;
         let host = url.host_str().unwrap_or("").to_string();
 
-        let resp = self
-            .client
-            .get(url)
-            .send()
-            .map_err(|e| format!("{NOT_OPEN} ({})", short(&e)))?;
-        let status = resp.status();
-        if !status.is_success() {
-            return Err(format!("{NOT_OPEN} (HTTP {})", status.as_u16()));
-        }
-        let ctype = resp
-            .headers()
-            .get(reqwest::header::CONTENT_TYPE)
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or("")
-            .to_ascii_lowercase();
-        let html = ctype.is_empty() || ctype.contains("html");
-        if !(html || ctype.starts_with("text/")) {
-            return Err(format!("{UNREADABLE} ({ctype})"));
-        }
-        let mut body = Vec::new();
-        resp.take(MAX_BYTES)
-            .read_to_end(&mut body)
-            .map_err(|_| CUT_OFF.to_string())?;
-        let body = String::from_utf8_lossy(&body);
-        let title = if html { page_title(&body) } else { None };
-        let text = if html {
-            html_text(&body)
-        } else {
-            body.into_owned()
-        };
-        if comparable(&text).contains(&wanted) {
-            let title = title.unwrap_or(host);
+        let page = self.page(url)?;
+        if page.text.contains(&wanted) {
+            let title = page.title.clone().unwrap_or(host);
             Ok(crate::Confirmed {
                 facts: title.clone(),
                 title: Some(title),
@@ -346,6 +444,7 @@ mod comparable_tests {
 pub(crate) mod tests {
     use std::io::{BufRead, BufReader, Write};
     use std::net::TcpListener;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::thread;
 
     use super::*;
@@ -459,6 +558,106 @@ pub(crate) mod tests {
             let why = v.check(&url, quote).unwrap_err();
             let f = crate::SourceFailure { url, why };
             assert_eq!(f.kind(), kind, "{f:?}");
+        }
+    }
+
+    /// `answer(몇 번째 요청인가, 경로)` → (상태, 머리 덧붙임, 본문). 요청 수를 센다
+    fn serve_with(
+        answer: impl Fn(usize, &str) -> (u16, &'static str, String) + Send + 'static,
+    ) -> (String, Arc<AtomicUsize>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let asked = Arc::new(AtomicUsize::new(0));
+        let count = asked.clone();
+        thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let n = count.fetch_add(1, Ordering::SeqCst);
+                let mut r = BufReader::new(stream);
+                let mut first = String::new();
+                let _ = r.read_line(&mut first);
+                let mut line = String::new();
+                while r.read_line(&mut line).is_ok_and(|n| n > 2) {
+                    line.clear();
+                }
+                let (status, extra, body) = answer(n, first.split(' ').nth(1).unwrap_or(""));
+                let _ = write!(
+                    r.get_mut(),
+                    "HTTP/1.1 {status} X\r\ncontent-type: text/html\r\n{extra}content-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        });
+        (base, asked)
+    }
+
+    /// 같은 쪽은 한 번만 받는다. 열리지 않은 쪽도 다시 두드리지 않는다. 새 확인(다음 수집)은 새로 받는다
+    #[test]
+    fn a_page_is_fetched_once_for_all_its_quotes() {
+        let (base, asked) = serve_with(|_, path| match path {
+            "/a" => (200, "", PAGE.into()),
+            _ => (404, "", String::new()),
+        });
+        let v = local();
+        let url = format!("{base}/a");
+        assert!(!v.remembers(&url));
+        assert_eq!(v.check(&url, "Lost in the Middle"), Ok(()));
+        assert!(v.remembers(&url));
+        assert_eq!(
+            v.check(&format!("{url}#middle"), "긴 문맥의 가운데 정보는"),
+            Ok(())
+        );
+        assert!(v.check(&url, "models always use the middle well").is_err());
+        assert_eq!(asked.load(Ordering::SeqCst), 1);
+        for _ in 0..2 {
+            let e = v.check(&format!("{base}/b"), "Lost in the Middle");
+            assert!(e.unwrap_err().contains("404"));
+        }
+        assert_eq!(asked.load(Ordering::SeqCst), 2);
+        // 물음표 뒤가 다르면 다른 쪽이다
+        assert!(!v.remembers(&format!("{url}?p=2")));
+        assert_eq!(local().check(&url, "Lost in the Middle"), Ok(()));
+        assert_eq!(asked.load(Ordering::SeqCst), 3);
+    }
+
+    /// 잠깐 막힌 것이면 말한 만큼 기다렸다 받는다
+    #[test]
+    fn a_short_429_is_waited_out_once() {
+        let (base, asked) = serve_with(|n, _| match n {
+            0 => (429, "retry-after: 1\r\n", String::new()),
+            _ => (200, "", PAGE.into()),
+        });
+        let start = Instant::now();
+        assert_eq!(
+            local().check(&format!("{base}/a"), "Lost in the Middle"),
+            Ok(())
+        );
+        assert!(start.elapsed() >= Duration::from_secs(1));
+        assert_eq!(asked.load(Ordering::SeqCst), 2);
+    }
+
+    /// 오래 기다리라거나 또 막으면 그만두고, 그때까지는 다른 쪽도 묻지 않는다. 다음 수집에서도 지킨다
+    #[test]
+    fn a_long_or_repeated_429_rests_the_server() {
+        for (wait, times) in [("retry-after: 60\r\n", 1), ("retry-after: 2\r\n", 2)] {
+            let (base, asked) = serve_with(move |_, _| (429, wait, String::new()));
+            let start = Instant::now();
+            let v = local();
+            for (v, path) in [(&v, "/a"), (&v, "/b"), (&local(), "/a")] {
+                let why = v
+                    .check(&format!("{base}{path}"), "Lost in the Middle")
+                    .unwrap_err();
+                assert!(why.contains("429"), "{why}");
+                let f = crate::SourceFailure {
+                    url: String::new(),
+                    why,
+                };
+                assert_eq!(f.kind(), crate::DropKind::Closed);
+            }
+            assert_eq!(asked.load(Ordering::SeqCst), times, "{wait}");
+            assert!(start.elapsed() < Duration::from_secs(5));
+            // 다른 서버는 쉬지 않는다
+            let other = serve(vec![("/a", 200, "text/html", PAGE.into())]);
+            assert_eq!(v.check(&format!("{other}/a"), "Lost in the Middle"), Ok(()));
         }
     }
 

@@ -564,6 +564,10 @@ impl Checker {
         let Some(id) = self.sources.page_of(url) else {
             return self.web.confirm(url, quote);
         };
+        // 이미 받은 쪽이면 자료원에 묻는 것이 아니다. 횟수에 세지 않는다
+        if self.web.remembers(url) {
+            return self.web.confirm(url, quote);
+        }
         let mut result = Err(String::new());
         self.sources.call(&id, Call::Lookup, || {
             result = self.web.confirm(url, quote);
@@ -1067,6 +1071,24 @@ pub(crate) mod tests {
             arxiv_papers(ARXIV_FEED).remove(0),
             bad,
         ]))
+    }
+
+    /// 자료원의 쪽 하나에서 구절을 여럿 봐도 밖에 물은 것은 한 번이다
+    #[test]
+    fn a_remembered_page_is_not_counted_again() {
+        let page = "<p>나무 그늘은 여름의 거리를 식힌다.</p>".to_string();
+        let base = serve(vec![("/a", 200, "text/html", page)]);
+        let sources = Arc::new(Registry::default());
+        sources
+            .set_customs_unchecked([("my-1".into(), crate::custom::tests::custom(&base))].into());
+        let mut c = Checker::new(Verifier::allowing_local().unwrap(), known());
+        c.sources = sources.clone();
+        let url = format!("{base}/a");
+        c.check(&url, "나무 그늘은 여름의").unwrap();
+        c.check(&url, "여름의 거리를 식힌다").unwrap();
+        assert!(c.check(&url, "겨울의 거리를 데운다").is_err());
+        let t = sources.today("my-1").unwrap();
+        assert_eq!((t.lookups, t.last.unwrap().error), (1, None));
     }
 
     /// 논문 출처: 있는가, 철회되었나, 구절이 초록에 있나. 통과하면 제목을 색인의 것으로
