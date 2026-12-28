@@ -23,7 +23,7 @@ const { start } = require('./lib/app.cjs');
           changes: ['블록을 그림 1개로'], blanks: ['<img src=y onerror="window.__xss=1">'], before: [], saved: a.save ? '/서재/글/나무 이야기/변환/블로그-HTML' : null,
         };
       }
-      if (cmd === 'open_doc') return opened(args, { text: '본문\n[[블록 1]]', purpose: { kind: 'essay', fields: [], version: 0, layouts: { paper: [], essay: [] } }, blocks: [block] });
+      if (cmd === 'open_doc') return opened(args, { title: '나무 이야기?', text: '본문\n[[블록 1]]', purpose: { kind: 'essay', fields: [], version: 0, layouts: { paper: [], essay: [] } }, blocks: [block] });
       if (cmd === 'record_edits') return { weight: 1, signals: 0, out_of_sync: false, now: null, cards: null, review: null };
       if (cmd === 'set_review') return { on: false, claims: [], waiting: 0 };
       return null;
@@ -35,6 +35,8 @@ const { start } = require('./lib/app.cjs');
   assert.ok(await page.isHidden('#convert-open'));
   await page.evaluate(() => window.yeobaek.openPath('/서재/글/나무 이야기/본문.txt'));
   await page.waitForSelector('#convert-open:not([hidden])');
+  // 막대에는 제목, 어느 파일인지는 올려 보면
+  assert.deepStrictEqual([await page.textContent('#title'), await page.getAttribute('#title', 'title')], ['나무 이야기?', '/서재/글/나무 이야기/본문.txt']);
   await page.click('.cm-content');
   await page.keyboard.press('Control+Home');
   await page.keyboard.type('x');
@@ -84,6 +86,10 @@ const { start } = require('./lib/app.cjs');
   await page.frameLocator('.convert-preview').locator('h1:has-text("새 제목")').waitFor();
   await page.waitForTimeout(500);
   assert.strictEqual(await page.frameLocator('.convert-preview').locator('h1').textContent(), '새 제목');
+
+  // 고친 제목은 블로그 형식에서도 남는다
+  const kept = await page.evaluate(() => window.__calls.filter((c) => c.cmd === 'save_paper_info').at(-1).args);
+  assert.deepStrictEqual([kept.path, kept.info.title, kept.info.authors[0].name], ['/서재/글/나무 이야기/본문.txt', '새 제목', '홍길동']);
 
   // PDF와 Word는 복사가 없고 저장만 있다
   for (const f of ['pdf', 'docx']) {

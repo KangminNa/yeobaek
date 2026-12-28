@@ -92,15 +92,15 @@ export function createConvert(root: HTMLElement, h: Hooks) {
     paper.root.inert = path === null;
   }
 
-  /** 고친 저자 정보를 남긴다 */
+  /** 고친 제목과 저자 정보를 남긴다 */
   async function keep() {
     if (!paperDirty || loaded === null) return;
     paperDirty = false;
     try {
-      await backend.savePaperInfo(paper.value(), loaded);
+      await backend.savePaperInfo({ ...paper.value(), title: title.value }, loaded);
     } catch (err) {
       paperDirty = true;
-      msg.textContent = `저자 정보를 저장하지 못했습니다: ${String(err).replace(/^저장하지 못했습니다: /, "")}`;
+      msg.textContent = `제목과 저자 정보를 저장하지 못했습니다: ${String(err).replace(/^저장하지 못했습니다: /, "")}`;
     }
   }
 
@@ -151,7 +151,10 @@ export function createConvert(root: HTMLElement, h: Hooks) {
     clearTimeout(timer);
     timer = setTimeout(() => void refresh(), 300);
   }
-  title.addEventListener("input", later);
+  title.addEventListener("input", () => {
+    paperDirty = true;
+    later();
+  });
   for (const f of formats)
     f.input.addEventListener("change", () => {
       if (loaded === null) return lock(); // 다 불러오면 고른 형식으로 만든다
@@ -183,7 +186,7 @@ export function createConvert(root: HTMLElement, h: Hooks) {
 
   function hide() {
     if (root.hidden) return;
-    void keep(); // 막 고친 저자 정보
+    void keep(); // 막 고친 제목과 저자 정보
     load(null);
     turn++;
     clearTimeout(timer);

@@ -390,7 +390,7 @@ impl Index {
             };
             let writing = path.starts_with("글/");
             let title = if writing {
-                path.split('/').nth(1).unwrap_or(&path).to_string()
+                crate::title_of_folder(path.split('/').nth(1).unwrap_or(&path))
             } else {
                 Path::new(&path)
                     .file_name()
@@ -678,7 +678,7 @@ mod tests {
         // 지난 글과 지금 글
         let now = lib.new_doc("지금 글").unwrap();
         fs::write(&now, "모델 이야기를 쓰는 중").unwrap();
-        let old = lib.new_doc("지난 글").unwrap();
+        let old = lib.new_doc("지난 글?").unwrap();
         fs::write(&old, "작년에는 모델의 기억을 다뤘다.").unwrap();
 
         // 지난 대화
@@ -699,7 +699,7 @@ mod tests {
             kinds.contains(&(HitKind::Material, "보고서.docx")),
             "{kinds:?}"
         );
-        assert!(kinds.contains(&(HitKind::Writing, "지난 글")), "{kinds:?}");
+        assert!(kinds.contains(&(HitKind::Writing, "지난 글?")), "{kinds:?}");
         assert!(
             !kinds.iter().any(|(_, t)| *t == "지금 글"),
             "지금 쓰는 글은 뺀다"

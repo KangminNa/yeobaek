@@ -403,7 +403,8 @@ async function openPath(path: string, before?: () => Promise<void>) {
     blocks.load(doc.blocks);
     lost.show(doc.lost);
     if (doc.damaged) lost.damaged(doc.damaged);
-    $("title").textContent = doc.path;
+    $("title").textContent = doc.title;
+    $("title").title = doc.path;
     setDirty(false);
     lastCollect = "";
     showNow(doc.now);

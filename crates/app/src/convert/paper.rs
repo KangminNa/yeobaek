@@ -16,6 +16,8 @@ use super::{Format, Inline, Out, one_line};
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PaperInfo {
+    /// 변환 화면에서 고친 제목. 비었으면 글의 제목. 변환에는 화면의 제목 칸이 그대로 가므로 여기서 읽지 않는다
+    pub title: String,
     /// 심사용: 저자 정보를 지운다
     pub blind: bool,
     pub title_en: String,
@@ -45,6 +47,7 @@ impl PaperInfo {
             email: one_line(&a.email),
         });
         Self {
+            title: one_line(&self.title),
             blind: self.blind,
             title_en: one_line(&self.title_en),
             authors: authors.filter(|a| *a != Author::default()).collect(),

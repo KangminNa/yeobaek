@@ -190,6 +190,7 @@ export interface ChatView {
 
 export interface Opened {
   path: string;
+  title: string;
   text: string;
   purpose: PurposeView;
   now: Now;
@@ -336,8 +337,9 @@ export interface ReadingView {
 // 변환(convert.rs)
 
 export type ConvertFormat = "html" | "markdown" | "pdf" | "docx" | "acm" | "ieee" | "kcc";
-/** 학회 형식의 저자 정보. 글 옆에 기억한다 */
+/** 변환할 때 고친 제목(비었으면 글의 제목)과 학회 형식의 저자 정보. 글 옆에 기억한다 */
 export interface PaperInfo {
+  title?: string;
   blind: boolean;
   title_en: string;
   authors: Author[];

@@ -35,7 +35,7 @@ pub fn place(file: &Path, library: Option<&Library>, probe: &dyn Probe) -> Resul
          서재에 사본을 만들어 열까요? 원래 파일은 그대로 두고, 앞으로 쓰는 글은 사본에만 저장합니다."
     );
     let title = title_for(file);
-    if library.root().join("글").join(&title).exists() {
+    if library.doc_dir(&title).exists() {
         ask.push_str(&format!(
             "\n\n서재에 \u{201c}{title}\u{201d}이(가) 이미 있습니다. 전에 만든 사본이라면 취소하고 그 글을 여세요."
         ));
@@ -59,7 +59,7 @@ pub fn copy(file: &Path, library: &Library) -> Result<PathBuf, String> {
             1 => title.clone(),
             n => format!("{title} {n}"),
         })
-        .find(|t| !library.root().join("글").join(t).exists())
+        .find(|t| !library.doc_dir(t).exists())
         .ok_or("같은 제목의 글이 너무 많습니다")?;
     let to = library.new_doc(&free)?;
     write_atomically(&to, &text)?;
@@ -73,11 +73,7 @@ pub fn copy(file: &Path, library: &Library) -> Result<PathBuf, String> {
 fn title_for(file: &Path) -> String {
     let t: String = title_of(file)
         .chars()
-        .map(|c| match c {
-            '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => ' ',
-            c if c.is_control() => ' ',
-            c => c,
-        })
+        .map(|c| if c.is_control() { ' ' } else { c })
         .take(70)
         .collect();
     match t.trim().trim_start_matches('.').trim() {
@@ -135,7 +131,7 @@ mod tests {
         assert!(!ask.contains("이미 있습니다") && !ask.contains("따라오지"));
 
         let to = copy(&file, &lib).unwrap();
-        assert_eq!(to, home.join("여백/글/나무  이야기/본문.txt"));
+        assert_eq!(to, home.join("여백/글/나무： 이야기/본문.txt"));
         assert_eq!(std::fs::read_to_string(&to).unwrap(), "첫 문장.\r\n");
         assert_eq!(std::fs::read_to_string(purpose_path(&to)).unwrap(), "목적");
         assert_eq!(place(&to, Some(&lib), &probe), Ok(Place::Here));
@@ -153,7 +149,7 @@ mod tests {
             "{ask}"
         );
         let again = copy(&file, &lib).unwrap();
-        assert!(again.ends_with("나무  이야기 2/본문.txt"), "{again:?}");
+        assert!(again.ends_with("나무： 이야기 2/본문.txt"), "{again:?}");
 
         // 읽지 못하면 빈 글을 남기지 않는다
         let bad = cloud.join("깨짐.txt");

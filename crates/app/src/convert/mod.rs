@@ -530,11 +530,11 @@ fn new_folder(parent: &Path, name: &str) -> Result<PathBuf, String> {
     Err("변환 폴더가 너무 많습니다. 오래된 것을 지워 주세요".into())
 }
 
-/// 글의 제목: 서재의 글이면 폴더 이름, 아니면 파일 이름
+/// 글의 제목: 서재의 글이면 폴더 이름, 아니면 파일 이름. 못 쓰는 글자 대신 쓴 글자는 되돌린다
 pub(crate) fn title_of(path: &Path) -> String {
     let name = |p: &Path, whole: bool| {
         let n = if whole { p.file_name() } else { p.file_stem() };
-        n.and_then(|s| s.to_str()).unwrap_or("").to_string()
+        yeobaek_library::title_of_folder(n.and_then(|s| s.to_str()).unwrap_or(""))
     };
     match name(path, false) {
         s if s == "본문" => path.parent().map(|p| name(p, true)).unwrap_or_default(),
@@ -552,7 +552,7 @@ impl Session {
         Ok(db_path(self.path())?.with_extension("paper.json"))
     }
 
-    /// 이 글에 적어 둔 저자 정보. 없으면 빈칸
+    /// 이 글에 적어 둔 변환용 제목과 저자 정보. 없으면 빈칸
     pub fn paper_info(&self) -> Result<PaperInfo, String> {
         let path = self.paper_path()?;
         let bad = |e: String| format!("저자 정보를 읽지 못했습니다({}): {e}", path.display());
@@ -563,13 +563,28 @@ impl Session {
         }
     }
 
-    /// 저자 정보를 글의 기록 옆에 둔다. 달라졌을 때만 쓴다
+    /// 변환 화면에 처음 보일 것: 전에 고친 제목이 있으면 그것
+    pub fn convert_start(&self) -> Result<Start, String> {
+        let paper = self.paper_info()?;
+        let title = match paper.title.trim() {
+            "" => self.default_title(),
+            t => t.to_string(),
+        };
+        Ok(Start { title, paper })
+    }
+
+    /// 제목과 저자 정보를 글의 기록 옆에 둔다. 달라졌을 때만 쓴다.
+    /// 제목이 폴더 이름과 같으면 적지 않는다(폴더 이름을 바꾸면 따라간다)
     pub fn save_paper_info(&self, info: &PaperInfo) -> Result<(), String> {
-        if self.paper_info()? == *info {
+        let mut info = info.clone();
+        if info.title.trim() == self.default_title() {
+            info.title.clear();
+        }
+        if self.paper_info()? == info {
             return Ok(());
         }
         self.in_place()?;
-        let text = serde_json::to_string_pretty(info).map_err(|e| e.to_string())?;
+        let text = serde_json::to_string_pretty(&info).map_err(|e| e.to_string())?;
         write_atomically(&self.paper_path()?, &text)
     }
 

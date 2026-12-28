@@ -43,6 +43,8 @@ pub(crate) fn initial_path(state: State<'_, AppState>) -> Option<String> {
 #[derive(Serialize)]
 pub(crate) struct Opened {
     path: String,
+    /// 막대에 보일 제목
+    title: String,
     text: String,
     purpose: PurposeView,
     now: Now,
@@ -124,6 +126,7 @@ pub(crate) fn open_doc(
             blocks: session.blocks_view()?,
             lost: session.lost_view()?,
             path: path.display().to_string(),
+            title: session.default_title(),
             text,
             purpose: session.purpose_view()?,
             now: with_hold(
@@ -252,15 +255,10 @@ pub(crate) fn convert_start(
     path: String,
     state: State<'_, AppState>,
 ) -> Result<convert::Start, String> {
-    with_doc(&state, &path, |s| {
-        Ok(convert::Start {
-            title: s.default_title(),
-            paper: s.paper_info()?,
-        })
-    })
+    with_doc(&state, &path, |s| s.convert_start())
 }
 
-/// 논문 정보 칸. 고친 뒤 멈추거나 화면을 떠날 때 온다
+/// 제목과 논문 정보 칸. 고친 뒤 멈추거나 화면을 떠날 때 온다
 #[tauri::command]
 pub(crate) fn save_paper_info(
     info: convert::PaperInfo,

@@ -48,7 +48,13 @@ impl Library {
         Self::init(&root).map_err(|e| format!("{}: {e}", root.display()))
     }
 
-    /// 새 글 폴더(`글/<제목>/본문.txt`)를 만든다. 같은 제목이 있으면 만들지 않는다
+    /// 이 제목의 글 폴더(있든 없든)
+    pub fn doc_dir(&self, title: &str) -> PathBuf {
+        self.root.join("글").join(folder_name(title))
+    }
+
+    /// 새 글 폴더(`글/<제목>/본문.txt`)를 만든다. 같은 제목이 있으면 만들지 않는다.
+    /// 폴더 이름에 못 쓰는 글자는 닮은 글자로 바꾼다([`folder_name`])
     pub fn new_doc(&self, title: &str) -> Result<PathBuf, String> {
         let title = title.trim();
         if title.is_empty() {
@@ -57,16 +63,10 @@ impl Library {
         if title.chars().count() > 80 {
             return Err("제목이 너무 깁니다(80자까지)".into());
         }
-        if title == "." || title == ".." || title.starts_with('.') {
-            return Err("제목은 점으로 시작할 수 없습니다".into());
+        if title.chars().any(char::is_control) {
+            return Err("제목은 한 줄로 적어 주세요".into());
         }
-        if let Some(c) = title
-            .chars()
-            .find(|c| c.is_control() || r#"/\:*?"<>|"#.contains(*c))
-        {
-            return Err(format!("제목에 쓸 수 없는 글자가 있습니다: {c:?}"));
-        }
-        let dir = self.root.join("글").join(title);
+        let dir = self.doc_dir(title);
         if dir.exists() {
             return Err(format!("같은 제목의 글이 있습니다: {title}"));
         }
@@ -95,6 +95,42 @@ impl Library {
         out.sort_by_key(|(t, _)| std::cmp::Reverse(*t));
         out.into_iter().map(|(_, p)| p).collect()
     }
+}
+
+/// 폴더 이름에 쓸 수 없는 글자와, 대신 쓰는 닮은 글자(전각). 맥은 `/`와 `:`만 막지만, 윈도에 옮겨도 열리게 모두 바꾼다
+const LOOKALIKES: [(char, char); 10] = [
+    ('/', '／'),
+    ('\\', '＼'),
+    (':', '：'),
+    ('*', '＊'),
+    ('?', '？'),
+    ('"', '＂'),
+    ('<', '＜'),
+    ('>', '＞'),
+    ('|', '｜'),
+    ('.', '．'),
+];
+
+/// 제목 → 폴더 이름. 점은 앞(숨은 폴더가 된다)과 끝(윈도가 떼어 버린다)에 있을 때만 바꾼다
+pub fn folder_name(title: &str) -> String {
+    let start = title.len() - title.trim_start_matches('.').len();
+    let end = title.trim_end_matches('.').len();
+    title
+        .char_indices()
+        .map(
+            |(i, c)| match LOOKALIKES.iter().find(|(from, _)| *from == c) {
+                Some(('.', _)) if (start..end).contains(&i) => c,
+                Some((_, to)) => *to,
+                None => c,
+            },
+        )
+        .collect()
+}
+
+/// 폴더 이름 → 보여 줄 제목([`folder_name`]의 거꾸로)
+pub fn title_of_folder(name: &str) -> String {
+    let back = |c| LOOKALIKES.iter().find(|(_, to)| *to == c).map(|l| l.0);
+    name.chars().map(|c| back(c).unwrap_or(c)).collect()
 }
 
 /// 가져오기 결과
@@ -713,10 +749,25 @@ mod tests {
         assert_eq!(body, base.join("글/긴 문맥/본문.txt"));
         assert_eq!(fs::read_to_string(&body).unwrap(), "");
         assert!(lib.new_doc("긴 문맥").unwrap_err().contains("같은 제목"));
-        for bad in ["", "  ", "a/b", "..", ".숨김", "줄\n바꿈", "a:b"] {
+        for bad in ["", "  ", "줄\n바꿈"] {
             assert!(lib.new_doc(bad).is_err(), "{bad:?}");
         }
         assert_eq!(lib.docs(), [body]);
+        // 못 쓰는 글자가 든 제목도 그대로 쓴다: 폴더 하나가 생기고, 되돌리면 적은 그대로다
+        for (title, folder) in [
+            ("러스트는 왜 어려운가?", "러스트는 왜 어려운가？"),
+            (r#"a/b\c: "d" <e>|*"#, "a／b＼c： ＂d＂ ＜e＞｜＊"),
+            ("../밖", "．．／밖"),
+            ("..", "．．"),
+            (".NET 2.0 이야기...", "．NET 2.0 이야기．．．"),
+        ] {
+            let body = lib.new_doc(title).unwrap();
+            assert_eq!(body, base.join("글").join(folder).join("본문.txt"));
+            assert_eq!(title_of_folder(folder), title);
+            assert!(lib.docs().contains(&body), "{title}");
+            assert!(lib.new_doc(title).unwrap_err().contains(title));
+        }
+        assert_eq!(fs::read_dir(base.join("글")).unwrap().count(), 6);
         fs::remove_dir_all(&base).unwrap();
     }
 

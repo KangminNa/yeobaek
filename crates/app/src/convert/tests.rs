@@ -493,6 +493,7 @@ fn info() -> PaperInfo {
         email: mail.into(),
     };
     PaperInfo {
+        title: String::new(),
         blind: false,
         title_en: "Shade \"and\" *Heat*".into(),
         authors: vec![
@@ -653,6 +654,23 @@ fn author_info_is_kept_beside_the_doc() {
     s.save_paper_info(&info()).unwrap();
     assert_eq!(s.paper_info().unwrap(), info());
     assert!(dir.join(".yeobaek/본문.txt.paper.json").is_file());
+    // 변환할 때 고친 제목은 다음에도 나온다. 글의 제목과 같거나 비우면 글의 제목을 따른다
+    let own = s.default_title();
+    assert_eq!(s.convert_start().unwrap().title, own);
+    for (typed, kept, shown) in [
+        ("고친 제목: 하나?", "고친 제목: 하나?", "고친 제목: 하나?"),
+        (own.as_str(), "", own.as_str()),
+        ("  ", "  ", own.as_str()),
+    ] {
+        let title = typed.to_string();
+        s.save_paper_info(&PaperInfo { title, ..info() }).unwrap();
+        let start = s.convert_start().unwrap();
+        assert_eq!(
+            (start.title.as_str(), start.paper.title.as_str()),
+            (shown, kept)
+        );
+        assert_eq!(start.paper.authors, info().authors);
+    }
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

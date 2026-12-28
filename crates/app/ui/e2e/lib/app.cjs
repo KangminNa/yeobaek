@@ -42,7 +42,7 @@ function fake() {
     now,
     /** open_doc의 답. 아무것도 없는 논문에서 다른 것만 적는다 */
     opened: (args, differs) => ({
-      path: args.path, text: '', now, cards: [], blocks: [],
+      path: args.path, title: args.path, text: '', now, cards: [], blocks: [],
       chat: { turns: [], previous: null, context: [] },
       purpose: { kind: 'paper', fields: [], version: 0, layouts: { paper: [], essay: [] } },
       review: { on: false, claims: [], waiting: 0 },
