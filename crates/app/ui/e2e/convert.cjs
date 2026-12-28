@@ -29,7 +29,7 @@ const { start } = require('./lib/app.cjs');
       return null;
     });
   });
-  await page.goto('http://localhost:1420');
+  await page.goto('/');
   const asks = () => page.evaluate(() => window.__calls.filter((c) => c.cmd === 'convert_doc').map((c) => c.args.ask));
   const audited = (re) => page.waitForFunction((re) => new RegExp(re).test(document.querySelector('.convert-audit').textContent), re);
   assert.ok(await page.isHidden('#convert-open'));

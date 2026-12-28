@@ -35,7 +35,7 @@ const LAYOUTS = {
     });
   }, LAYOUTS);
 
-  await page.goto('http://localhost:1420');
+  await page.goto('/');
   await page.evaluate(() => window.yeobaek.openPath('/서재/글/첫 글/본문.txt'));
   assert.match(await page.textContent('#now'), /아직 없음/);
   assert.strictEqual(await page.$('#now .web-search'), null, '초점이 없으면 검색 단추도 없다');

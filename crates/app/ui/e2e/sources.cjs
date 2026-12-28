@@ -28,7 +28,7 @@ const { start } = require('./lib/app.cjs');
       return null;
     });
   });
-  await page.goto('http://localhost:1420');
+  await page.goto('/');
   const saves = () => page.evaluate(() => window.__calls.filter((c) => c.cmd === 'save_source').map((c) => c.args));
   const A = '[data-source=arxiv]';
   const C = '[data-source=crossref]';

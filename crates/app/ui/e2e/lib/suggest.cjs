@@ -113,7 +113,7 @@ async function openSuggest(size, setup) {
   page.setDefaultTimeout(9000);
   await page.addInitScript(fake, { TEXT, HERE, SHADE, CALL });
   if (setup) await page.addInitScript(setup);
-  await page.goto('http://localhost:1420');
+  await page.goto('/');
   const at = {
     browser, page,
     calls: (cmd) => page.evaluate((cmd) => window.__calls.filter((c) => c.cmd === cmd).map((c) => c.args), cmd),

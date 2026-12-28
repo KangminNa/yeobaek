@@ -47,7 +47,7 @@ const WORDS = '나무 그늘은 <b>걷는</b> 사람을 쉬게 한다.';
     });
   }, { DOC, NUMBERS, WORDS });
 
-  await page.goto('http://localhost:1420');
+  await page.goto('/');
   const calls = (cmd) => page.evaluate((cmd) => window.__calls.filter((c) => c.cmd === cmd), cmd);
   const doc = () => page.evaluate(() => window.yeobaek.view.state.doc.toString());
   await page.evaluate(() => window.yeobaek.openPath('/서재/글/첫 글/본문.txt'));

@@ -31,7 +31,7 @@ const { start } = require('./lib/app.cjs');
       return { weight: 0, signals: 0, out_of_sync: false, now: args.idle ? now : null, cards: null, review: null, predictions: null };
     });
   });
-  await page.goto('http://localhost:1420');
+  await page.goto('/');
   await page.mouse.move(5, 5);
   await page.evaluate(() => window.yeobaek.openPath('/서재/글/첫 글/본문.txt'));
   await page.waitForSelector('#cards .card');

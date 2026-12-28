@@ -31,7 +31,7 @@ const DOC = Array.from({ length: 30 }, (_, i) => `${i + 1}번째 문단이다. �
     });
   }, DOC);
   await page.setViewportSize({ width: 1440, height: 800 });
-  await page.goto('http://localhost:1420');
+  await page.goto('/');
   await page.evaluate(() => window.yeobaek.openPath('/서재/글/첫 글/본문.txt'));
   const makes = () => page.evaluate(() => window.__calls.filter((c) => c.cmd === 'make').map((c) => c.args));
   const doc = () => page.evaluate(() => window.yeobaek.view.state.doc.toString());

@@ -40,7 +40,7 @@ const DOC = '첫 문단.\n\n둘째 문단.';
     });
   }, DOC);
 
-  await page.goto('http://localhost:1420');
+  await page.goto('/');
   // 부르는 법이 화면에 있다: 글을 열기 전에는 여는 법, 빈 글에는 Space, 쓴 글이 있어도 대화 칸 아래에
   const hint = () => page.textContent('.cm-placeholder');
   assert.match(await hint(), /새 글이나 열기/);

@@ -251,7 +251,7 @@ async function run(name) {
           return { ...window.__app, label: text('saved'), notice: text('notice'), doc: view.state.doc.toString(), composing: view.composing, asked: window.__calls.filter((c) => c.cmd === 'ask_unsaved').length };
         }),
       async fresh() {
-        await page.goto('http://localhost:1420');
+        await page.goto('/');
         await page.waitForFunction(() => window.yeobaek);
         await t.open(A);
       },

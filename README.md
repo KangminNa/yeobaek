@@ -20,9 +20,13 @@ Rust stable(1.94.1 이상)과 Node.js 20 이상이 필요하다. 리눅스는 We
 (`libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev`). macOS는 Xcode 명령줄 도구만 있으면 된다.
 
 ```bash
-cargo test --workspace
-(cd crates/app/ui && npm install && npm test)
+cd crates/app/ui && npm install
+npx playwright install chromium   # 처음 한 번: 화면 시험에 쓰는 브라우저
+npm run check                     # 모두 확인한다. 고친 뒤 커밋하기 전에 돌린다
 ```
+
+`npm run check`는 Rust(꼴, clippy, 시험)와 화면(타입, 단위 시험, 화면 시험)을 차례로 돌리고 마지막에 무엇이 실패했는지 말한다.
+화면 시험만 돌리려면 `npm run e2e`, 하나만이면 `npm run e2e -- setup`, Rust만이면 `cargo test --workspace`.
 
 ## 데스크톱 앱
 

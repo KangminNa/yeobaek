@@ -36,7 +36,7 @@ const { start } = require('./lib/app.cjs');
     });
   });
 
-  await page.goto('http://localhost:1420');
+  await page.goto('/');
   await page.waitForSelector('#library-search');
   const calls = (cmd) => page.evaluate((cmd) => window.__calls.filter((c) => c.cmd === cmd), cmd);
 

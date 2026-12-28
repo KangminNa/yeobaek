@@ -8,6 +8,8 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "test": "vitest run",
+    "e2e": "node scripts/e2e.mjs",
+    "check": "node scripts/check.mjs",
     "app": "cd .. && tauri dev",
     "app:build": "cd .. && tauri build"
   },
@@ -21,6 +23,7 @@
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2",
+    "playwright": "1.63.0",
     "typescript": "^5",
     "vite": "^7",
     "vitest": "^3"

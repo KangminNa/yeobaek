@@ -36,7 +36,7 @@ const { start } = require('./lib/app.cjs');
     });
   });
 
-  await page.goto('http://localhost:1420');
+  await page.goto('/');
   await page.evaluate(() => window.yeobaek.openPath('/서재/글/첫 글/본문.txt'));
   const cmds = () => page.evaluate(() => window.__calls.map((c) => c.cmd).filter((c) => !c.startsWith('plugin:')));
   const reset = () => page.evaluate(() => (window.__calls = window.__calls.filter((c) => c.cmd === 'plugin:event|listen')));

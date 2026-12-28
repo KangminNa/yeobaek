@@ -34,7 +34,7 @@ const { start } = require('./lib/app.cjs');
       return null;
     });
   });
-  await page.goto('http://localhost:1420');
+  await page.goto('/');
   const open = (p) => page.evaluate((p) => window.yeobaek.openPath(p), p);
   const app = () => page.evaluate(() => { const { files, paper, path } = window.__app; return { files, paper, path }; });
   const hold = (c) => page.evaluate((c) => { window.__app.hold[c] = true; }, c);

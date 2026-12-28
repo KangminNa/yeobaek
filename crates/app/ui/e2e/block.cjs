@@ -75,7 +75,7 @@ const DOC = '서론. 처음 75.8%, 가운데 53.8%.\n\n[[블록 1]]\n\n끝.';
     });
   }, DOC);
 
-  await page.goto('http://localhost:1420');
+  await page.goto('/');
   await page.evaluate(() => window.yeobaek.openPath('/서재/글/첫 글/본문.txt'));
   const calls = (cmd) => page.evaluate((cmd) => window.__calls.filter((c) => c.cmd === cmd), cmd);
   const doc = () => page.evaluate(() => window.yeobaek.view.state.doc.toString());

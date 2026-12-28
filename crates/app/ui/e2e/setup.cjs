@@ -95,7 +95,7 @@ const OPENAI = 'sk-proj-OPENSECRET0123456789abcdef';
     });
   });
 
-  await page.goto('http://localhost:1420');
+  await page.goto('/');
   await page.waitForSelector('#setup:not([hidden])');
   const calls = (cmd) => page.evaluate((cmd) => window.__calls.filter((c) => c.cmd === cmd), cmd);
   const msg = (n) => page.textContent(`.setup-step:nth-of-type(${n}) .setup-msg >> nth=-1`);

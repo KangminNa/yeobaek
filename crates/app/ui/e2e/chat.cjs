@@ -39,7 +39,7 @@ const { start } = require('./lib/app.cjs');
     });
   });
 
-  await page.goto('http://localhost:1420');
+  await page.goto('/');
   await page.evaluate(() => window.yeobaek.openPath('/서재/글/첫 글/본문.txt'));
   const calls = (cmd) => page.evaluate((cmd) => window.__calls.filter((c) => c.cmd === cmd), cmd);
 

@@ -5,7 +5,9 @@ const { chromium } = require('playwright');
 
 async function start({ width = 1280, height = 900 } = {}) {
   const browser = await chromium.launch();
-  const page = await browser.newPage({ viewport: { width, height } });
+  // `npm run e2e`는 자기가 띄운 화면의 주소를 준다. 시험 하나만 node로 돌릴 때는 `npm run dev`의 주소
+  const baseURL = process.env.YEOBAEK_UI ?? 'http://localhost:1420';
+  const page = await browser.newPage({ viewport: { width, height }, baseURL });
   // 화면에서 난 오류는 확인을 다 지나도 실패로 친다
   page.on('pageerror', (e) => {
     console.error('PAGE ERROR', e.message);

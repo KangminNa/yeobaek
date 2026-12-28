@@ -30,7 +30,7 @@ const { start } = require('./lib/app.cjs');
     });
   });
   const load = async () => {
-    await page.goto('http://localhost:1421/');
+    await page.goto('/');
     await page.waitForFunction(() => window.yeobaek);
     await page.evaluate(() => window.yeobaek.openPath('/가.txt'));
   };

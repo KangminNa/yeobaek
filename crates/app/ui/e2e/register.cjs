@@ -39,7 +39,7 @@ const { start } = require('./lib/app.cjs');
       return null;
     });
   });
-  await page.goto('http://localhost:1420');
+  await page.goto('/');
   const N = '#source-new';
   const calls = (cmd) => page.evaluate((cmd) => window.__calls.filter((c) => c.cmd === cmd).map((c) => c.args), cmd);
   const msg = (re) => page.waitForFunction(([s, re]) => new RegExp(re).test(document.querySelector(`${s} .setup-msg`).textContent), [N, re]);

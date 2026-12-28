@@ -42,7 +42,7 @@ const SECOND = '그래서 중요한 정보는 늘 앞으로 옮겨야 한다.';
     });
   }, { TEXT, FIRST, SECOND });
 
-  await page.goto('http://localhost:1420');
+  await page.goto('/');
   const calls = (cmd) => page.evaluate((cmd) => window.__calls.filter((c) => c.cmd === cmd), cmd);
   assert.strictEqual(await page.isHidden('#review-toggle'), true, '글을 열기 전에는 버튼이 없다');
   await page.evaluate(() => window.yeobaek.openPath('/서재/글/첫 글/본문.txt'));

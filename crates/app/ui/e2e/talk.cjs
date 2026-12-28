@@ -34,7 +34,7 @@ const { start } = require('./lib/app.cjs');
       return null;
     });
   });
-  await page.goto('http://localhost:1420');
+  await page.goto('/');
   const T = '#source-talk';
   const wrote = () => page.evaluate(() => window.__calls.filter((c) => ['save_source', 'remove_source', 'add_source'].includes(c.cmd)).map((c) => [c.cmd, c.args.id]));
   const said = (re) => page.waitForFunction((re) => new RegExp(re).test(document.querySelector('#source-talk .setup-msg').textContent), re);

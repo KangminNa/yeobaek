@@ -767,4 +767,4 @@ void (async () => {
 })();
 
 // 시험에서 화면을 다루려고 연다(배포판에서도 해가 없다: 같은 창 안의 함수일 뿐이다)
-Object.assign(window, { yeobaek: { view, openPath, save, flush, writer, setup } });
+Object.assign(window, { yeobaek: { view, openPath, save, flush, writer, setup, aiMake } });

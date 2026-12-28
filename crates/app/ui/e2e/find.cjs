@@ -16,7 +16,7 @@ const TEXT = '가로수가 선 길.\n\n[[블록 1]]\n\n' + '사이 문단이다.
       return { weight: 0, signals: 0, out_of_sync: false };
     });
   }, TEXT);
-  await page.goto('http://localhost:1420');
+  await page.goto('/');
   await page.waitForFunction(() => window.yeobaek);
   const key = (k) => page.keyboard.press(k);
   const doc = () => page.evaluate(() => window.yeobaek.view.state.doc.toString());

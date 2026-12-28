@@ -25,7 +25,7 @@ const { start } = require('./lib/app.cjs');
     });
   });
 
-  await page.goto('http://localhost:1420');
+  await page.goto('/');
   await page.evaluate(() => window.yeobaek.openPath('/서재/글/첫 글/본문.txt'));
   const saves = () => page.evaluate(() => window.__calls.filter((c) => c.cmd === 'save_doc').map((c) => c.args.text));
   const saved = () => page.textContent('#saved');

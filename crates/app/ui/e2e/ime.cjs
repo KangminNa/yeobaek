@@ -15,7 +15,7 @@ const INITIAL = '주장 하나.';
       return { weight: 0, signals: 0, out_of_sync: false };
     });
   }, INITIAL);
-  await page.goto('http://localhost:1420');
+  await page.goto('/');
   await page.evaluate(() => window.yeobaek.openPath('/서재/글/첫 글/본문.txt'));
   await page.click('.cm-content');
   await page.keyboard.press('Control+End');
@@ -84,9 +84,8 @@ const INITIAL = '주장 하나.';
   assert.strictEqual(await page.textContent('#saved'), '저장됨');
 
   // 8) 조합이 끝나자마자 들어온 AI 글은 따로 적힌다. 한 편집으로 뭉치면 AI가 쓴 글이 사람이 친 글이 된다
-  await page.evaluate(async () => {
-    const { aiMake } = await import('/src/input.ts');
-    const { view } = window.yeobaek;
+  await page.evaluate(() => {
+    const { view, aiMake } = window.yeobaek;
     const put = () => view.dispatch({ changes: { from: view.state.doc.length, insert: ' AI 글.' }, userEvent: 'input.ai', annotations: aiMake.of(5) });
     view.contentDOM.addEventListener('compositionend', put, { once: true });
   });
