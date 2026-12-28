@@ -25,7 +25,10 @@ fn look(state: &AppState) -> Result<SetupView, String> {
     let config = state.config()?;
     let index = lock_within(&state.index, Duration::ZERO);
     let counts = index.map(|i| setup::Counts::of(i.as_ref()));
-    Ok(setup::view(&config, state.keys.as_ref(), counts))
+    Ok(SetupView {
+        config_error: state.config_error.clone(),
+        ..setup::view(&config, state.keys.as_ref(), counts)
+    })
 }
 
 /// 고를 수 있는 모델 전체(키가 있는 회사의 목록, Claude Code 명령). 회사에 물으므로 따로 돈다

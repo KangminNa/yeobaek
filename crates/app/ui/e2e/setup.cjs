@@ -36,6 +36,8 @@ const OPENAI = 'sk-proj-OPENSECRET0123456789abcdef';
     };
     const copy = () => {
       const c = JSON.parse(JSON.stringify(v));
+      if (window.__broken) c.config_error = window.__broken;
+      if (window.__kept) Object.assign(c, { first_run: false, library: window.__kept });
       if (window.__indexing) delete c.sessions.imported_turns, delete c.sessions.only_copies; // 앱처럼: 색인이 바쁘면 세지 않는다
       return c;
     };
@@ -337,6 +339,26 @@ const OPENAI = 'sk-proj-OPENSECRET0123456789abcdef';
   await page.waitForFunction(() => document.querySelector('.setup-need').hidden);
   const last = (await calls('save_models')).at(-1).args.models;
   assert.deepStrictEqual([last.chat, last.photo], ['claude-code/default', 'openai/gpt-image-x']);
+
+  // 설정 파일에 틀린 줄이 있다: 서재를 읽었으면 글은 그대로 열리고 까닭을 알린다. 설정 화면에도 남는다
+  const why = '설정 파일(/c/config.toml)에서 읽지 못한 줄은 빼고 열었습니다. 6번째 줄(auto_tokens_per_day)을 읽지 못했습니다: 숫자에는 쉼표를 넣지 않습니다. 100000처럼 적어 주세요';
+  await page.addInitScript((why) => { window.__broken = why; window.__kept = '/집/여백'; window.__initial = '/집/여백/글/가/본문.txt'; }, why);
+  await page.reload();
+  await page.waitForFunction(() => document.querySelector('#notice').textContent.includes('6번째 줄'));
+  assert.strictEqual(await page.isVisible('#setup'), false, '첫 실행 화면이 뜨지 않는다');
+  assert.strictEqual((await calls('open_doc')).length, 1);
+  assert.match(await page.textContent('#notice'), /다시 켜 주세요\.$/);
+  await page.click('#settings');
+  await page.waitForSelector('#setup:not([hidden])');
+  assert.strictEqual(await page.textContent('#setup-title'), '설정');
+  assert.match(await page.textContent('#setup [role=alert]'), /쉼표를 넣지 않습니다/);
+  // 서재까지 읽지 못했으면 처음부터 하라고 하지 않는다
+  await page.addInitScript(() => { window.__kept = null; });
+  await page.reload();
+  await page.waitForSelector('#setup:not([hidden])');
+  assert.strictEqual(await page.textContent('#setup-title'), '설정을 읽지 못했습니다');
+  assert.strictEqual(await page.isVisible('#setup [role=alert]'), true);
+  if (process.argv[2]) await page.screenshot({ path: process.argv[2].replace(/(\.png)?$/, '-broken.png') });
 
   await browser.close();
   console.log('ALL OK');

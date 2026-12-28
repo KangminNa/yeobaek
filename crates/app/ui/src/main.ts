@@ -36,7 +36,7 @@ import { createPurpose } from "./purpose";
 import { createReading } from "./reading";
 import { recorder } from "./recorder";
 import { createReview } from "./review";
-import { createSetup } from "./setup";
+import { configTrouble, createSetup } from "./setup";
 import { createSources } from "./sources";
 import { createSuggest } from "./suggest";
 import { textOnly } from "./text-only";
@@ -751,15 +751,19 @@ newTitle.addEventListener("keydown", (e) => {
 void (async () => {
   // 쓰는 화면의 글씨(설정 [editor]). 못 읽으면 기본값 그대로
   applyEditor(await backend.editorSettings().catch(() => null));
+  let trouble = "";
   try {
     const v = await backend.setupView();
     library = v.library;
+    if (v.config_error) trouble = configTrouble(v.config_error);
     if (v.first_run) return void (await setup.show());
   } catch {
     // 설정을 못 읽어도 글은 열 수 있다
   }
   const p = await backend.initialPath().catch(() => null);
   if (p) await openPath(p);
+  // 글을 열지 못했다는 알림이 떠 있으면 덮지 않는다
+  if (trouble) ($("notice").textContent ? later : notice)(trouble);
 })();
 
 // 시험에서 화면을 다루려고 연다(배포판에서도 해가 없다: 같은 창 안의 함수일 뿐이다)

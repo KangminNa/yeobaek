@@ -101,7 +101,7 @@ pub struct PlanView {
     pub model: String,
 }
 
-/// 앱을 켤 때: 설정과 파일 장부를 건다. 설정을 읽지 못했으면(`None`) 꺼 둔 것이 켜지지 않게 모두 끈다.
+/// 앱을 켤 때: 설정과 파일 장부를 건다. 설정에 읽지 못한 줄이 있으면(`None`) 꺼 둔 것이 켜지지 않게 모두 끈다.
 /// 장부를 열지 못하면 켜져 있는 동안만 메모리에 센다
 pub fn start(
     registry: &Registry,

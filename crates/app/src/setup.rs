@@ -55,6 +55,8 @@ pub struct ProviderKey {
 pub struct SetupView {
     /// 서재를 아직 고르지 않았다
     pub first_run: bool,
+    /// 켤 때 설정 파일에서 읽지 못한 것(있으면). [`view`]는 비워 둔다
+    pub config_error: Option<String>,
     /// 회사마다 키가 어디서 오나(키 자체는 보내지 않는다)
     pub keys: Vec<ProviderKey>,
     /// 키체인을 열지 못한 까닭(있으면)
@@ -214,6 +216,7 @@ pub fn view(config: &Config, store: &dyn KeyStore, counts: Option<Counts>) -> Se
     projects.dedup();
     SetupView {
         first_run: config.library.root.is_none(),
+        config_error: None,
         keys: keys::PROVIDERS
             .iter()
             .map(|(p, name, head)| ProviderKey {

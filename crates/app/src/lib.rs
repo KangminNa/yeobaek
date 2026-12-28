@@ -45,12 +45,9 @@ use crate::state::{AppState, Lane, today};
 const FEED_TICK: std::time::Duration = std::time::Duration::from_secs(60);
 
 pub fn run() {
-    let (config, config_error) = match config::load() {
-        Ok(c) => (c, None),
-        Err(e) => (config::Config::default(), Some(e)),
-    };
+    let (config, config_error) = config::load_most();
     if let Some(e) = &config_error {
-        eprintln!("설정을 읽지 못해 기본값을 씁니다: {e}");
+        eprintln!("{e}");
     }
     let usage_db = config::data_dir().ok().map(|d| d.join("auto-usage.db"));
     sources::start(
@@ -103,6 +100,7 @@ pub fn run() {
             writer,
             suggester,
             config: Mutex::new(config),
+            config_error,
             keys: Arc::new(OsKeychain),
             library: Mutex::new(library),
             index: Mutex::new(None),

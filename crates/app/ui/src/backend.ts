@@ -436,6 +436,8 @@ export interface Choice {
 
 export interface SetupView {
   first_run: boolean;
+  /** 켤 때 설정 파일에서 읽지 못한 것 */
+  config_error?: string | null;
   keys: ProviderKey[];
   keychain_error: string | null;
   models: Models;

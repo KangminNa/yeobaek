@@ -30,6 +30,8 @@ pub(crate) struct AppState {
     pub(crate) suggester: Lane,
     /// 지금 설정(첫 실행·설정 화면에서 바뀐다)
     pub(crate) config: Mutex<Config>,
+    /// 켤 때 설정 파일에서 읽지 못한 것. 고친 뒤 다시 켜야 모두 돌아오므로 그때까지 말한다
+    pub(crate) config_error: Option<String>,
     pub(crate) keys: Arc<dyn KeyStore>,
     /// 고른 서재. 첫 실행 전에는 없다
     pub(crate) library: Mutex<Option<Library>>,

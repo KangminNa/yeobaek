@@ -58,7 +58,7 @@ function fake() {
           const args = JSON.parse(JSON.stringify(raw ?? {}));
           window.__calls.push({ cmd, args });
           if (cmd === 'plugin:event|listen') return listeners.push(args);
-          if (cmd === 'initial_path') return null;
+          if (cmd === 'initial_path') return window.__initial ?? null;
           if (cmd === 'ask_unsaved') return window.__answer;
           if (cmd === 'place_doc') return window.__place(args.path);
           const out = await answer(cmd, args);

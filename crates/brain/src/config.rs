@@ -177,15 +177,160 @@ pub fn load() -> Result<Config, String> {
     let Some(path) = path() else {
         return Ok(Config::default());
     };
-    match std::fs::read_to_string(&path) {
-        Ok(raw) => parse(&raw).map_err(|e| format!("{}: {e}", path.display())),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Config::default()),
-        Err(e) => Err(format!("{}: {e}", path.display())),
+    let raw = read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    parse(&raw).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// 앱을 켤 때: 읽지 못하는 줄이 있으면 그 줄만 빼고 읽고, 사용자에게 할 말을 함께 돌려준다.
+/// 쉼표 하나 때문에 서재까지 잃고 첫 실행 화면이 뜨지 않게 한다. 파일은 고치지 않는다
+pub fn load_most() -> (Config, Option<String>) {
+    match path() {
+        Some(path) => load_most_at(&path),
+        None => (Config::default(), None),
+    }
+}
+
+pub fn load_most_at(path: &Path) -> (Config, Option<String>) {
+    let at = path.display();
+    let raw = match read(path) {
+        Ok(raw) => raw,
+        Err(e) => {
+            let why = format!("설정 파일을 읽지 못했습니다({at}): {e}");
+            return (Config::default(), Some(why));
+        }
+    };
+    let (config, bad) = parse_most(&raw);
+    if bad.is_empty() {
+        return (config, None);
+    }
+    let bad: Vec<String> = bad.iter().map(ToString::to_string).collect();
+    let why = format!(
+        "설정 파일({at})에서 읽지 못한 줄은 빼고 열었습니다. {}",
+        bad.join(". ")
+    );
+    (config, Some(why))
+}
+
+/// 없으면 빈 글
+fn read(path: &Path) -> Result<String, String> {
+    match std::fs::read_to_string(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        r => r.map_err(|e| e.to_string()),
+    }
+}
+
+/// 읽지 못한 줄. 값은 싣지 않는다(손으로 적은 키가 섞였을 수 있다)
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BadLine {
+    /// 1부터
+    pub line: usize,
+    /// `이름 = 값`의 이름
+    pub name: Option<String>,
+    pub hint: Option<&'static str>,
+}
+
+impl std::fmt::Display for BadLine {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}번째 줄", self.line)?;
+        if let Some(n) = &self.name {
+            write!(f, "({n})")?;
+        }
+        write!(f, "을 읽지 못했습니다")?;
+        if let Some(h) = self.hint {
+            write!(f, ": {h}")?;
+        }
+        Ok(())
+    }
+}
+
+impl BadLine {
+    /// `i`번째(0부터) 줄 `text`가 틀렸다
+    fn new(i: usize, text: &str) -> Self {
+        let (name, value) = text.split_once('=').unwrap_or(("", text));
+        let name = name.trim();
+        let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.');
+        let named = !name.is_empty() && name.len() <= 40 && name.chars().all(plain);
+        let value = value.split('#').next().unwrap_or("").trim();
+        let with_commas = value.contains(',')
+            && value.split(',').skip(1).all(|p| p.len() == 3)
+            && value.chars().all(|c| c.is_ascii_digit() || c == ',');
+        let hint = if with_commas {
+            Some("숫자에는 쉼표를 넣지 않습니다. 100000처럼 적어 주세요")
+        } else if text.contains(['\u{201c}', '\u{201d}', '\u{2018}', '\u{2019}']) {
+            Some("굽은 따옴표(\u{201c} \u{201d}) 대신 곧은 따옴표(\")를 써 주세요")
+        } else {
+            None
+        };
+        Self {
+            line: i + 1,
+            name: named.then(|| name.to_string()),
+            hint,
+        }
     }
 }
 
 pub fn parse(raw: &str) -> Result<Config, String> {
-    toml::from_str(raw).map_err(|e| e.to_string())
+    toml::from_str(raw).map_err(|_| {
+        let bad: Vec<String> = parse_most(raw).1.iter().map(ToString::to_string).collect();
+        if bad.is_empty() {
+            return "TOML로 읽을 수 없습니다".into();
+        }
+        bad.join(". ")
+    })
+}
+
+/// 읽지 못하는 줄을 하나씩 비워 가며 읽는다. 그 값은 처음 값이 된다
+pub fn parse_most(raw: &str) -> (Config, Vec<BadLine>) {
+    // 비운 줄도 자리는 남겨 줄 번호가 밀리지 않는다
+    let mut lines: Vec<&str> = raw.lines().collect();
+    let mut bad = Vec::new();
+    loop {
+        let text = lines.join("\n");
+        let e = match toml::from_str(&text) {
+            Ok(c) => {
+                bad.sort_by_key(|b: &BadLine| b.line);
+                return (c, bad);
+            }
+            Err(e) => e,
+        };
+        let found = match stuck(&text) {
+            Some(at) => culprit(&lines, at),
+            // 꼴은 맞고 값이 틀렸다(숫자 자리에 글): 오류가 가리키는 줄이 바로 그 줄이다
+            None => e.span().map(|s| line_of(&text, s.start)),
+        };
+        // 비울 것이 없는데도 막히면(그럴 일은 없다) 처음 값으로
+        let Some(i) = found.filter(|i| lines.get(*i).is_some_and(|l| !l.is_empty())) else {
+            return (Config::default(), bad);
+        };
+        bad.push(BadLine::new(i, lines[i]));
+        lines[i] = "";
+    }
+}
+
+/// `at`번째 바이트가 있는 줄(0부터)
+fn line_of(text: &str, at: usize) -> usize {
+    text.bytes().take(at).filter(|b| *b == b'\n').count()
+}
+
+/// TOML 꼴이 틀려 막힌 줄(0부터). 꼴이 맞으면 `None`
+fn stuck(text: &str) -> Option<usize> {
+    let e = text.parse::<DocumentMut>().err()?;
+    Some(line_of(text, e.span().map_or(0, |s| s.start)))
+}
+
+/// `at`번째 줄에서 막혔을 때 비울 줄: 비우면 가장 멀리까지 읽히는 줄, 같으면 막힌 곳에 가까운 줄.
+/// 닫지 않은 괄호나 따옴표는 한참 뒤에서야 막히므로 막힌 줄을 비우면 멀쩡한 줄부터 사라진다
+fn culprit(lines: &[&str], at: usize) -> Option<usize> {
+    const BACK: usize = 200;
+    let empty = |l: &str| l.trim().is_empty() || l.trim_start().starts_with('#');
+    let last = at.min(lines.len().checked_sub(1)?);
+    (last.saturating_sub(BACK)..=last)
+        .filter(|i| !empty(lines[*i]))
+        .max_by_key(|i| {
+            let mut less = lines.to_vec();
+            less[*i] = "";
+            stuck(&less.join("\n")).unwrap_or(usize::MAX)
+        })
 }
 
 /// 설정 파일의 값을 바꾼다. 바꾼 값 말고는 글자 하나 건드리지 않는다(주석, 순서, 모르는 값).
@@ -200,11 +345,9 @@ pub fn update_at(path: &Path, changes: &[Change]) -> Result<Config, String> {
     static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     let err = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
-    let raw = match std::fs::read_to_string(path) {
-        Ok(s) => s,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(e) => return Err(err(&e)),
-    };
+    let raw = read(path).map_err(|e| err(&e))?;
+    // 틀린 줄이 있으면 고치기 전에는 덮어쓰지 않는다. 줄 번호는 사용자가 보는 파일의 것이다
+    parse(&raw).map_err(|e| format!("설정을 저장하지 못했습니다. {}", err(&e)))?;
     let next = apply(&raw, changes).map_err(|e| err(&e))?;
     let config = parse(&next).map_err(|e| err(&e))?;
     if let Some(dir) = path.parent() {
@@ -510,6 +653,102 @@ mod tests {
             "{out}"
         );
         assert!(!p.sources["arxiv"].on && out.starts_with("# 내 설정"));
+    }
+
+    /// 틀린 줄만 빼고 읽는다. 나머지(서재, 모델)는 그대로다
+    #[test]
+    fn a_bad_line_does_not_lose_the_rest() {
+        let file = |line: &str| {
+            format!(
+                "# 내 설정\n[models]\nchat = \"mock/echo\"\n\n[budget]\n{line}\nauto_searches_per_day = 3\n\n[library]\nroot = \"/집/여백\"\n"
+            )
+        };
+        for (line, name, says) in [
+            (
+                "auto_tokens_per_day = 100,000",
+                "auto_tokens_per_day",
+                "쉼표",
+            ),
+            (
+                "auto_tokens_per_day = 1,000,000 # 많이",
+                "auto_tokens_per_day",
+                "쉼표",
+            ),
+            ("auto_tokens_per_day = \"많이\"", "auto_tokens_per_day", ""),
+            ("auto_tokens_per_day = -5", "auto_tokens_per_day", ""),
+            ("auto_tokens_per_day =", "auto_tokens_per_day", ""),
+            ("x = \u{201c}가\u{201d}", "x", "곧은 따옴표"),
+            ("x = \"닫지 않음", "x", ""),
+            ("그냥 적은 말", "", ""),
+        ] {
+            let raw = file(line);
+            let (c, bad) = parse_most(&raw);
+            assert_eq!(bad.len(), 1, "{line}: {bad:?}");
+            assert_eq!(bad[0].line, 6, "{line}");
+            assert_eq!(bad[0].name.as_deref().unwrap_or(""), name, "{line}");
+            assert!(bad[0].to_string().contains(says), "{line}: {}", bad[0]);
+            assert_eq!(c.models.chat, "mock/echo", "{line}");
+            assert_eq!(c.budget.auto_tokens_per_day, 200_000, "{line}");
+            assert_eq!(c.budget.auto_searches_per_day, 3, "{line}");
+            assert_eq!(c.library.root, Some("/집/여백".into()), "{line}");
+            assert_eq!(parse(&raw).unwrap_err(), bad[0].to_string());
+        }
+        // 닫지 않은 괄호는 한참 뒤에서야 막힌다. 뒤의 멀쩡한 줄을 빼지 않는다
+        for line in ["x = [", "x = {a = 1", "x = \"\"\""] {
+            for end in ["", "\n# 끝\n\n"] {
+                let (c, bad) = parse_most(&(file(line) + end));
+                assert_eq!(
+                    bad.iter().map(|b| b.line).collect::<Vec<_>>(),
+                    [6],
+                    "{line}"
+                );
+                assert_eq!(c.library.root, Some("/집/여백".into()), "{line}");
+            }
+        }
+        // 같은 이름을 두 번 적었으면 뒤의 것을 뺀다
+        let (c, bad) = parse_most(&file("auto_searches_per_day = 4"));
+        assert_eq!((bad[0].line, c.budget.auto_searches_per_day), (7, 4));
+        // 여러 줄이 틀렸어도, 맨 끝에서 닫지 않았어도
+        let raw = "[budget]\r\nauto_tokens_per_day = 1,000\r\n[editor]\r\nsize = \"큼\"\r\n[library]\r\nroot = \"/a\"\r\n[x\r\n\r\n";
+        let (c, bad) = parse_most(raw);
+        assert_eq!(bad.iter().map(|b| b.line).collect::<Vec<_>>(), [2, 4, 7]);
+        assert_eq!(c.library.root, Some("/a".into()));
+        assert!(parse_most(&file("auto_tokens_per_day = 7")).1.is_empty());
+    }
+
+    /// 켤 때 할 말에 값은 없다. 틀린 파일은 앱이 덮어쓰지 않는다
+    #[test]
+    fn a_broken_file_is_told_and_left_alone() {
+        let dir = std::env::temp_dir().join(format!("yeobaek-config-bad-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        assert!(
+            load_most_at(&path).1.is_none(),
+            "없는 것은 틀린 것이 아니다"
+        );
+        let raw = "[library]\nroot = \"/a\"\nkey = SECRET\n";
+        std::fs::write(&path, raw).unwrap();
+        let (c, why) = load_most_at(&path);
+        let why = why.unwrap();
+        assert_eq!(c.library.root, Some("/a".into()));
+        assert!(
+            why.contains("config.toml") && why.contains("3번째 줄(key)"),
+            "{why}"
+        );
+        let e = update_at(&path, &[Change::ImportClaudeCode(true)]).unwrap_err();
+        assert!(
+            e.contains("저장하지 못했습니다") && e.contains("3번째 줄"),
+            "{e}"
+        );
+        assert!(
+            !why.contains("SECRET") && !e.contains("SECRET"),
+            "{why} {e}"
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), raw);
+
+        std::fs::write(&path, [0xff, 0xfe, 0x00]).unwrap();
+        assert!(load_most_at(&path).1.unwrap().contains("읽지 못했습니다"));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

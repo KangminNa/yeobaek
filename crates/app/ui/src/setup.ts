@@ -22,12 +22,18 @@ const ROLES: [keyof backend.Models, string, string][] = [
   ["photo", "사진", "/사진 블록의 그림을 만들 때(그림 모델. 키를 넣은 회사의 목록에서)"],
 ];
 
+/** 설정 파일에 읽지 못한 줄이 있을 때 할 말. 자료원은 꺼 둔 것이 켜지지 않게 앱이 모두 끈다 */
+export const configTrouble = (why: string) =>
+  `${why.replace(/\.$/, "")}. 그동안 자료원은 모두 꺼 둡니다. 파일을 고친 뒤 여백을 다시 켜 주세요.`;
+
 export function createSetup(root: HTMLElement, d: SetupDeps) {
   let v: backend.SetupView | null = null;
   let busy = false;
 
   const heading = el("h1", { id: "setup-title" });
   const lead = el("p", { class: "muted" });
+  /** 설정 파일에 읽지 못한 줄이 있다: 어디가 틀렸고 어떻게 돌아오는지 */
+  const broken = el("p", { class: "setup-broken", role: "alert" });
 
   // 1. 모델 연결: 고른 모델의 키가 없으면 맨 위에서 알리고, Claude Code가 있으면 한 번에 바꾼다
   const needText = el("p", { "aria-live": "polite" });
@@ -129,6 +135,7 @@ export function createSetup(root: HTMLElement, d: SetupDeps) {
       { class: "setup-page" },
       heading,
       lead,
+      broken,
       section(
         "1",
         "모델 연결",
@@ -172,8 +179,13 @@ export function createSetup(root: HTMLElement, d: SetupDeps) {
 
   function draw() {
     if (!v) return;
-    heading.textContent = v.first_run ? "여백 시작하기" : "설정";
-    lead.textContent = v.first_run
+    const lost = v.first_run && !!v.config_error;
+    broken.hidden = !v.config_error;
+    broken.textContent = v.config_error ? configTrouble(v.config_error) : "";
+    heading.textContent = lost ? "설정을 읽지 못했습니다" : v.first_run ? "여백 시작하기" : "설정";
+    lead.textContent = lost
+      ? "아래를 다시 정하지 않아도 됩니다. 글과 자료는 그대로 있고, 설정 파일을 고치면 돌아옵니다."
+      : v.first_run
       ? "처음 한 번만 정합니다. 나중에 위의 \u201c설정\u201d에서 바꿀 수 있습니다."
       : "모델, 키, 서재, 지난 대화 가져오기, 글씨를 바꿉니다.";
 
