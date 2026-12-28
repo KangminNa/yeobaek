@@ -273,6 +273,37 @@ fn labeled(t: &str, u: &str) -> String {
     format!("#link({})[#underline[{}]];", quoted(u), text(t))
 }
 
+fn strong(on: bool) -> &'static str {
+    if on { "#strong[" } else { "];" }
+}
+
+/// 영문 한 글자를 1, 한글을 2로 센 폭
+fn cells(w: &str) -> usize {
+    w.chars().map(|c| 1 + usize::from(super::is_wide(c))).sum()
+}
+
+/// `room`보다 긴 낱말만 가운데서 줄을 바꿀 수 있게
+fn fit(line: &str, room: usize) -> String {
+    let each = line.split(' ').map(|w| {
+        if cells(w) > room {
+            loose(w)
+        } else {
+            w.to_string()
+        }
+    });
+    each.collect::<Vec<_>>().join(" ")
+}
+
+/// 글 속의 코드
+fn mono(t: &str) -> String {
+    /// 가장 좁은 단의 반쯤
+    const ROOM: usize = 28;
+    format!(
+        "#text(font: (\"NanumGothicCoding\", \"NanumMyeongjo\"), size: 0.92em, hyphenate: false)[{}];",
+        text(&fit(t, ROOM))
+    )
+}
+
 /// 칸이 이보다 작은 글씨로 줄어들지는 않는다. 그래도 넘치면 낱말 가운데서 줄을 바꾼다
 const SMALLEST: f32 = 0.6;
 
@@ -380,6 +411,8 @@ impl Look {
                 Inline::Url(u) => link(u),
                 Inline::Link(t, u) => labeled(t, u),
                 Inline::Cite(n) => self.cite(n),
+                Inline::Code(t) => mono(t),
+                Inline::Bold(on) => strong(*on).into(),
             })
             .collect()
     }
@@ -389,22 +422,7 @@ impl Look {
         const INSET: f64 = 8.0;
         // 고정폭 글꼴: 영문 한 글자가 반 칸, 한글이 한 칸
         let room = ((self.width * 72.0 / 25.4 - 2.0 * INSET) / (self.code / 2.0)) as usize;
-        let wide = |w: &str| {
-            w.chars()
-                .map(|c| 1 + usize::from(super::is_wide(c)))
-                .sum::<usize>()
-        };
-        let fit = |w: &str| {
-            if wide(w) > room {
-                loose(w)
-            } else {
-                w.to_string()
-            }
-        };
-        let lines: Vec<String> = code
-            .split('\n')
-            .map(|l| untab(l).split(' ').map(fit).collect::<Vec<_>>().join(" "))
-            .collect();
+        let lines: Vec<String> = code.split('\n').map(|l| fit(&untab(l), room)).collect();
         format!(
             "#block(width: 100%, inset: {INSET}pt, above: 1.6em, below: 1.6em, stroke: 0.5pt + luma(75%))[#set align(left)\n#set par(justify: false, first-line-indent: 0pt, leading: 0.6em)\n#show raw: set text(font: (\"NanumGothicCoding\", \"NanumMyeongjo\"), size: {}pt, hyphenate: false)\n#raw(block: true, {})]\n\n",
             self.code,
@@ -477,6 +495,8 @@ fn linked(s: &str) -> String {
             Span::Link(t, u) => labeled(&t, &u),
             Span::Text(t) => text(&t),
             Span::Cite(raw, _) => text(&raw),
+            Span::Code(t) => mono(&t),
+            Span::Bold(on) => strong(on).into(),
         })
         .collect()
 }
@@ -525,6 +545,14 @@ pub fn body(out: &[Out], pics: &[Pic], look: &Look) -> String {
                     .map(|i| format!("[{}]", look.line(i)))
                     .collect();
                 s.push_str(&format!("#list({})\n\n", items.join(", ")));
+            }
+            Out::Quote(paras) => {
+                s.push_str("#block(width: 100%, inset: (left: 12pt), stroke: (left: 1.5pt), above: 1.4em, below: 1.4em)[#set par(first-line-indent: 0pt)\n");
+                for p in paras {
+                    let lines: Vec<String> = p.iter().map(|l| look.line(l)).collect();
+                    s.push_str(&format!("#par[{}]\n\n", lines.join("#linebreak();")));
+                }
+                s.push_str("]\n\n");
             }
             Out::Code(_, code) => s.push_str(&look.code(code)),
             Out::Figure(f) => s.push_str(&look.figure(f, pics)),

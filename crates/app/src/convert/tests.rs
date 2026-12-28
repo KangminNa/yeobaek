@@ -173,6 +173,10 @@ fn messy(seed: u64, rounds: usize) -> Vec<String> {
         "1. ",
         "2) ",
         ">",
+        "\n> ",
+        "\n>\n",
+        "**글(말)**",
+        "`a[1]`",
         "<b>",
         "</p>",
         "<!--",
@@ -756,6 +760,9 @@ fn ordinary_texts_are_not_blocked() {
             assert_eq!(a.changed, 0, "{name} {f:?} {:?}", a.examples);
         }
     }
+    for t in ["# #", "## ##", "# #가#", "### \\#"] {
+        assert_eq!(made(t, Format::Markdown).audit.changed, 0, "{t}");
+    }
     for t in ["C #", "##", "a\\#"] {
         let (v, _) = convert("가", t, Format::Markdown, &info(), &blocks(), &[]).unwrap();
         assert_eq!(v.audit.changed, 0, "{t}");
@@ -811,6 +818,55 @@ fn code_and_links_look_like_code_and_links() {
     // 울타리를 담은 코드는 더 길게 감싼다
     let m = made("````\n```\n가\n```\n````", Format::Markdown).source;
     assert!(m.contains("````\n```\n가\n```\n````"), "{m}");
+}
+
+const LOOKS: &str = "# **요점**\n\n이 **말[1]은 `x**2`와 [책](https://a.kr/1)**을 본다. **뜻(말)**은 **가** **나** 2**3 *하나*.\n\n\
+> **첫** 줄이다[1].\n> 둘째 `줄`\n>\n> 1. 셋째\n이어 쓴 글.\n\n- **목록**: 글\n\n[1] **가** `나`, https://b.kr/1\n[2] 다, https://b.kr/2";
+
+#[test]
+fn bold_code_and_quotes_get_their_look() {
+    for f in EVERY {
+        let v = made(LOOKS, f);
+        assert_eq!(
+            v.audit.changed, 0,
+            "{f:?} {:?}\n{}",
+            v.audit.examples, v.source
+        );
+        for say in ["인용문 1개", "7곳을 굵게", "2곳을 코드 글씨로"] {
+            let any = v.changes.iter().any(|c| c.contains(say));
+            assert!(any, "{say} {:?}", v.changes);
+        }
+    }
+    let line = "이 <strong>말[1]은 <code>x**2</code>와 <a href=\"https://a.kr/1\">책</a></strong>을 본다. <strong>뜻(말)</strong>은 <strong>가</strong> <strong>나</strong> 2**3 *하나*.";
+    let quote = "<blockquote>\n<p><strong>첫</strong> 줄이다[1].<br>\n둘째 <code>줄</code></p>\n<p>1. 셋째</p>\n</blockquote>\n<p>이어 쓴 글.</p>";
+    let v = made(LOOKS, Format::Html);
+    assert!(v.source.contains(line), "{}", v.source);
+    assert!(v.source.contains(quote), "{}", v.source);
+    // 마크다운을 푼 것도 같다: 닫는 `**`가 부호 뒤, 글자 앞이어도 굵게로 읽힌다
+    let v = made(LOOKS, Format::Markdown);
+    let shown = v.preview.replace("<br />", "<br>");
+    assert!(shown.contains(line), "{shown}\n{}", v.source);
+    assert!(shown.contains(quote), "{shown}\n{}", v.source);
+    assert!(v.source.contains("## **요점**"), "{}", v.source);
+    assert!(
+        v.source.contains("<strong>뜻(말)</strong>은"),
+        "{}",
+        v.source
+    );
+    let (_, files) = convert(LOOKS, "제목", Format::Docx, &info(), &blocks(), &[]).unwrap();
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(&files[0].1)).unwrap();
+    let mut doc = String::new();
+    let mut f = zip.by_name("word/document.xml").unwrap();
+    std::io::Read::read_to_string(&mut f, &mut doc).unwrap();
+    for part in [
+        "<w:rPr><w:b/></w:rPr><w:t xml:space=\"preserve\">뜻(말)</w:t>",
+        "<w:rStyle w:val=\"InlineCode\"/><w:b/></w:rPr><w:t xml:space=\"preserve\">x**2</w:t>",
+        "<w:rStyle w:val=\"Hyperlink\"/><w:b/></w:rPr>",
+        "<w:pStyle w:val=\"QuoteText\"/>",
+        "<w:r><w:t xml:space=\"preserve\">은 </w:t>",
+    ] {
+        assert!(doc.contains(part), "{part}\n{doc}");
+    }
 }
 
 /// 줄끼리 견주어서는 안 보이는 것도 잡는가

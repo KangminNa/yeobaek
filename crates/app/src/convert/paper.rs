@@ -87,7 +87,8 @@ const UNNUMBERED: &[&str] = &[
 fn plain(l: &[Inline]) -> String {
     l.iter()
         .map(|i| match i {
-            Inline::Text(t) | Inline::Url(t) | Inline::Link(t, _) => t.clone(),
+            Inline::Text(t) | Inline::Url(t) | Inline::Link(t, _) | Inline::Code(t) => t.clone(),
+            Inline::Bold(_) => String::new(),
             Inline::Cite(n) => super::html::cite_text(n),
         })
         .collect()

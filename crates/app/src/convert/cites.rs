@@ -31,7 +31,7 @@ pub(crate) fn read<'a>(text: &'a str, made: &'a [(usize, i64, usize)]) -> Read<'
     for (at, (_, p)) in lines.iter().enumerate() {
         let rows = match p {
             Part::Heading(_, t) => std::slice::from_ref(t),
-            Part::Para(l) | Part::List(l) => l,
+            Part::Para(l) | Part::List(l) | Part::Quote(l) => l,
             _ => continue,
         };
         for s in rows.iter().flat_map(|l| doc::spans(l)) {

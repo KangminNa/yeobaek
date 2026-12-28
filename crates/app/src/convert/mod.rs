@@ -150,6 +150,8 @@ enum Out {
     Heading(usize, String, Vec<Inline>),
     Para(Vec<Vec<Inline>>),
     List(Vec<Vec<Inline>>),
+    /// 문단마다의 줄
+    Quote(Vec<Vec<Vec<Inline>>>),
     /// 언어 이름과 적은 그대로의 코드
     Code(String, String),
     Figure(Figure),
@@ -162,6 +164,9 @@ enum Inline {
     Url(String),
     /// 글과 주소
     Link(String, String),
+    Code(String),
+    /// 여기서부터 굵게(참), 여기까지(거짓). 늘 짝이 맞는다
+    Bold(bool),
 }
 
 #[derive(Default)]

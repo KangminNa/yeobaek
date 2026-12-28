@@ -72,10 +72,29 @@ struct Body {
 }
 
 fn run(t: &str) -> String {
+    run_as("", t)
+}
+
+/// `look`는 글자 모양(`w:rPr` 안의 것, 스타일이 먼저)
+fn run_as(look: &str, t: &str) -> String {
+    let look = if look.is_empty() {
+        String::new()
+    } else {
+        format!("<w:rPr>{look}</w:rPr>")
+    };
     format!(
-        "<w:r><w:t xml:space=\"preserve\">{}</w:t></w:r>",
+        "<w:r>{look}<w:t xml:space=\"preserve\">{}</w:t></w:r>",
         esc(t).replace('\t', " ")
     )
+}
+
+fn bold_look(on: bool) -> &'static str {
+    if on { "<w:b/>" } else { "" }
+}
+
+/// 글 속의 코드
+fn code_look(bold: &str) -> String {
+    format!("<w:rStyle w:val=\"InlineCode\"/>{bold}")
 }
 
 /// 빈칸과 탭, 줄을 그대로
@@ -92,35 +111,49 @@ fn code_runs(code: &str) -> String {
 }
 
 impl Body {
-    fn link(&mut self, text: &str, u: &str) -> String {
-        let Some(t) = target(u) else { return run(text) };
+    fn link(&mut self, bold: &str, text: &str, u: &str) -> String {
+        let Some(t) = target(u) else {
+            return run_as(bold, text);
+        };
         self.links.push(t);
         format!(
-            "<w:hyperlink r:id=\"link{}\"><w:r><w:rPr><w:rStyle w:val=\"Hyperlink\"/></w:rPr><w:t xml:space=\"preserve\">{}</w:t></w:r></w:hyperlink>",
+            "<w:hyperlink r:id=\"link{}\"><w:r><w:rPr><w:rStyle w:val=\"Hyperlink\"/>{bold}</w:rPr><w:t xml:space=\"preserve\">{}</w:t></w:r></w:hyperlink>",
             self.links.len(),
             esc(text)
         )
     }
 
     fn line(&mut self, l: &[Inline]) -> String {
+        let mut bold = "";
         l.iter()
             .map(|i| match i {
-                Inline::Text(t) => run(t),
-                Inline::Url(u) => self.link(u, u),
-                Inline::Link(t, u) => self.link(t, u),
-                Inline::Cite(n) => run(&cite_text(n)),
+                Inline::Text(t) => run_as(bold, t),
+                Inline::Url(u) => self.link(bold, u, u),
+                Inline::Link(t, u) => self.link(bold, t, u),
+                Inline::Cite(n) => run_as(bold, &cite_text(n)),
+                Inline::Code(t) => run_as(&code_look(bold), t),
+                Inline::Bold(on) => {
+                    bold = bold_look(*on);
+                    String::new()
+                }
             })
             .collect()
     }
 
     fn linked(&mut self, s: &str) -> String {
+        let mut bold = "";
         doc::spans(s)
             .into_iter()
             .map(|x| match x {
-                Span::Url(u) => self.link(&u, &u),
-                Span::Link(t, u) => self.link(&t, &u),
-                Span::Text(t) => run(&t),
-                Span::Cite(raw, _) => run(&raw),
+                Span::Url(u) => self.link(bold, &u, &u),
+                Span::Link(t, u) => self.link(bold, &t, &u),
+                Span::Text(t) => run_as(bold, &t),
+                Span::Cite(raw, _) => run_as(bold, &raw),
+                Span::Code(t) => run_as(&code_look(bold), &t),
+                Span::Bold(on) => {
+                    bold = bold_look(on);
+                    String::new()
+                }
             })
             .collect()
     }
@@ -223,7 +256,8 @@ fn styles() -> String {
         <w:style w:type=\"table\" w:default=\"1\" w:styleId=\"TableNormal\"><w:name w:val=\"Normal Table\"/><w:tblPr><w:tblInd w:w=\"0\" w:type=\"dxa\"/><w:tblCellMar><w:top w:w=\"0\" w:type=\"dxa\"/><w:left w:w=\"108\" w:type=\"dxa\"/><w:bottom w:w=\"0\" w:type=\"dxa\"/><w:right w:w=\"108\" w:type=\"dxa\"/></w:tblCellMar></w:tblPr></w:style>\n\
         <w:style w:type=\"table\" w:customStyle=\"1\" w:styleId=\"PlainTable\"><w:name w:val=\"여백 표\"/><w:basedOn w:val=\"TableNormal\"/><w:tblPr><w:tblBorders><w:bottom w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"auto\"/></w:tblBorders></w:tblPr><w:tblStylePr w:type=\"firstRow\"><w:rPr><w:b/></w:rPr><w:tcPr><w:tcBorders><w:bottom w:val=\"single\" w:sz=\"6\" w:space=\"0\" w:color=\"auto\"/></w:tcBorders></w:tcPr></w:tblStylePr></w:style>\n\
         <w:style w:type=\"character\" w:styleId=\"Hyperlink\"><w:name w:val=\"Hyperlink\"/><w:rPr><w:color w:val=\"0563C1\"/><w:u w:val=\"single\"/></w:rPr></w:style>\n\
-        {}{}{}{}{}{}{}{}{}{}{}{}</w:styles>",
+        <w:style w:type=\"character\" w:customStyle=\"1\" w:styleId=\"InlineCode\"><w:name w:val=\"여백 글 속 코드\"/><w:rPr><w:rFonts w:ascii=\"Consolas\" w:hAnsi=\"Consolas\" w:cs=\"Consolas\"/><w:noProof/></w:rPr></w:style>\n\
+        {}{}{}{}{}{}{}{}{}{}{}{}{}</w:styles>",
         style(
             "Title",
             "Title",
@@ -261,6 +295,12 @@ fn styles() -> String {
             "Quote",
             "Quote",
             "<w:pBdr><w:left w:val=\"single\" w:sz=\"12\" w:space=\"10\" w:color=\"auto\"/></w:pBdr><w:spacing w:before=\"240\" w:after=\"80\"/><w:ind w:left=\"283\"/>",
+            ""
+        ),
+        style(
+            "QuoteText",
+            "여백 인용문",
+            "<w:pBdr><w:left w:val=\"single\" w:sz=\"12\" w:space=\"10\" w:color=\"auto\"/></w:pBdr><w:ind w:left=\"283\"/>",
             ""
         ),
         style(
@@ -313,6 +353,12 @@ pub fn render(title: &str, out: &[Out], pics: &[Pic]) -> Result<Vec<u8>, String>
                 for i in items {
                     let i = b.line(i);
                     b.para("ListBullet", &i, false);
+                }
+            }
+            Out::Quote(paras) => {
+                for p in paras {
+                    let lines: Vec<String> = p.iter().map(|l| b.line(l)).collect();
+                    b.para("QuoteText", &lines.join("<w:r><w:br/></w:r>"), false);
                 }
             }
             Out::Code(_, code) => b.para("Code", &code_runs(code), false),

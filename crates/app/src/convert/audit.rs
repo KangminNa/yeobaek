@@ -215,6 +215,7 @@ pub(super) fn own_lines(text: &str, parts: &[Part]) -> Vec<Line> {
     }
     let mut listed = listed.into_iter().peekable();
     let mut fences = doc::code_fences(text).into_iter().peekable();
+    let rows: Vec<&str> = text.lines().collect();
     text.lines()
         .enumerate()
         .filter(|(_, l)| !l.trim().is_empty())
@@ -229,6 +230,12 @@ pub(super) fn own_lines(text: &str, parts: &[Part]) -> Vec<Line> {
             }
             if doc::marker_id(l.trim_end()).is_some() {
                 return None;
+            }
+            if let Some(q) = doc::quoted(&rows, i) {
+                return (!q.is_empty()).then(|| Line {
+                    text: one_line(q),
+                    code: false,
+                });
             }
             let bare = doc::heading(l.trim_end())
                 .map(|(_, t)| t)
@@ -327,7 +334,8 @@ pub(super) fn pattern(line: &str, top: usize, chars: fn(&str) -> Vec<char>) -> P
     cited_spans(line, top)
         .into_iter()
         .map(|s| match s {
-            Span::Text(t) | Span::Url(t) | Span::Link(t, _) => Some(chars(&t)),
+            Span::Text(t) | Span::Url(t) | Span::Link(t, _) | Span::Code(t) => Some(chars(&t)),
+            Span::Bold(_) => Some(vec![]),
             Span::Cite(..) => None,
         })
         .collect()

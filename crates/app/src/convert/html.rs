@@ -7,7 +7,7 @@ use super::{Inline, Out};
 
 pub(super) const STYLE: &str = "body{max-width:680px;margin:40px auto;padding:0 20px;font-family:system-ui,sans-serif;font-size:17px;line-height:1.8;color:#111}\
 figure{margin:1.6em 0}img{max-width:100%;height:auto}table{border-collapse:collapse}th,td{padding:4px 12px;border-bottom:1px solid #ddd;text-align:left}\
-figcaption,.source{color:#555;font-size:.85em}blockquote{margin:0;padding-left:14px;border-left:3px solid #111}li,p,td{overflow-wrap:anywhere}\
+figcaption,.source{color:#555;font-size:.85em}blockquote{margin:0;padding-left:14px;border-left:3px solid #111}body>blockquote{margin:1.6em 0}li,p,td{overflow-wrap:anywhere}\
 pre{margin:1.6em 0;padding:12px 14px;border:1px solid #ddd;overflow-x:auto;font-size:.88em;line-height:1.5;tab-size:4}";
 
 pub(super) fn esc(s: &str) -> String {
@@ -34,12 +34,22 @@ pub(super) fn linked(s: &str) -> String {
             Span::Link(t, u) => link(&t, &u),
             Span::Text(t) => esc(&t),
             Span::Cite(raw, _) => esc(&raw),
+            Span::Code(t) => code(&t),
+            Span::Bold(on) => strong(on).into(),
         })
         .collect()
 }
 
 fn link(t: &str, u: &str) -> String {
     format!("<a href=\"{}\">{}</a>", esc(u), esc(t))
+}
+
+fn code(t: &str) -> String {
+    format!("<code>{}</code>", esc(t))
+}
+
+pub(super) fn strong(on: bool) -> &'static str {
+    if on { "<strong>" } else { "</strong>" }
 }
 
 pub(super) fn cite_text(ns: &[usize]) -> String {
@@ -54,6 +64,8 @@ pub(super) fn html_line(line: &[Inline]) -> String {
             Inline::Url(u) => link(u, u),
             Inline::Link(t, u) => link(t, u),
             Inline::Cite(n) => cite_text(n),
+            Inline::Code(t) => code(t),
+            Inline::Bold(on) => strong(*on).into(),
         })
         .collect()
 }
@@ -76,6 +88,14 @@ pub(super) fn html(out: &[Out], src: impl Fn(usize) -> String) -> String {
                     h.push_str(&format!("<li>{}</li>\n", html_line(i)));
                 }
                 h.push_str("</ul>\n");
+            }
+            Out::Quote(paras) => {
+                h.push_str("<blockquote>\n");
+                for p in paras {
+                    let lines: Vec<String> = p.iter().map(|l| html_line(l)).collect();
+                    h.push_str(&format!("<p>{}</p>\n", lines.join("<br>\n")));
+                }
+                h.push_str("</blockquote>\n");
             }
             Out::Code(lang, code) => {
                 let class = if lang.is_empty() {

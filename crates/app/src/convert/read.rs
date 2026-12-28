@@ -56,6 +56,8 @@ pub(super) struct Refs<'a> {
     cited: BTreeSet<usize>,
     renumbered: usize,
     links: usize,
+    bolds: usize,
+    codes: usize,
     /// 맞는 출처가 없는 표시: 적은 그대로, 번호, 그 줄
     unknown: Vec<(String, Vec<usize>, String)>,
     /// 앱이 넣은 글과 손으로 쓴 글이 섞인 덩이
@@ -86,6 +88,8 @@ impl<'a> Refs<'a> {
             cited: BTreeSet::new(),
             renumbered: 0,
             links: 0,
+            bolds: 0,
+            codes: 0,
             unknown: vec![],
             mixed: mixed(text, lines, made),
             guessed: vec![],
@@ -163,6 +167,14 @@ impl<'a> Refs<'a> {
                     self.links += 1;
                     Inline::Link(t, u)
                 }
+                Span::Code(t) => {
+                    self.codes += 1;
+                    Inline::Code(t)
+                }
+                Span::Bold(on) => {
+                    self.bolds += usize::from(on);
+                    Inline::Bold(on)
+                }
                 Span::Cite(raw, ns) => {
                     let found: Option<Vec<(usize, String)>> = ns
                         .iter()
@@ -201,7 +213,7 @@ impl<'a> Refs<'a> {
 pub(super) fn half_known(p: &Part, top: usize) -> bool {
     let lines = match p {
         Part::Heading(_, t) => std::slice::from_ref(t),
-        Part::Para(l) | Part::List(l) => l,
+        Part::Para(l) | Part::List(l) | Part::Quote(l) => l,
         _ => return false,
     };
     lines.iter().flat_map(|l| doc::spans(l)).any(|s| {
@@ -276,7 +288,7 @@ pub(super) fn build(
         wrong: vec![],
     };
     let (mut headings, mut lists, mut figures, mut tables, mut quotes) = (0, 0, 0, 0, 0);
-    let mut codes = 0;
+    let (mut codes, mut quoted) = (0, 0);
     let mut own_sources = false;
     for (at, (_, p)) in lines.iter().enumerate() {
         match p {
@@ -292,6 +304,12 @@ pub(super) fn build(
                 lists += 1;
                 b.out
                     .push(Out::List(items.iter().map(|l| refs.line(at, l)).collect()));
+            }
+            Part::Quote(lines) => {
+                quoted += 1;
+                let paras = lines.split(|l| l.is_empty()).filter(|p| !p.is_empty());
+                let paras = paras.map(|p| p.iter().map(|l| refs.line(at, l)).collect());
+                b.out.push(Out::Quote(paras.collect()));
             }
             Part::Code(lang, lines) => {
                 codes += 1;
@@ -416,6 +434,22 @@ pub(super) fn build(
         &mut b.changes,
         codes,
         format!("```로 감싼 코드 {codes}개를 코드 상자로"),
+    );
+    count(
+        &mut b.changes,
+        quoted,
+        format!("\"> \"로 적은 인용문 {quoted}개를 인용문으로"),
+    );
+    let (bolds, short_codes) = (refs.bolds, refs.codes);
+    count(
+        &mut b.changes,
+        bolds,
+        format!("\"**글**\"로 적은 {bolds}곳을 굵게"),
+    );
+    count(
+        &mut b.changes,
+        short_codes,
+        format!("역따옴표(`)로 감싼 {short_codes}곳을 코드 글씨로"),
     );
     let links = refs.links;
     count(

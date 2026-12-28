@@ -1,8 +1,8 @@
 //! 본문(글자 그대로의 txt)을 형식으로 바꾸기 위한 구조로 읽는다. 변환(11-4)이 쓴다.
 //!
 //! 사용자가 분명히 표시한 것만 구조로 본다: `# 제목`(셋까지), `- 목록`, 블록 자리 줄, `[1] 제목, 주소`가 이어진 출처 목록,
-//! 울타리(```)로 감싼 코드, `[글](주소)`.
-//! "1. 서론" 같은 줄이나 `**굵게**`는 짐작하지 않고 글자 그대로 둔다. 문장은 어디서도 고치지 않는다.
+//! 울타리(```)로 감싼 코드, `> 인용문`, 줄 속의 `[글](주소)`, `**굵게**`, 역따옴표 하나로 감싼 코드.
+//! "1. 서론" 같은 줄이나 `*별표 하나*`는 짐작하지 않고 글자 그대로 둔다. 문장은 어디서도 고치지 않는다.
 
 /// 출처 목록 바로 위에 있으면 목록의 제목으로 보는 말
 const REF_TITLES: &[&str] = &[
@@ -21,6 +21,8 @@ pub enum Part {
     /// 문단. 줄바꿈은 줄로 나뉜 채 남는다
     Para(Vec<String>),
     List(Vec<String>),
+    /// `> `로 적은 인용문. 빈 줄(`>`만 있는 줄)은 문단을 가른다
+    Quote(Vec<String>),
     /// 울타리로 감싼 코드: 언어 이름(없으면 빈 글)과 적은 그대로의 줄
     Code(String, Vec<String>),
     /// 블록 자리 줄의 번호
@@ -43,6 +45,10 @@ pub enum Span {
     Url(String),
     /// `[글](주소)`
     Link(String, String),
+    /// 역따옴표 하나로 감싼 코드. 안의 것은 모두 글자 그대로다
+    Code(String),
+    /// `**`: 여기서부터 굵게(참), 여기까지(거짓). 늘 짝이 맞는다
+    Bold(bool),
 }
 
 /// 블록 자리 줄이면 블록 번호
@@ -105,6 +111,20 @@ pub fn list_item(line: &str) -> Option<&str> {
     line.strip_prefix("- ")
         .map(str::trim)
         .filter(|s| !s.is_empty())
+}
+
+/// `i`번째 줄이 인용문이면 그 글. `>`만 있는 줄은 인용문에 이어질 때만 인용문의 빈 줄이다
+pub fn quoted<'a>(lines: &[&'a str], i: usize) -> Option<&'a str> {
+    let text = |l: &'a str| {
+        let t = l.strip_prefix("> ").map(str::trim);
+        t.filter(|t| !t.is_empty())
+    };
+    let line = lines[i].trim_end();
+    if line != ">" {
+        return text(line);
+    }
+    let before = lines[..i].iter().rev().find(|l| l.trim_end() != ">")?;
+    text(before.trim_end()).map(|_| "")
 }
 
 /// `[1] 글` 꼴의 출처 줄
@@ -292,10 +312,24 @@ fn flush(chunk: &mut Vec<&str>, end: usize, out: &mut Vec<(usize, Part)>) {
             lines.remove(0);
             continue;
         }
+        let quotes = (0..lines.len()).map_while(|i| quoted(&lines, i));
+        let mut quotes: Vec<String> = quotes.map(String::from).collect();
+        if !quotes.is_empty() {
+            lines.drain(..quotes.len());
+            while quotes.last().is_some_and(String::is_empty) {
+                quotes.pop();
+            }
+            out.push((at, Part::Quote(quotes)));
+            continue;
+        }
         let listed = list_item(lines[0]).is_some();
-        let n = lines
-            .iter()
-            .take_while(|l| heading(l).is_none() && list_item(l).is_some() == listed)
+        let n = (0..lines.len())
+            .take_while(|i| {
+                let l = lines[*i];
+                heading(l).is_none()
+                    && list_item(l).is_some() == listed
+                    && quoted(&lines, *i).is_none()
+            })
             .count();
         let part: Vec<&str> = lines.drain(..n).collect();
         let part = if listed {
@@ -368,6 +402,47 @@ fn link(s: &str) -> Option<(&str, &str, usize)> {
         .then(|| (label, url, label.len() + url.len() + 4))
 }
 
+/// `s`가 역따옴표 하나로 감싼 코드로 시작하면 안의 글. 바로 앞의 글자 `before`도 본다
+fn code(s: &str, before: Option<char>) -> Option<&str> {
+    let (inner, rest) = s.strip_prefix('`')?.split_once('`')?;
+    let whole = before != Some('`') && !rest.starts_with('`');
+    (whole && !inner.is_empty() && inner.trim() == inner).then_some(inner)
+}
+
+/// `line[i..]`가 `**굵게**`로 시작하면 닫는 `**`의 자리. 곱하기나 거듭제곱(`2**3`), 별표 셋은 아니다
+fn bold(line: &str, i: usize) -> Option<usize> {
+    let word = |a: Option<char>, b: Option<char>| {
+        let ascii = |c: Option<char>| c.is_some_and(|c| c.is_ascii_alphanumeric());
+        ascii(a) && ascii(b)
+    };
+    let edge = |c: Option<char>| c.is_none_or(|c| c == '*' || c.is_whitespace());
+    let before = |at: usize| line[..at].chars().next_back();
+    let after = |at: usize| line[at..].chars().next();
+    if !line[i..].starts_with("**")
+        || before(i) == Some('*')
+        || edge(after(i + 2))
+        || word(before(i), after(i + 2))
+    {
+        return None;
+    }
+    let mut at = i + 2;
+    while let Some(c) = after(at) {
+        let rest = &line[at..];
+        if rest.starts_with("**") {
+            let closes =
+                !edge(before(at)) && after(at + 2) != Some('*') && !word(before(at), after(at + 2));
+            return closes.then_some(at);
+        }
+        // 코드와 주소 속의 별표는 닫는 표시가 아니다
+        at += match c {
+            '`' => code(rest, before(at)).map_or(1, |t| t.len() + 2),
+            '[' if before(at) != Some('!') => link(rest).map_or(1, |l| l.2),
+            c => c.len_utf8(),
+        };
+    }
+    None
+}
+
 /// 고리로 걸어도 되는 웹 주소인가
 fn is_address(url: &str) -> bool {
     let Some(rest) = ["https://", "http://"]
@@ -387,10 +462,11 @@ fn is_address(url: &str) -> bool {
         && url.matches('#').count() < 2
 }
 
-/// 읽는 사람에게 보이는 글: `[글](주소)`는 글만
+/// 읽는 사람에게 보이는 글: `[글](주소)`는 글만, `**`와 역따옴표는 뺀다
 pub fn shown(line: &str) -> String {
     let one = |s| match s {
-        Span::Text(t) | Span::Url(t) | Span::Cite(t, _) | Span::Link(t, _) => t,
+        Span::Text(t) | Span::Url(t) | Span::Cite(t, _) | Span::Link(t, _) | Span::Code(t) => t,
+        Span::Bold(_) => String::new(),
     };
     spans(line).into_iter().map(one).collect()
 }
@@ -401,6 +477,8 @@ impl Span {
         match self {
             Span::Text(t) | Span::Url(t) | Span::Cite(t, _) => t.len(),
             Span::Link(t, u) => t.len() + u.len() + 4,
+            Span::Code(t) => t.len() + 2,
+            Span::Bold(_) => 2,
         }
     }
 }
@@ -409,9 +487,20 @@ pub fn spans(line: &str) -> Vec<Span> {
     let mut out: Vec<Span> = Vec::new();
     let mut text = String::new();
     let mut i = 0;
+    // 열린 `**`가 닫히는 자리. 그 안의 것은 그 앞에서 끝난다
+    let mut close: Option<usize> = None;
     while let Some(c) = line[i..].chars().next() {
-        let rest = &line[i..];
-        let found = if c == '[' {
+        let rest = &line[i..close.unwrap_or(line.len())];
+        let found = if close == Some(i) {
+            close = None;
+            Some((Span::Bold(false), 2))
+        } else if c == '*' && close.is_none() {
+            close = bold(line, i);
+            close.map(|_| (Span::Bold(true), 2))
+        } else if c == '`' {
+            code(rest, line[..i].chars().next_back())
+                .map(|t| (Span::Code(t.to_string()), t.len() + 2))
+        } else if c == '[' {
             let cite = rest.find(']').and_then(|close| {
                 let inner = &rest[1..close];
                 let ns = citation_numbers(inner).filter(|_| looks_cited(inner))?;
@@ -505,6 +594,75 @@ mod tests {
             assert!(!codes, "{not}");
         }
         assert_eq!(code_fences("````\n```\n```\n끝"), [(1, 2)]);
+    }
+
+    #[test]
+    fn quotes_are_marked_line_by_line() {
+        let para = |l: &[&str]| Part::Para(s(l));
+        let quote = |l: &[&str]| Part::Quote(s(l));
+        let doc = "앞 글\n> 첫 줄\n> 둘째 줄[1]\n>\n>  \n> # 셋째\n>\n이어 쓴 글\n\n> 따로";
+        assert_eq!(
+            parse_lines(doc),
+            [
+                (0, para(&["앞 글"])),
+                (1, quote(&["첫 줄", "둘째 줄[1]", "", "", "# 셋째"])),
+                (7, para(&["이어 쓴 글"])),
+                (9, quote(&["따로"])),
+            ]
+        );
+        for not in [">", ">\n> ", ">글", " > 글", "3 > 2", "글\n>"] {
+            let any = parse(not).iter().any(|p| matches!(p, Part::Quote(_)));
+            assert!(!any, "{not:?}");
+        }
+    }
+
+    #[test]
+    fn bold_and_code_in_a_line() {
+        let text = |t: &str| Span::Text(t.into());
+        let code = |t: &str| Span::Code(t.into());
+        assert_eq!(
+            spans("이 **말[1]은 `a**b`와 https://a.kr**은 `**x** [1]`다."),
+            [
+                text("이 "),
+                Span::Bold(true),
+                text("말"),
+                Span::Cite("[1]".into(), vec![1]),
+                text("은 "),
+                code("a**b"),
+                text("와 "),
+                Span::Url("https://a.kr".into()),
+                Span::Bold(false),
+                text("은 "),
+                code("**x** [1]"),
+                text("다."),
+            ]
+        );
+        assert_eq!(shown("**가**`나`**[다](https://a.kr/**x)**"), "가나다");
+        for not in [
+            "2**3**4",
+            "x**2 + y**",
+            "**x**2",
+            "f(*a, **b, **c)",
+            "** 가 **",
+            "**가 **",
+            "***가***",
+            "****",
+            "**가",
+            "*가*",
+            "가** 나 **다",
+            "``가``",
+            "` 가`",
+            "``",
+            "`가",
+            "```",
+        ] {
+            assert_eq!(spans(not), [text(not)]);
+        }
+        let line = "**가** `나` **[다](https://a.kr)**[1]";
+        assert_eq!(
+            spans(line).iter().map(Span::size).sum::<usize>(),
+            line.len()
+        );
     }
 
     #[test]
