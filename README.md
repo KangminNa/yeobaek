@@ -3,10 +3,7 @@
 글을 쓰는 동안 옆에서 맥락을 읽고, 자료를 모으고, 다음에 이어질 글을 추천하는 도구. 본문은 쓰는 사람만 바꾼다.
 AI를 얼마나 쓸지는 쓰는 사람이 정하고, 여백은 그것을 재거나 판단하지 않는다.
 
-- 기획서: [docs/기획서.md](docs/기획서.md)
-- 구조: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
 - 글 한 편 써 보기(로그인한 Claude Code로): [docs/확인-순서표.md](docs/확인-순서표.md)
-- 아직 고치지 않은 것: [docs/개선점.md](docs/개선점.md)
 
 ## 설치 파일
 

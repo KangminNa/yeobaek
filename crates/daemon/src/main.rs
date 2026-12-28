@@ -99,6 +99,6 @@ fn default_root() -> Option<PathBuf> {
 }
 
 fn not_yet(step: u8, what: &str) -> ExitCode {
-    eprintln!("`{what}`는 아직 없습니다. 개발 순서 {step}단계에서 만듭니다 (docs/기획서.md).");
+    eprintln!("`{what}`는 아직 없습니다. 개발 순서 {step}단계에서 만듭니다.");
     ExitCode::from(2)
 }

@@ -17,3 +17,8 @@
 *.p12
 *.p8
 credentials*.json
+
+# 내부 문서. 이 컴퓨터에만 둔다
+/docs/ARCHITECTURE.md
+/docs/기획서.md
+/docs/개선점.md
