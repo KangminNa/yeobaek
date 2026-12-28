@@ -6,3 +6,14 @@
 *.db
 *.db-wal
 *.db-shm
+
+# 키와 비밀. 여백은 .env를 읽지 않지만 실수로 올라가지 않게 막는다
+.env
+.env.*
+!.env.example
+.envrc
+*.pem
+*.key
+*.p12
+*.p8
+credentials*.json
