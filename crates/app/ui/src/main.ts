@@ -24,7 +24,7 @@ import { createColumns } from "./columns";
 import { createLost } from "./lost";
 import { contextMarks } from "./context-mark";
 import { createConvert } from "./convert";
-import { $, type Desk } from "./desk";
+import { $, MOD, type Desk } from "./desk";
 import { hold, reading as readingAt, same } from "./hold";
 import { applyEditor } from "./editor-style";
 import { finder, openFind } from "./find";
@@ -175,10 +175,11 @@ let writer: ReturnType<typeof createWriter> | null = null;
 
 const view = new EditorView({
   parent: $("editor"),
-  state: newState(""),
+  state: newState("", "위의 새 글이나 열기를 눌러 글을 여세요."),
 });
 
-function newState(doc: string): EditorState {
+/** `hint`는 본문이 비었을 때만 보인다 */
+function newState(doc: string, hint = "여기에 씁니다. 문장은 당신이 씁니다. 빈 줄에서 Space를 누르면 AI에게 부탁할 수 있습니다."): EditorState {
   return EditorState.create({
     doc,
     extensions: [
@@ -239,7 +240,7 @@ function newState(doc: string): EditorState {
       blocks.extension,
       review.extension(),
       EditorView.contentAttributes.of({ spellcheck: "false", lang: "ko" }),
-      placeholder("여기에 씁니다. 문장은 당신이 씁니다."),
+      placeholder(hint),
       EditorState.readOnly.of(!opened),
       rec,
       EditorView.updateListener.of((u) => {
@@ -607,6 +608,8 @@ writer = createWriter($("write"), {
   },
 });
 // 버튼을 눌러도 본문 선택과 초점이 그대로 있게 한다
+$("ask-ai").title = `선택한 글을 AI에게 고치게 합니다 (${MOD}J)`;
+$("write-how").textContent = `본문에 쓰게 하려면 빈 줄에서 Space나 ${MOD}J, 고치게 하려면 글을 선택하고 "AI"를 누르세요.`;
 $("ask-ai").addEventListener("mousedown", (e) => e.preventDefault());
 $("ask-ai").addEventListener("click", () => {
   const r = view.state.selection.main;

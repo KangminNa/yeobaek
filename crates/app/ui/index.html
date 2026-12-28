@@ -54,6 +54,7 @@
         <form id="ask" class="ask" hidden>
           <textarea id="question" rows="2" placeholder="물어보세요. Enter로 보내고 Shift+Enter로 줄을 바꿉니다." aria-label="물음"></textarea>
           <div id="context" class="context" aria-label="이번 물음에 들어갈 맥락"></div>
+          <p id="write-how" class="muted small"></p>
         </form>
       </aside>
       <aside id="panel" class="panel" aria-label="정보" tabindex="-1">
@@ -109,7 +110,7 @@
       </aside>
     </main>
     <div id="write" class="write" role="dialog" aria-label="AI에게 쓰기" hidden></div>
-    <button id="ask-ai" class="ask-ai" type="button" title="선택한 글을 AI에게 고치게 합니다 (Mod-J)" hidden>AI</button>
+    <button id="ask-ai" class="ask-ai" type="button" hidden>AI</button>
     <div id="setup" class="setup" role="dialog" aria-modal="true" aria-labelledby="setup-title" hidden></div>
     <div id="sources" class="setup" role="dialog" aria-modal="true" aria-labelledby="sources-title" hidden></div>
     <div id="convert" class="setup" role="dialog" aria-modal="true" aria-labelledby="convert-title" hidden></div>

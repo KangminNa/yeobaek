@@ -18,7 +18,7 @@ const DOC = '첫 문단.\n\n둘째 문단.';
     const { opened } = window.__fake;
     localStorage.removeItem('yeobaek.research');
     window.__fake.install(async (cmd, args) => {
-      if (cmd === 'open_doc') return opened(args, { text: doc });
+      if (cmd === 'open_doc') return opened(args, { text: args.path.includes('빈 글') ? '' : doc });
       if (cmd === 'write_context') {
         const items = [{ key: 'purpose', label: '목적', fixed: true }];
         if (args.selection) items.push({ key: 'selection', label: '선택한 글', fixed: true, ranges: [args.selection] });
@@ -41,6 +41,12 @@ const DOC = '첫 문단.\n\n둘째 문단.';
   }, DOC);
 
   await page.goto('http://localhost:1420');
+  // 부르는 법이 화면에 있다: 글을 열기 전에는 여는 법, 빈 글에는 Space, 쓴 글이 있어도 대화 칸 아래에
+  const hint = () => page.textContent('.cm-placeholder');
+  assert.match(await hint(), /새 글이나 열기/);
+  await page.evaluate(() => window.yeobaek.openPath('/서재/글/빈 글/본문.txt'));
+  assert.match(await hint(), /빈 줄에서 Space를 누르면 AI/);
+  if (process.argv[2]) await page.screenshot({ path: process.argv[2].replace(/(\.png)?$/, '-empty.png') });
   await page.evaluate(() => window.yeobaek.openPath('/서재/글/첫 글/본문.txt'));
   const calls = (cmd) => page.evaluate((cmd) => window.__calls.filter((c) => c.cmd === cmd), cmd);
   const doc = () => page.evaluate(() => window.yeobaek.view.state.doc.toString());
@@ -54,6 +60,10 @@ const DOC = '첫 문단.\n\n둘째 문단.';
     await page.evaluate(() => window.yeobaek.flush(null));
     return (await calls('record_edits')).flatMap((c) => c.args.edits);
   };
+
+  assert.strictEqual(await page.$('.cm-placeholder'), null);
+  assert.match(await page.textContent('#write-how'), /빈 줄에서 Space나 (Ctrl\+|⌘)J/);
+  assert.strictEqual(await page.isVisible('#write-how'), true);
 
   // 0) 글이 있는 줄의 Space는 그냥 공백이다
   await page.click('.cm-content');
