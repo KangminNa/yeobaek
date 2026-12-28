@@ -472,6 +472,7 @@ pub fn open_index_in_memory() -> rusqlite::Result<Connection> {
 
 /// 색인 스키마 판. 색인은 다시 만들 수 있으므로 판이 오르면 자료 쪽 표를 지우고 새로 만든다
 /// (가져온 대화 `turns`, `imports`는 둔다: 원래 기록이 지워졌을 수 있다)
+/// 표의 모양을 바꾸는 법은 `index-3.sql`의 머리말에 있다. 빠뜨리면 시험이 알려 준다
 /// 3: 옛 한글 인코딩 자료를 깨진 글자로 넣어 둔 것을 다시 읽는다
 const INDEX_VERSION: i64 = 3;
 
@@ -489,8 +490,39 @@ fn prepare(conn: Connection) -> rusqlite::Result<Connection> {
 }
 
 #[cfg(test)]
+#[path = "../../store/src/shape.rs"]
+mod shape;
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 이미 쓰던 색인을 열면 새 색인과 모양이 같고, 다시 만들 수 없는 대화는 그대로다
+    #[test]
+    fn an_index_in_use_gets_the_shape_of_a_new_one() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(include_str!("index-3.sql")).unwrap();
+        conn.execute_batch(
+            "INSERT INTO turns (source, session_id, uid, at, speaker, text) VALUES ('s', 'i', 'u', 1, 'user', '말');
+             INSERT INTO imports VALUES ('p', 'h', 's', 'i', 'j', 1);",
+        )
+        .unwrap();
+        let conn = prepare(conn).unwrap();
+        let now = shape::shape(&conn);
+        for (name, want) in shape::shape(&open_index_in_memory().unwrap()) {
+            assert_eq!(
+                now.get(&name),
+                Some(&want),
+                "{name}: 쓰던 색인에서는 모양이 다르다. index-3.sql의 머리말을 볼 것(그 파일은 고치지 않는다)"
+            );
+        }
+        for t in ["turns", "imports"] {
+            let n: i64 = conn
+                .query_row(&format!("SELECT count(*) FROM {t}"), [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(n, 1, "{t}");
+        }
+    }
 
     #[test]
     fn init_creates_subfolders_and_keeps_files() {

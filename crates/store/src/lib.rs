@@ -372,16 +372,21 @@ pub struct Store {
     conn: Connection,
 }
 
-/// 예전 판의 표를 고친다. 열 때마다 부르고, 고칠 것이 없으면 아무것도 하지 않는다
+/// 예전 판의 표를 지금 모양([`SCHEMA`])으로 고친다. 열 때마다 부르고, 고칠 것이 없으면 아무것도 하지 않는다.
+/// `CREATE TABLE IF NOT EXISTS`는 이미 있는 표를 건드리지 않으므로, [`SCHEMA`]에 칸을 더하면 여기에도 있어야 한다:
+/// 그 칸이 없으면 `ALTER TABLE … ADD COLUMN …`(정의는 SCHEMA와 똑같이). CHECK를 바꾸면 아래 blocks처럼 표를 옮긴다.
+/// 빠뜨리면 `upgrade_tests`가 알려 준다. 새 칸의 색인을 만들 수 있게 [`SCHEMA`]보다 먼저 부른다. 표가 아직 없을 수 있다
 fn upgrade(conn: &Connection) -> Result<()> {
     // 10-6: 블록 종류에 사진이 생겼다. SQLite는 CHECK를 바꿀 수 없어 표를 새로 만들어 옮긴다
     // 옮기는 동안만 외래 키를 끈다(SQLite 문서의 표 고치기 순서). block_versions의 참조는 이름 그대로 새 표를 가리킨다
-    let sql: String = conn.query_row(
-        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'blocks'",
-        [],
-        |r| r.get(0),
-    )?;
-    if !sql.contains("'photo'") {
+    let sql: Option<String> = conn
+        .query_row(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'blocks'",
+            [],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if sql.is_some_and(|sql| !sql.contains("'photo'")) {
         let fk: i64 = conn.query_row("PRAGMA foreign_keys", [], |r| r.get(0))?;
         conn.execute_batch("PRAGMA foreign_keys = OFF;")?;
         let moved = conn.execute_batch(
@@ -440,8 +445,8 @@ impl Store {
     pub fn open(path: &Path) -> Result<Self> {
         let conn = Connection::open(path)?;
         conn.query_row("PRAGMA journal_mode = WAL", [], |_| Ok(()))?;
-        conn.execute_batch(SCHEMA)?;
         upgrade(&conn)?;
+        conn.execute_batch(SCHEMA)?;
         Ok(Self { conn })
     }
 
@@ -1164,8 +1169,69 @@ fn clamp(ms: u64) -> i64 {
 }
 
 #[cfg(test)]
+mod shape;
+
+#[cfg(test)]
 mod upgrade_tests {
+    use super::shape::shape;
     use super::*;
+
+    /// 이미 쓰던 기록의 모양. 고치지 않는다
+    const FIRST: &str = include_str!("schema-1.sql");
+    /// 표마다 한 줄
+    const ROWS: &str = "
+        INSERT INTO events (at, kind, data) VALUES (1, 'edit', '{}');
+        INSERT INTO cards (id, kind, about, summary, created_at) VALUES ('c', 'evidence', 'a', 's', 1);
+        INSERT INTO claims (sentence_hash, sentence) VALUES ('h', '문장');
+        INSERT INTO pins (at, text) VALUES (1, '결정');
+        INSERT INTO purpose_versions (at, raw) VALUES (1, '목적');
+        INSERT INTO sessions (started_at) VALUES (1);
+        INSERT INTO spans VALUES (0, 1, 'human', NULL);
+        INSERT INTO span_doc VALUES (1, 1, 'h', '글');
+        INSERT INTO usage (day, brain, model) VALUES ('d', 'b', 'm');
+        INSERT INTO source_calls (source, day) VALUES ('s', 'd');
+        INSERT INTO source_last (source, at) VALUES ('s', 1);
+        INSERT INTO feed_state (source, at, ok) VALUES ('s', 1, 1);
+        INSERT INTO feed_items (source, key, first_at, last_at, fresh) VALUES ('s', 'k', 1, 1, 1);
+        INSERT INTO predictions (at, topic) VALUES (1, '주제');
+        INSERT INTO blocks (at, kind) VALUES (1, 'chart');
+        INSERT INTO block_versions (block_id, version, at, request, path) VALUES (1, 1, 1, 'r', 'p');";
+
+    /// 쓰던 기록을 열면 새 기록과 모양이 같고, 적힌 것은 그대로다. 두 번 열어도 같다
+    #[test]
+    fn a_record_in_use_gets_the_shape_of_a_new_one() {
+        let dir = std::env::temp_dir().join(format!("yeobaek-store-1-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("first.db");
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(FIRST).unwrap();
+        conn.execute_batch(ROWS).unwrap();
+        let tables: Vec<String> = shape(&conn)
+            .into_keys()
+            .filter_map(|n| n.strip_prefix("table ").map(String::from))
+            .collect();
+        drop(conn);
+        let new = shape(&Store::open_in_memory().unwrap().conn);
+        for _ in 0..2 {
+            let old = Store::open(&path).unwrap();
+            let now = shape(&old.conn);
+            for (name, want) in &new {
+                assert_eq!(
+                    now.get(name),
+                    Some(want),
+                    "{name}: 쓰던 기록에서는 모양이 다르다. upgrade()에 옮기는 코드를 넣을 것(schema-1.sql은 고치지 않는다)"
+                );
+            }
+            for t in &tables {
+                let n: i64 = old
+                    .conn
+                    .query_row(&format!("SELECT count(*) FROM {t}"), [], |r| r.get(0))
+                    .unwrap();
+                assert_eq!(n, 1, "{t}");
+            }
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     /// 10-5 판의 글 기록을 열면 블록과 버전은 그대로 두고 사진 블록을 넣을 수 있게 고친다
     #[test]
@@ -1175,8 +1241,7 @@ mod upgrade_tests {
         let path = dir.join("old.db");
         {
             let conn = Connection::open(&path).unwrap();
-            conn.execute_batch(&SCHEMA.replace(", 'photo'", ""))
-                .unwrap();
+            conn.execute_batch(&FIRST.replace(", 'photo'", "")).unwrap();
             conn.execute("INSERT INTO blocks (at, kind) VALUES (1, 'chart')", [])
                 .unwrap();
             conn.execute(
