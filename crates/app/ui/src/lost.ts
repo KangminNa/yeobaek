@@ -1,8 +1,8 @@
 import type { LostView } from "./backend";
 import { el } from "./panel";
 
-/** 저장하지 못하고 꺼진 글이 있다고 알리는 줄(본문 위). 고르기 전에는 아무것도 바꾸지 않는다 */
-export function createLost(root: HTMLElement, d: { restore: () => Promise<void>; drop: (file: string | null) => Promise<void> }) {
+/** 저장하지 못하고 꺼진 글이 있거나 기록이 깨졌다고 알리는 줄(본문 위). 고르기 전에는 아무것도 바꾸지 않는다 */
+export function createLost(root: HTMLElement, d: { restore: () => Promise<void>; drop: (file: string | null) => Promise<void>; read: () => void }) {
   const close = () => {
     root.hidden = true;
     root.replaceChildren();
@@ -34,5 +34,16 @@ export function createLost(root: HTMLElement, d: { restore: () => Promise<void>;
     root.hidden = false;
   }
 
-  return { show, close };
+  /** 기록이 깨져 새로 시작했다. 본문 이야기를 먼저 한다. 읽을 때까지 남긴다(새 기록에는 잃은 글이 없어 `show`와 겹치지 않는다) */
+  function damaged(file: string) {
+    const ok = el("button", { type: "button" }, "알겠습니다");
+    ok.addEventListener("click", () => (close(), d.read()));
+    root.replaceChildren(
+      el("p", {}, el("strong", {}, "본문은 그대로입니다. 이 글의 기록이 깨져 새로 시작했습니다."), " 모은 자료, 대화, 추천, 블록의 버전은 깨진 기록에 있어 보이지 않습니다."),
+      el("p", { class: "lost-go" }, ok, el("span", { class: "muted small" }, `깨진 기록은 지우지 않고 옮겨 두었습니다: .yeobaek/${file}`)),
+    );
+    root.hidden = false;
+  }
+
+  return { show, damaged, close };
 }

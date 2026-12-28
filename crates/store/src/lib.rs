@@ -441,6 +441,40 @@ pub fn make_dir(dir: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// 기록 파일이 깨졌는가(데이터베이스가 아니거나 안이 망가짐). 처음부터 끝까지 읽으므로 무엇이 실패했을 때만 부른다.
+/// 없거나, 잠겼거나, 권한이 없거나, 디스크가 찬 것은 깨진 것이 아니다
+pub fn is_damaged(path: &Path) -> bool {
+    use rusqlite::{ErrorCode, OpenFlags};
+    // 없는 파일을 만들지 않는다
+    let checked = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)
+        .and_then(|c| c.query_row("PRAGMA integrity_check(1)", [], |r| r.get::<_, String>(0)));
+    match checked {
+        Ok(said) => said != "ok",
+        Err(e) => matches!(
+            e.sqlite_error_code(),
+            Some(ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase)
+        ),
+    }
+}
+
+/// 기록 파일의 이름을 바꾼다. 아직 파일에 옮기지 않은 글이 `-wal`에 있으므로 함께 옮긴다.
+/// 본 파일이 먼저다: 도중에 멈춰 `-wal`만 남아도, 새로 만든 빈 파일을 열 때 SQLite가 그것을 버린다
+pub fn rename(from: &Path, to: &Path) -> std::io::Result<()> {
+    let with = |p: &Path, tail: &str| {
+        let mut s = p.as_os_str().to_os_string();
+        s.push(tail);
+        std::path::PathBuf::from(s)
+    };
+    std::fs::rename(from, to)?;
+    for tail in ["-wal", "-shm"] {
+        match std::fs::rename(with(from, tail), with(to, tail)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 impl Store {
     pub fn open(path: &Path) -> Result<Self> {
         let conn = Connection::open(path)?;
@@ -1285,6 +1319,29 @@ mod upgrade_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 아직 `-wal`에만 있는 기록도 함께 옮겨지고, 그 자리에 새로 만든 기록에 섞이지 않는다
+    #[test]
+    fn rename_takes_what_is_still_in_the_wal() {
+        let dir = std::env::temp_dir().join(format!("yeobaek-store-wal-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (from, to) = (dir.join("a.db"), dir.join("b.db"));
+        assert!(!is_damaged(&from), "없는 것은 깨진 것이 아니다");
+        assert!(!from.exists());
+        let s = Store::open(&from).unwrap();
+        s.append_event(1, kind::ASK, "{}").unwrap();
+        // 닫지 않고 꺼진 것처럼: 열린 채로 베낀다
+        let crashed = dir.join("c.db");
+        std::fs::copy(&from, &crashed).unwrap();
+        std::fs::copy(dir.join("a.db-wal"), dir.join("c.db-wal")).unwrap();
+        rename(&crashed, &to).unwrap();
+        assert!(!dir.join("c.db-wal").exists());
+        let count = |p: &Path| Store::open(p).unwrap().event_count(kind::ASK).unwrap();
+        assert_eq!((count(&to), count(&crashed)), (1, 0));
+        drop(s);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn block_versions_are_kept_and_current_can_go_back() {

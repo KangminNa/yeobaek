@@ -154,6 +154,31 @@ pub struct Session {
 }
 
 impl Session {
+    /// 글을 열고 화면에 줄 것을 만든다(`view`). 기록 파일이 깨져 실패하면 옆으로 옮기고 새 기록으로 다시 연다:
+    /// 기록이 깨졌다고 멀쩡한 본문까지 못 열면 안 된다. 깨진 기록은 지우지 않고, 옮긴 이름을 돌려준다
+    pub fn open_with<T>(
+        path: &Path,
+        view: impl Fn(&mut Self, String) -> Result<T, String>,
+    ) -> Result<(Self, T, Option<String>), String> {
+        let once = || {
+            let (mut s, text) = Self::open(path)?;
+            let v = view(&mut s, text)?;
+            Ok((s, v))
+        };
+        let (e, db) = match (once(), db_path(path)) {
+            (Ok((s, v)), _) => return Ok((s, v, None)),
+            (Err(e), Ok(db)) if yeobaek_store::is_damaged(&db) => (e, db),
+            (Err(e), _) => return Err(e),
+        };
+        eprintln!("깨진 기록을 옮기고 다시 엽니다: {e}");
+        let to = aside_path(&db, now_ms());
+        yeobaek_store::rename(&db, &to)
+            .map_err(|why| format!("깨진 기록을 옮기지 못했습니다: {}", io_why(&why)))?;
+        let (s, v) = once()?;
+        let name = to.file_name().unwrap_or_default().to_string_lossy();
+        Ok((s, v, Some(name.into_owned())))
+    }
+
     /// 글을 연다. 기록은 글 옆 `.yeobaek/<파일>.db`
     pub fn open(path: &Path) -> Result<(Self, String), String> {
         let why = |e| format!("{} ({})", io_why(&e), path.display());
@@ -184,6 +209,10 @@ impl Session {
             .keep_lost(&text, now_ms())
             .and_then(|()| s.mark_base(&text, false, now_ms()))
         {
+            // 기록이 깨진 것이면 앞으로 쓰는 것도 남지 않는다. 여는 쪽이 새 기록으로 다시 연다
+            if yeobaek_store::is_damaged(&db) {
+                return Err(e);
+            }
             eprintln!("저장하지 못한 글이 있는지 보지 못했습니다: {e}");
         }
         Ok((s, text))
@@ -1165,15 +1194,35 @@ fn write_synced(mut f: std::fs::File, bytes: &[u8]) -> std::io::Result<()> {
     f.sync_all()
 }
 
+/// 파일 이름에 쓰는 시각
+fn stamp(at_ms: u64) -> String {
+    jiff::Timestamp::from_millisecond(at_ms as i64)
+        .map(|t| t.to_zoned(jiff::tz::TimeZone::system()))
+        .map(|t| t.strftime("%Y-%m-%d %H.%M.%S").to_string())
+        .unwrap_or_else(|_| at_ms.to_string())
+}
+
+/// 깨진 기록을 옮겨 둘 자리: 같은 폴더의 `<파일>.db.깨짐 <시각>`. 이미 있는 것과 겹치지 않는다
+fn aside_path(db: &Path, at_ms: u64) -> PathBuf {
+    let mut name = db.as_os_str().to_os_string();
+    name.push(format!(".깨짐 {}", stamp(at_ms)));
+    let mut to = PathBuf::from(&name);
+    let mut n = 1;
+    while to.exists() {
+        n += 1;
+        let mut again = name.clone();
+        again.push(format!(" ({n})"));
+        to = PathBuf::from(again);
+    }
+    to
+}
+
 /// 옛 판 하나를 글 옆 `.yeobaek/판/<파일>.<시각>.txt`에 쓴다. 이미 있는 판은 덮지 않는다
 pub(crate) fn write_version(file: &Path, bytes: &[u8], at_ms: u64) -> Result<PathBuf, String> {
     let name = file.file_name().unwrap_or_default().to_string_lossy();
     let dir = file.with_file_name(yeobaek_store::RECORD_DIR).join("판");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let at = jiff::Timestamp::from_millisecond(at_ms as i64)
-        .map(|t| t.to_zoned(jiff::tz::TimeZone::system()))
-        .map(|t| t.strftime("%Y-%m-%d %H.%M.%S").to_string())
-        .unwrap_or_else(|_| at_ms.to_string());
+    let at = stamp(at_ms);
     let mut n = 1;
     loop {
         let again = if n == 1 {
@@ -1491,6 +1540,108 @@ pub(crate) mod tests {
             .unwrap();
         assert!(s.save_own_copy(5).is_err());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "서론. 닫기 직전.");
+    }
+
+    /// 기록을 넉넉히 쌓은 글. 돌려주는 것은 글, 기록 파일
+    fn with_record(name: &str) -> (PathBuf, PathBuf) {
+        let dir = temp_dir(name);
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("본문.txt");
+        std::fs::write(&path, "멀쩡한 본문.").unwrap();
+        let (mut s, _) = Session::open(&path).unwrap();
+        for i in 0..400 {
+            let data = format!("{{\"n\":{i},\"글\":\"{}\"}}", "가".repeat(40));
+            s.store.append_event(i, kind::ASK, &data).unwrap();
+        }
+        s.leave(500).unwrap();
+        drop(s);
+        let db = db_path(&path).unwrap();
+        (path, db)
+    }
+
+    /// 화면이 여는 것과 같은 것들을 읽는다
+    fn views(s: &mut Session, text: String) -> Result<String, String> {
+        s.review_view()?;
+        s.predictions_view()?;
+        s.blocks_view()?;
+        s.lost_view()?;
+        s.purpose_view()?;
+        s.now(clock(1))?;
+        s.cards()?;
+        s.chat_view(None, clock(1))?;
+        Ok(text)
+    }
+
+    fn aside(db: &Path) -> Vec<PathBuf> {
+        let mut v: Vec<PathBuf> = std::fs::read_dir(db.parent().unwrap())
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.to_string_lossy().contains(".깨짐 "))
+            .collect();
+        v.sort();
+        v
+    }
+
+    /// 기록 파일이 어떻게 깨져도 본문은 열리고, 새 기록에 이어 쓰고, 깨진 기록은 그대로 남는다
+    #[test]
+    fn a_damaged_record_does_not_keep_the_text_from_opening() {
+        let whole = |_: &mut Vec<u8>| {};
+        let junk = |b: &mut Vec<u8>| b.fill(b'x');
+        let cut = |b: &mut Vec<u8>| b.truncate(b.len() / 2);
+        let holes = |b: &mut Vec<u8>| b[4096..].fill(0);
+        type Harm<'a> = &'a dyn Fn(&mut Vec<u8>);
+        let cases: [(&str, Harm, bool); 4] = [
+            ("whole", &whole, false),
+            ("junk", &junk, true),
+            ("cut", &cut, true),
+            ("holes", &holes, true),
+        ];
+        for (name, harm, damaged) in cases {
+            let (path, db) = with_record(&format!("damaged-{name}"));
+            let mut bytes = std::fs::read(&db).unwrap();
+            harm(&mut bytes);
+            std::fs::write(&db, &bytes).unwrap();
+            let (mut s, text, moved) = Session::open_with(&path, views).unwrap();
+            assert_eq!(text, "멀쩡한 본문.", "{name}");
+            assert_eq!(moved.is_some(), damaged, "{name}");
+            assert_eq!(aside(&db).len(), usize::from(damaged), "{name}");
+            if let Some(m) = moved {
+                let kept = db.with_file_name(m);
+                assert_eq!(std::fs::read(kept).unwrap(), bytes, "{name}");
+            }
+            // 새 기록에 이어 쓰고, 다시 열면 깨졌다고 하지 않는다
+            s.record(&[edit(600, 0, "", "새 ", Via::Type)], None)
+                .unwrap();
+            s.save("새 멀쩡한 본문.", 601).unwrap();
+            s.leave(602).unwrap();
+            drop(s);
+            let (_, text, moved) = Session::open_with(&path, views).unwrap();
+            assert_eq!((text.as_str(), moved), ("새 멀쩡한 본문.", None), "{name}");
+            std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+        }
+    }
+
+    /// 깨진 것이 아니면 기록을 옮기지 않고 까닭을 그대로 말한다
+    #[test]
+    fn a_healthy_record_is_never_moved() {
+        let (path, db) = with_record("not-damaged");
+        let e = Session::open_with(&path, |_, _| Err::<(), _>("다른 까닭".to_string()));
+        assert_eq!(e.err().as_deref(), Some("다른 까닭"));
+        // 본문이 없다
+        std::fs::remove_file(&path).unwrap();
+        assert!(Session::open_with(&path, views).is_err());
+        // 기록이 아직 없는 글
+        let other = path.with_file_name("없는 글.txt");
+        assert!(Session::open_with(&other, views).is_err());
+        assert!(!db_path(&other).unwrap().exists());
+        assert!(aside(&db).is_empty());
+        assert!(db.is_file());
+        // 여러 번 깨져도 앞의 것을 덮지 않는다
+        let first = aside_path(&db, 1);
+        std::fs::write(&first, "앞").unwrap();
+        assert_ne!(aside_path(&db, 1), first);
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 
     fn versions(dir: &Path) -> Vec<String> {

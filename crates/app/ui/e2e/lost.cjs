@@ -9,13 +9,13 @@ const { start } = require('./lib/app.cjs');
   await page.addInitScript(() => {
     const { opened } = window.__fake;
     const app = (window.__app = {
-      files: { '/가.txt': '첫 문장.', '/나.txt': '나 글.' },
+      files: { '/가.txt': '첫 문장.', '/나.txt': '나 글.', '/다.txt': '다 글.' },
       lost: { at_ms: new Date(2026, 11, 25, 9, 10).getTime(), lost: ' 잃은 <b>글</b>.', here: '', file: '본문.txt.판.txt' },
       fails: false,
     });
     window.__fake.install((cmd, args) => {
       if (cmd === 'setup_view') throw '시험';
-      if (cmd === 'open_doc') return opened(args, { text: app.files[args.path], lost: args.path === '/가.txt' ? app.lost : null });
+      if (cmd === 'open_doc') return opened(args, { text: app.files[args.path], damaged: args.path === '/다.txt' ? '본문.txt.db.깨짐 <b>1</b>' : null, lost: args.path === '/가.txt' ? app.lost : null });
       if (cmd === 'save_doc') app.files[args.path] = args.text;
       if (cmd === 'restore_lost') {
         if (app.fails) throw '지금 글을 옛 판으로 남기지 못해 되살리지 않았습니다';
@@ -79,6 +79,19 @@ const { start } = require('./lib/app.cjs');
   assert.deepStrictEqual([await doc(), await calls('drop_lost'), await calls('restore_lost')], ['첫 문장.', 1, 0]);
   await load();
   assert.strictEqual(await page.isVisible('#lost'), true);
+  await page.evaluate(() => window.yeobaek.openPath('/나.txt'));
+  assert.strictEqual(await page.isVisible('#lost'), false);
+
+  // 5) 기록이 깨졌으면 본문을 열고 알린다. 누르면 사라지고 본문으로 돌아간다. 다른 글로 가도 사라진다
+  const damaged = () => page.evaluate(() => window.yeobaek.openPath('/다.txt'));
+  await damaged();
+  assert.strictEqual(await doc(), '다 글.');
+  assert.match(await page.textContent('#lost'), /본문은 그대로입니다.*\.yeobaek\/본문\.txt\.db\.깨짐 <b>1<\/b>/s);
+  if (process.argv[2]) await page.screenshot({ path: process.argv[2].replace(/(\.png)?$/, '-damaged.png') });
+  await page.click('text=알겠습니다');
+  assert.strictEqual(await page.isVisible('#lost'), false);
+  assert.strictEqual(await page.evaluate(() => window.yeobaek.view.hasFocus), true);
+  await damaged();
   await page.evaluate(() => window.yeobaek.openPath('/나.txt'));
   assert.strictEqual(await page.isVisible('#lost'), false);
   await browser.close();

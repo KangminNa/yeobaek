@@ -402,6 +402,7 @@ async function openPath(path: string, before?: () => Promise<void>) {
     moved = last !== undefined;
     blocks.load(doc.blocks);
     lost.show(doc.lost);
+    if (doc.damaged) lost.damaged(doc.damaged);
     $("title").textContent = doc.path;
     setDirty(false);
     lastCollect = "";
@@ -434,6 +435,7 @@ async function openPath(path: string, before?: () => Promise<void>) {
 }
 
 const lost = createLost($("lost"), {
+  read: () => view.focus(),
   // 앱이 파일을 바꾸고, 화면은 그 파일을 새로 연다
   restore: () =>
     openPath(docPath, async () => {

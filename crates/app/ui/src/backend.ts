@@ -199,6 +199,8 @@ export interface Opened {
   predictions: PredictView;
   blocks: BlockView[];
   lost?: LostView | null;
+  /** 기록 파일이 깨져 새로 시작했다. `.yeobaek/`에 옮겨 둔 깨진 기록의 이름 */
+  damaged?: string | null;
 }
 
 /** 저장하지 못하고 꺼진 글(lost.rs) */

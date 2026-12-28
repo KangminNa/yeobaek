@@ -53,6 +53,8 @@ pub(crate) struct Opened {
     blocks: Vec<BlockView>,
     /// 저장하지 못하고 꺼진 글이 기록에 있다
     lost: Option<LostView>,
+    /// 기록 파일이 깨져 새로 시작했다. 옮겨 둔 깨진 기록의 이름(`.yeobaek/` 안)
+    damaged: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -107,13 +109,16 @@ pub(crate) fn open_doc(
     let c = clock();
     let mut guard = state.session.lock().map_err(|e| e.to_string())?;
     // 앞의 글의 세션을 먼저 닫는다(저장 못 한 편집이 있으면 저장, 압축). 같은 글을 다시 열 때 새 세션이 그것을 "닫지 못한 세션"으로 보지 않게
-    if let Some(old) = guard.as_mut() {
-        old.leave(c.now_ms)?;
+    // 닫지 못해도(기록이 깨졌거나 디스크가 참) 다른 글은 열린다. 다음에 그 글을 열 때 닫는다
+    if let Some(old) = guard.as_mut()
+        && let Err(e) = old.leave(c.now_ms)
+    {
+        eprintln!("앞의 글의 세션을 닫지 못했습니다: {e}");
     }
-    let opened = Session::open(&path).and_then(|(mut session, text)| {
+    let opened = Session::open_with(&path, |session, text| {
         session.set_reviewing(state.reviewing.load(Ordering::SeqCst));
         session.suggesting = state.suggesting.load(Ordering::SeqCst);
-        let opened = Opened {
+        Ok(Opened {
             review: session.review_view()?,
             predictions: session.predictions_view()?,
             blocks: session.blocks_view()?,
@@ -127,18 +132,20 @@ pub(crate) fn open_doc(
             ),
             cards: session.cards()?,
             chat: session.chat_view(None, c)?,
-        };
-        Ok((session, opened))
+            damaged: None,
+        })
     });
     match opened {
-        Ok((session, opened)) => {
+        Ok((session, opened, damaged)) => {
             *guard = Some(session);
-            Ok(opened)
+            Ok(Opened { damaged, ..opened })
         }
         Err(e) => {
             // 열지 못했으면 앞의 글을 그대로 이어 쓴다
-            if let Some(old) = guard.as_mut() {
-                old.begin_session(now_ms())?;
+            if let Some(old) = guard.as_mut()
+                && let Err(why) = old.begin_session(now_ms())
+            {
+                eprintln!("앞의 글의 세션을 다시 열지 못했습니다: {why}");
             }
             Err(e)
         }
