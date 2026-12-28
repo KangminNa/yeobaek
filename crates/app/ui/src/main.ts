@@ -31,6 +31,7 @@ import { finder, openFind } from "./find";
 import { aiMake, type Edit } from "./input";
 import { createLibrary } from "./library";
 import { collectResult, renderNow, renderPredictions, searchClick, sourceClick } from "./panel";
+import { createPast } from "./past";
 import { createPurpose } from "./purpose";
 import { createReading } from "./reading";
 import { recorder } from "./recorder";
@@ -75,7 +76,13 @@ let pendingNotice = "";
 
 /** 기다리던 알림이 있을 때만 띄운다. 없다고 떠 있던 다른 알림(저장 실패 등)을 지우지 않는다 */
 function showPending() {
-  if (pendingNotice) notice(takeNotice());
+  if (pendingNotice) say(takeNotice());
+}
+
+/** 다음 멈춤에 보일 알림. 보이기 전에 다른 알림이 오면 묻히므로 온 때에 적어 둔다 */
+function later(s: string) {
+  pendingNotice = s;
+  past.add(s);
 }
 
 /** 알림은 한 번만 보인다 */
@@ -160,6 +167,7 @@ const desk: Desk = {
   show: (side) => columns.show(side),
   notice,
 };
+const past = createPast($("past") as HTMLDetailsElement, desk);
 const columns = createColumns(desk);
 const blocks = createBlocks(desk);
 const review = createReview(desk);
@@ -332,7 +340,7 @@ async function send(idleAt: number | null) {
     if (idleAt !== null) void suggest.refresh();
     const late = idleAt !== null ? takeNotice() : "";
     // 기록은 1초마다 돈다. 방금 뜬 다른 알림을 읽기 전에 지우지 않는다
-    if (late || recordFailed || (!saveFailed && Date.now() - noticedAt >= NOTICE_MS)) notice(late);
+    if (late || recordFailed || (!saveFailed && Date.now() - noticedAt >= NOTICE_MS)) say(late);
     else noticeStale = true;
     recordFailed = false;
   } catch (e) {
@@ -391,6 +399,7 @@ async function openPath(path: string, before?: () => Promise<void>) {
     docPath = doc.path;
     queue = [];
     waiting.clear(); // 앞 글의 답
+    past.draw(); // 지난 알림은 글이 바뀌어도 남는다
     lastInput = lastTyped = panelAt = 0;
     idleSent = true;
     saveFailed = false;
@@ -402,7 +411,10 @@ async function openPath(path: string, before?: () => Promise<void>) {
     moved = last !== undefined;
     blocks.load(doc.blocks);
     lost.show(doc.lost);
-    if (doc.damaged) lost.damaged(doc.damaged);
+    if (doc.damaged) {
+      lost.damaged(doc.damaged);
+      past.add(`기록이 깨져 새로 시작했습니다: .yeobaek/${doc.damaged}`);
+    }
     $("title").textContent = doc.title;
     $("title").title = doc.path;
     setDirty(false);
@@ -544,7 +556,13 @@ function setDirty(d: boolean) {
   $("saved").textContent = !opened ? "" : !d ? "저장됨" : saveFailed ? "저장 못 함" : "고침";
 }
 
+/** 막대에 알리고 지난 알림에 적는다. 빈 글이면 지운다 */
 function notice(s: string) {
+  if (s) past.add(s);
+  say(s);
+}
+
+function say(s: string) {
   noticedAt = s ? Date.now() : 0;
   noticeStale = false;
   $("notice").textContent = s;
@@ -553,7 +571,7 @@ function notice(s: string) {
 
 void backend
   .onCollected(async (note) => {
-    if (note.error) pendingNotice = note.error;
+    if (note.error) later(note.error);
     collected = { seq: collected.seq + 1, hold: note.hold };
     if (nowShown) nowShown.next.hold = note.hold;
     if (note.path && note.path === docPath) lastCollect = collectResult(note);
@@ -574,7 +592,7 @@ void backend
 
 void backend
   .onReviewed(async (note) => {
-    if (note.error) pendingNotice = note.error;
+    if (note.error) later(note.error);
     if (!opened || !review.on() || !isIdle()) return; // 쓰는 중이면 다음 멈춤에 record_edits가 함께 돌려준다
     try {
       review.show(await backend.reviewView());
@@ -587,7 +605,7 @@ void backend
 
 void backend
   .onSuggested(async (note) => {
-    if (note.error) pendingNotice = note.error;
+    if (note.error) later(note.error);
     if (!opened || !isIdle()) return; // 다음 멈춤에 그린다
     await suggest.refresh();
     showPending();

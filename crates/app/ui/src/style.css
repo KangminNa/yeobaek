@@ -131,6 +131,9 @@ ul.cards { list-style: none; padding: 0; margin: 0; }
 .card .card-dismiss { margin-left: auto; color: var(--muted); }
 #cards-off { margin-top: 10px; color: var(--muted); }
 #cards-off summary { cursor: pointer; }
+#past { overflow-wrap: anywhere; }
+#past summary { color: var(--muted); cursor: pointer; }
+#past ul { margin: 8px 0; user-select: text; }
 .card-off { padding: 4px 0; overflow-wrap: anywhere; }
 .card-off.picked { outline: 1px solid var(--ink); outline-offset: 4px; }
 /* 자리를 차지하지 않고 칸 위에 떠 있는다. 나타나도 읽던 것이 밀리지 않는다 */

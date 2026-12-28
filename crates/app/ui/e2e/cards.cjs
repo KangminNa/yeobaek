@@ -110,6 +110,37 @@ const CARD = {
   await page.waitForTimeout(6500);
   assert.strictEqual(await page.textContent('#notice'), '', '알림은 한 번만');
 
+  // 3-1) 사라진 알림은 지난 알림에 새것부터 남아 있다. 보인 것과 맡아 둔 것을 두 번 적지 않는다
+  const past = () => page.$$eval('#past li div', (ls) => ls.map((l) => l.textContent));
+  assert.strictEqual(await page.getAttribute('#past', 'open'), null, '접혀 있다');
+  const said = await past();
+  assert.match(said[0], /인증이 끊겼습니다/);
+  assert.match(said[1], /주소를 복사했습니다/);
+  assert.match(said[2], /브라우저를 열지 못했습니다/);
+  assert.strictEqual(said.length, 3);
+  assert.doesNotMatch(await page.locator('#past li').first().textContent(), /번/, '한 번 온 것은 한 번으로 센다');
+  // 쓰는 중에 겹쳐 온 알림도 묻히지 않고, 멈춘 뒤에 그려진다
+  await page.click('.cm-content');
+  await page.keyboard.type('더');
+  await page.evaluate(() => {
+    window.__emit('collected', { added: 0, error: '첫째 <img src=x>' });
+    window.__emit('suggested', { error: '둘째' });
+  });
+  await page.keyboard.type('더');
+  assert.strictEqual((await past()).length, 3, '쓰는 동안은 그대로');
+  await page.waitForTimeout(5200);
+  assert.deepStrictEqual((await past()).slice(0, 2), ['둘째', '첫째 <img src=x>']);
+  assert.strictEqual(await page.textContent('#notice'), '둘째');
+  assert.doesNotMatch(await page.locator('#past li').first().textContent(), /번/);
+  await page.click('#past summary');
+  await page.click('#past button');
+  assert.match(await page.evaluate(() => navigator.clipboard.readText()), /^\d+\/\d+ \d\d:\d\d  .*브라우저를.*\n.*\n.*\n.*첫째 <img src=x>\n.*둘째$/);
+  if (process.argv[2]) await page.screenshot({ path: process.argv[2].replace(/(\.png)?$/, '-past.png') });
+  // 다른 글을 열어도 남는다
+  await page.evaluate(() => window.yeobaek.openPath('/다른.txt'));
+  assert.strictEqual((await past()).length, 5);
+  await page.evaluate(() => window.yeobaek.openPath('/x.txt'));
+
   await browser.close();
   console.log('ALL OK');
 })().catch((e) => { console.error(e); process.exit(1); });
