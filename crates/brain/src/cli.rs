@@ -28,6 +28,10 @@ pub const PROVIDER: &str = "claude-code";
 const TIMEOUT: Duration = Duration::from_secs(300);
 /// 답을 낸 CLI가 스스로 끝나기를 이만큼 기다린다(보통 0.2초면 끝난다)
 const FINISH: Duration = Duration::from_secs(5);
+/// CLI는 연결이 안 되거나 서버가 붐비면 열 번까지 3분쯤 스스로 다시 해 본다. 다섯 번째 실패(약 9초)에서 그만둔다
+const MAX_RETRIES: u64 = 5;
+/// 다음 시도까지 이보다 오래 쉰다고 하면 횟수를 채우지 않고 그만둔다(다섯 번째까지는 보통 10초를 넘지 않는다)
+const MAX_RETRY_DELAY: Duration = Duration::from_secs(15);
 
 pub struct Cli {
     program: PathBuf,
@@ -281,6 +285,29 @@ fn failure(result: &Value, name: &str) -> BrainError {
     }
 }
 
+/// 다시 해 보겠다는 줄(`api_retry`)을 보고 그만둘 까닭. 더 기다려 볼 만하면 `None`
+fn give_up(retry: &Value) -> Option<BrainError> {
+    let n = |k: &str| retry[k].as_u64().unwrap_or(0);
+    let long = Duration::from_millis(n("retry_delay_ms")) > MAX_RETRY_DELAY;
+    if n("attempt") < MAX_RETRIES && !long {
+        return None;
+    }
+    let status = &retry["error_status"];
+    // 사용량 한도라면 CLI가 다시 해 보지 않고 바로 끝낸다. 여기 오는 429는 잠깐 막힌 것이다
+    if *status == 429 {
+        return Some(BrainError::Unavailable(
+            "Claude가 요청을 잠시 막았습니다. 잠시 뒤 다시 해 주세요".into(),
+        ));
+    }
+    let name = retry["error"].as_str().unwrap_or("");
+    // 서버에 닿지 못했으면 상태 번호가 없고 이름은 `unknown`이다
+    let api_error = (status.is_null() && name == "unknown").then_some("connection_failed");
+    Some(failure(
+        &serde_json::json!({"api_error_status": status, "api_error": api_error}),
+        name,
+    ))
+}
+
 /// 답을 받은 뒤 CLI가 스스로 끝나기를 뒤에서 기다린다. 오래 걸리면 끝낸다.
 /// `keep`(출력을 받는 쪽과 작업 폴더)은 그때까지 둔다: 먼저 버리면 CLI가 쓰다가 끊긴다
 fn let_finish(mut child: Child, keep: impl Send + 'static) {
@@ -349,6 +376,9 @@ impl Reader {
             return;
         };
         match v["type"].as_str() {
+            Some("system") if v["subtype"] == "api_retry" => {
+                self.done = give_up(&v).map(Err);
+            }
             Some("assistant") => {
                 if let Some(e) = v["error"].as_str() {
                     self.error = e.into();
@@ -551,13 +581,26 @@ pub fn available() -> bool {
 
 #[cfg(all(test, unix))]
 mod tests {
-    use std::os::unix::fs::PermissionsExt;
-
     use serde_json::json;
 
     use super::*;
     use crate::engine::Engine;
     use crate::{AskRequest, Brain, CollectPacket};
+
+    /// 실행 파일을 만든다. 여기서 직접 쓰면 그 순간 다른 시험이 띄운 프로세스가 쓰기로 연 파일을 물려받아
+    /// "쓰는 중인 파일"(ETXTBSY)로 실행이 거절될 때가 있다. 쓰는 일을 자식에게 맡기면 여기서는 연 적이 없다
+    fn script(p: &Path, text: impl AsRef<str>) {
+        let mut sh = Command::new("sh")
+            .args(["-c", "cat > \"$0\" && chmod 755 \"$0\""])
+            .arg(p)
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stdin = sh.stdin.take().unwrap();
+        stdin.write_all(text.as_ref().as_bytes()).unwrap();
+        drop(stdin);
+        assert!(sh.wait().unwrap().success());
+    }
 
     /// 받은 인자와 표준 입력을 파일에 적고, 정해 둔 줄들을 내는 가짜 claude
     fn fake(dir: &std::path::Path, lines: &[Value]) -> PathBuf {
@@ -571,16 +614,14 @@ mod tests {
         )
         .unwrap();
         let p = dir.join("claude");
-        std::fs::write(
+        script(
             &p,
             format!(
                 "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{d}/args'\npwd > '{d}/cwd'\ncat > '{d}/stdin'\ncat '{o}'\n",
                 d = dir.display(),
                 o = out.display()
             ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         p
     }
 
@@ -593,8 +634,7 @@ mod tests {
             let dir = home.join(dir);
             std::fs::create_dir_all(&dir).unwrap();
             let p = dir.join(name);
-            std::fs::write(&p, text).unwrap();
-            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+            script(&p, text);
             p
         };
         let system = || std::iter::once(PathBuf::from("/없는 폴더"));
@@ -811,8 +851,7 @@ mod tests {
         assert!(matches!(missing, Err(BrainError::Unavailable(m)) if m.contains("찾지 못했")));
 
         let slow = d.path().join("slow");
-        std::fs::write(&slow, "#!/bin/sh\ncat > /dev/null\nsleep 5\n").unwrap();
-        std::fs::set_permissions(&slow, std::fs::Permissions::from_mode(0o755)).unwrap();
+        script(&slow, "#!/bin/sh\ncat > /dev/null\nsleep 5\n");
         let t = Instant::now();
         let e = Cli::with(slow, "default", Duration::from_millis(300))
             .run(&call)
@@ -977,22 +1016,107 @@ mod tests {
         }
     }
 
+    /// 진짜 Claude Code 2.1.358이 다시 해 보며 낸 줄의 꼴
+    fn retry(attempt: u64, delay: u64, status: Value, error: &str) -> Value {
+        json!({"type": "system", "subtype": "api_retry", "attempt": attempt, "max_retries": 10,
+            "retry_delay_ms": delay, "error_status": status, "error": error})
+    }
+
+    /// 다섯 번째 실패에서 까닭을 말하고 그만둔다. CLI가 끝나기를 기다리지 않는다
+    #[test]
+    fn retries_end_early_and_say_why() {
+        let call = Call {
+            system: "s".into(),
+            user: "u".into(),
+            schema: None,
+            search: false,
+        };
+        for (status, error, says) in [
+            (Value::Null, "unknown", "인터넷"),
+            (json!(529), "overloaded", "붐빕니다"),
+            (json!(500), "server_error", "붐빕니다"),
+            (json!(429), "rate_limit", "잠시 막았"),
+        ] {
+            let d = TempDir::new("test").unwrap();
+            let lines: Vec<Value> = (1..=5)
+                .map(|n| retry(n, 600 * n, status.clone(), error))
+                .collect();
+            let p = fake(d.path(), &lines);
+            let more = std::fs::read_to_string(&p).unwrap() + "sleep 4\n";
+            script(&p, more);
+            let t = Instant::now();
+            let e = Cli::with(p, "default", Duration::from_secs(10))
+                .run(&call)
+                .unwrap_err();
+            assert!(t.elapsed() < Duration::from_secs(3), "{error}");
+            // 잠깐의 일이라 저절로 하는 일을 멈추지 않는다
+            assert!(matches!(e, BrainError::Unavailable(_)), "{e:?}");
+            assert!(e.to_string().contains(says), "{e}");
+        }
+    }
+
+    /// 몇 번 만에 풀리면 답을 받는다. 풀린 뒤 다시 막히면 처음부터 센다
+    #[test]
+    fn a_short_trouble_is_waited_out() {
+        let mut r = Reader::default();
+        for n in [1, 2, 3, 4, 1, 2, 3, 4] {
+            r.line(&retry(n, 9_999, Value::Null, "unknown").to_string(), false);
+            assert!(r.done.is_none(), "{n}");
+        }
+        r.line(&result(json!({"result": "답"})).to_string(), false);
+        assert_eq!(r.done.take().unwrap().unwrap().text, "답");
+        // 한참 뒤에 다시 하겠다면 바로 그만둔다
+        r.line(
+            &retry(1, 60_000, json!(529), "overloaded").to_string(),
+            false,
+        );
+        assert!(r.done.unwrap().is_err());
+    }
+
+    /// 진짜 CLI를 닫힌 문에 붙여 본다. 로그인은 필요 없고 밖으로 나가지 않는다:
+    /// `cargo test -p yeobaek-brain real_cli_offline -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn real_cli_offline() {
+        let d = TempDir::new("offline").unwrap();
+        let p = d.path().join("claude");
+        script(
+            &p,
+            format!(
+                "#!/bin/sh\nexport CLAUDE_CONFIG_DIR='{}' ANTHROPIC_API_KEY=dummy \
+                 ANTHROPIC_BASE_URL=http://127.0.0.1:9 NO_PROXY=127.0.0.1\nexec '{}' \"$@\"\n",
+                d.path().display(),
+                program().display()
+            ),
+        );
+        let t = Instant::now();
+        let e = Cli::with(p, "default", TIMEOUT)
+            .run(&Call {
+                system: "s".into(),
+                user: "u".into(),
+                schema: None,
+                search: false,
+            })
+            .unwrap_err();
+        println!("{:?} {e}", t.elapsed());
+        assert!(e.to_string().contains("인터넷"), "{e}");
+        assert!(t.elapsed() < Duration::from_secs(20));
+    }
+
     /// 답은 바로 돌려주고, CLI가 그 뒤에 하던 일(로그인 갱신 등)은 끝나게 둔다
     #[test]
     fn the_cli_may_finish_after_answering() {
         let d = TempDir::new("test").unwrap();
         let p = d.path().join("claude");
         let saved = d.path().join("saved");
-        std::fs::write(
+        script(
             &p,
             format!(
                 "#!/bin/sh\ncat > /dev/null\necho '{}'\nsleep 1\necho more && ls . && echo ok > '{}'\n",
                 result(json!({"result": "답"})),
                 saved.display()
             ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         let t = Instant::now();
         let raw = Cli::with(p, "default", Duration::from_secs(10))
             .run(&Call {
