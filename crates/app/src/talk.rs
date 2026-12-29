@@ -151,7 +151,6 @@ impl Session {
         &mut self,
         a: &Asking,
         result: &Result<Routed, BrainError>,
-        day: &str,
         at_ms: u64,
     ) -> Result<Turn, String> {
         let mut turn = Turn {
@@ -186,7 +185,6 @@ impl Session {
                     rows.push((at_ms, kind::BLOCKED, data.to_string()));
                 }
                 self.store.append_events(rows).map_err(err)?;
-                self.count_usage(day, r, &r.answer.usage);
                 turn.items = v.kept.clone();
                 turn.blocked = v.blocked.len();
                 turn.model = Some(who);
@@ -647,7 +645,7 @@ mod tests {
         let exclude: Vec<String> = exclude.iter().map(|e| e.to_string()).collect();
         let a = s.begin_ask(q, Some(0), &exclude, clock(at)).unwrap();
         let r = mock().ask(&a.req, &mut NoUsage);
-        let t = s.finish_ask(&a, &r, "2026-12-19", at + 1).unwrap();
+        let t = s.finish_ask(&a, &r, at + 1).unwrap();
         (a, t)
     }
 
@@ -683,7 +681,6 @@ mod tests {
         assert_eq!(t.blocked, 1);
         assert_eq!(s.store().event_count(kind::ANSWER).unwrap(), 1);
         assert_eq!(s.store().event_count(kind::BLOCKED).unwrap(), 1);
-        assert_eq!(s.store().usage_on("2026-12-19").unwrap()[0].2.input, 10);
 
         // 망설인 곳을 빼지 않으면 지운 표현도 간다(사용자가 칸에서 볼 수 있다)
         let (a, _) = ask(&mut s, "다시", &[], t0 + 8_000);

@@ -156,7 +156,6 @@ impl Session {
         &mut self,
         p: &PendingRead,
         result: &Result<Routed<Reading>, BrainError>,
-        day: &str,
         at_ms: u64,
     ) -> Result<ReadingView, String> {
         let r = match result {
@@ -169,7 +168,6 @@ impl Session {
             }
             Ok(r) => r,
         };
-        self.count_usage(day, r, &r.answer.usage);
         let data = json!({
             "read": p.id,
             "hash": p.hash,
@@ -330,7 +328,7 @@ mod tests {
         );
         assert!(!p.req.draft.contains("심사위원"), "목적은 보내지 않는다");
         let got = proxy().read(&p.req, &mut NoUsage);
-        let v = s.finish_reading(&p, &got, "2026-12-23", 20).unwrap();
+        let v = s.finish_reading(&p, &got, 20).unwrap();
 
         assert_eq!(v.done.as_ref().unwrap().model, "echo");
         assert!(!v.stale);
@@ -349,7 +347,7 @@ mod tests {
         // 다시 읽히면 새 읽기가 보인다
         let p = s.begin_reading(22).unwrap();
         let got = proxy().read(&p.req, &mut NoUsage);
-        let v = s.finish_reading(&p, &got, "2026-12-23", 25).unwrap();
+        let v = s.finish_reading(&p, &got, 25).unwrap();
         assert_eq!(v.done.unwrap().at, 25);
 
         // 고쳐 쓰면 낡았다고 알리고, 사라진 구절은 자리가 없다
@@ -372,7 +370,7 @@ mod tests {
         let (mut s, _dir) = open_with(BODY, "");
         let p = s.begin_reading(10).unwrap();
         let e = s
-            .finish_reading(&p, &Err(BrainError::Unauthorized), "2026-12-23", 20)
+            .finish_reading(&p, &Err(BrainError::Unauthorized), 20)
             .unwrap_err();
         assert!(!e.is_empty());
         let rows = s.store.recent_events(&[kind::READ_DONE], 1).unwrap();

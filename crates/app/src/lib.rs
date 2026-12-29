@@ -18,6 +18,7 @@ pub mod review;
 pub mod session;
 pub mod setup;
 pub mod sources;
+pub mod spent;
 mod state;
 pub mod suggest;
 pub mod talk;
@@ -222,6 +223,7 @@ pub fn run() {
             commands::auto::set_review,
             commands::auto::review_view,
             commands::auto::predictions_view,
+            commands::asking::spent_view,
             commands::blocks::new_block,
             commands::blocks::make_block,
             commands::blocks::block_view,

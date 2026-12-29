@@ -294,6 +294,8 @@ ul.predictions { list-style: none; padding: 0; margin: 0; }
 .prediction summary { cursor: pointer; color: var(--muted); }
 .prediction .card:first-child { border-top: 0; }
 #predict-status:empty { display: none; }
+ul.spent { list-style: none; padding: 0; margin: 0 0 8px; }
+ul.spent li { display: flex; justify-content: space-between; gap: 12px; padding: 4px 0; font-variant-numeric: tabular-nums; }
 
 /* 블록: 본문의 자리 줄을 그린 것. 누르면 패널 "블록" */
 .cm-block { margin: 8px 0; padding: 10px 12px; border: 1px solid var(--rule); border-radius: 4px; cursor: pointer; line-height: 1.5; }

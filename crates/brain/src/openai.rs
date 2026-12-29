@@ -187,6 +187,7 @@ fn used(v: &Value) -> Usage {
             .as_u64()
             .unwrap_or(0),
         searches: searches as u64,
+        helper: 0,
     }
 }
 

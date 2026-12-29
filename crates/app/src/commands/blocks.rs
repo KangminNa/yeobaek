@@ -2,13 +2,14 @@
 
 use tauri::{AppHandle, State};
 use yeobaek_brain::BrainError;
-use yeobaek_brain::proxy::Routed;
+use yeobaek_brain::proxy::{Routed, UsageSink, counted};
 
 use crate::block;
 use crate::block::BlockView;
 use crate::commands::library::refresh_library;
 use crate::session::now_ms;
-use crate::state::{AppState, aside, clock, today, with_same, with_session};
+use crate::spent::{Work, tally};
+use crate::state::{AppState, aside, clock, with_same, with_session};
 
 /// 빈 블록을 만든다(`chart`, `table`, `quote`). 화면은 받은 번호로 그 자리에 자리 줄을 넣고 [`make_block`]을 부른다
 #[tauri::command]
@@ -22,14 +23,11 @@ pub(crate) fn new_block(kind: String, state: State<'_, AppState>) -> Result<i64,
 fn block_with(
     model: &str,
     req: &yeobaek_brain::block::BlockRequest,
+    sink: &mut dyn UsageSink,
 ) -> Result<Routed<yeobaek_brain::block::Checked>, BrainError> {
     let mut brain = yeobaek_brain::proxy::ModelRef::parse(model)?.connect()?;
-    let answer = yeobaek_brain::make_block(brain.as_mut(), req)?;
-    Ok(Routed {
-        answer,
-        brain: brain.name().to_string(),
-        model: brain.model().to_string(),
-    })
+    let run = |b: &mut dyn yeobaek_brain::Brain| yeobaek_brain::make_block(b, req);
+    counted(brain.as_mut(), sink, |a| a.usage, run)
 }
 
 /// 블록을 만들거나 고친다(새 버전). 쓰는 동안 뒤에서 돈다. 근거 확인을 지난 것만 버전이 된다.
@@ -45,6 +43,7 @@ pub(crate) async fn make_block(
     app: AppHandle,
 ) -> Result<BlockView, String> {
     let compare = compare.unwrap_or(false);
+    let caller = app.clone();
     aside(app, move |state| {
         refresh_library(&state, cursor);
         let (blocking, path) = with_session(&state, |s| {
@@ -68,12 +67,14 @@ pub(crate) async fn make_block(
             None => Ok(None),
         };
         let result = match chosen {
-            Ok(Some(m)) => block_with(&m, &blocking.req),
-            Ok(None) => state.writer.block(&blocking.req),
+            Ok(m) => tally(&caller, &path, Work::Block, false, |t| match m {
+                Some(m) => block_with(&m, &blocking.req, t),
+                None => state.writer.block(&blocking.req, t),
+            }),
             Err(e) => Err(e),
         };
         with_same(&state, &path, "블록을", |s| {
-            s.finish_block(&blocking, &result, &today(), now_ms(), compare)
+            s.finish_block(&blocking, &result, now_ms(), compare)
         })
     })
     .await
@@ -83,6 +84,7 @@ pub(crate) async fn make_block(
 /// 블록 모델이 숫자를 옮기고 제목은 비운다(캡션은 사용자가 쓴다)
 #[tauri::command]
 pub(crate) async fn card_block(id: i64, card: String, app: AppHandle) -> Result<BlockView, String> {
+    let caller = app.clone();
     aside(app, move |state| {
         let (blocking, path) = with_session(&state, |s| {
             Ok((
@@ -92,13 +94,15 @@ pub(crate) async fn card_block(id: i64, card: String, app: AppHandle) -> Result<
         })?;
         if blocking.req.kind == yeobaek_brain::block::BlockKind::Quote {
             return with_same(&state, &path, "블록을", |s| {
-                s.finish_card_quote(&blocking, &today(), now_ms())
+                s.finish_card_quote(&blocking, now_ms())
             });
         }
-        let mut result = state.writer.block(&blocking.req);
+        let mut result = tally(&caller, &path, Work::Block, false, |t| {
+            state.writer.block(&blocking.req, t)
+        });
         block::without_title(&mut result);
         with_same(&state, &path, "블록을", |s| {
-            s.finish_block(&blocking, &result, &today(), now_ms(), false)
+            s.finish_block(&blocking, &result, now_ms(), false)
         })
     })
     .await

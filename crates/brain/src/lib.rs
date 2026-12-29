@@ -170,6 +170,9 @@ pub struct Usage {
     pub output: u64,
     pub cache_read: u64,
     pub searches: u64,
+    /// 두뇌가 다른 모델에게 시킨 일(웹 검색, 쪽 읽기)에 든 입력 + 출력. Claude Code만 알려 준다.
+    /// 글에 든 양에는 넣고 하루 한도([`config::Budget`])에는 넣지 않는다
+    pub helper: u64,
 }
 
 impl Usage {
@@ -178,6 +181,7 @@ impl Usage {
         self.output += other.output;
         self.cache_read += other.cache_read;
         self.searches += other.searches;
+        self.helper += other.helper;
     }
 }
 

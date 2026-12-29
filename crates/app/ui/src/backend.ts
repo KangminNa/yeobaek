@@ -591,6 +591,20 @@ export const dismissSuggestion = (event: number, index: number, off: boolean) =>
 export const setSuggesting = (on: boolean) => invoke<void>("set_suggesting", { on });
 export const onSuggested = (f: (note: CollectedNote) => void) => listen<CollectedNote>("suggested", (e) => f(e.payload));
 export const predictionsView = () => invoke<PredictView>("predictions_view");
+/** 이 글에 든 토큰(spent.rs) */
+export interface SpentView {
+  /** 입력 + 출력. 다른 모델에게 시킨 것과 `before`까지 */
+  total: number;
+  /** 다시 읽은 것(캐시). `total`에 없다 */
+  cached: number;
+  /** 많이 든 것부터 */
+  rows: { job: string; auto: boolean; calls: number; failed: number; tokens: number }[];
+  /** 쓰임을 남기기 전 판이 적은 양 */
+  before: number;
+}
+export const spentView = () => invoke<SpentView>("spent_view");
+/** 두뇌를 부른 만큼 기록에 더했다는 알림. 어느 글인지 준다 */
+export const onSpent = (f: (path: string) => void) => listen<string>("spent", (e) => f(e.payload));
 /** 검토가 끝났다는 알림(added: 반박이나 견딤을 받은 주장 수) */
 export const onReviewed = (f: (note: CollectedNote) => void) =>
   listen<CollectedNote>("reviewed", (e) => f(e.payload));

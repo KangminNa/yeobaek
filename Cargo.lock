@@ -8023,7 +8023,6 @@ name = "yeobaek-daemon"
 version = "0.1.2"
 dependencies = [
  "clap",
- "jiff 0.2.46",
  "serde_json",
  "yeobaek-brain",
  "yeobaek-core",

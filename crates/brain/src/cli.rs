@@ -337,7 +337,7 @@ fn tokens(u: &Value) -> Usage {
         input: n("input_tokens") + n("cache_creation_input_tokens"),
         output: n("output_tokens"),
         cache_read: n("cache_read_input_tokens"),
-        searches: 0,
+        ..Default::default()
     }
 }
 
@@ -360,23 +360,26 @@ impl Reader {
             .count() as u64;
     }
 
-    /// 마지막 줄의 값. 실패한 줄에도 있다. WebSearch는 CLI가 다른 모델에 따로 시켜서
-    /// `usage`에는 0으로 오고 `modelUsage`에 모델마다 적힌다. 셋 가운데 큰 값을 쓴다
+    /// 마지막 줄의 값. 실패한 줄에도 있다. WebSearch와 쪽 읽기는 CLI가 다른 모델에 따로 시켜서
+    /// `usage`에는 없고 `modelUsage`에 모델마다 적힌다. 검색 수는 셋 가운데 큰 값을,
+    /// 토큰은 모델을 모두 더한 것에서 두뇌의 몫을 뺀 나머지를 `helper`에 둔다
     fn total(&mut self, result: &Value) {
         let n = |x: &Value| x.as_u64().unwrap_or(0);
-        let by_model: u64 = result["modelUsage"]
-            .as_object()
-            .into_iter()
-            .flat_map(|m| m.values())
-            .map(|m| n(&m["webSearchRequests"]))
-            .sum();
+        let by_model = |k: &str| -> u64 {
+            let models = result["modelUsage"].as_object().into_iter();
+            models.flat_map(|m| m.values()).map(|m| n(&m[k])).sum()
+        };
         let searches = n(&result["usage"]["server_tool_use"]["web_search_requests"])
-            .max(by_model)
+            .max(by_model("webSearchRequests"))
             .max(self.used.searches);
         if result["usage"].is_object() {
             self.used = tokens(&result["usage"]);
         }
         self.used.searches = searches;
+        let all = by_model("inputTokens")
+            + by_model("cacheCreationInputTokens")
+            + by_model("outputTokens");
+        self.used.helper = all.saturating_sub(self.used.input + self.used.output);
     }
 
     fn line(&mut self, line: &str, structured: bool) {
@@ -892,14 +895,14 @@ mod tests {
 
     /// WebSearch는 다른 모델이 따로 찾아서 `usage`에는 0으로, `modelUsage`에 모델마다 적힌다(진짜 CLI에서 본 꼴)
     #[test]
-    fn searches_done_by_another_model_are_counted() {
+    fn work_done_by_another_model_is_counted() {
         let mut r = Reader::default();
         r.line(
             &json!({"type": "result", "subtype": "success", "is_error": false, "result": "글",
                 "usage": {"input_tokens": 6, "cache_creation_input_tokens": 4, "output_tokens": 3,
                           "server_tool_use": {"web_search_requests": 0}},
-                "modelUsage": {"main": {"inputTokens": 10, "webSearchRequests": 0},
-                               "helper": {"inputTokens": 9000, "webSearchRequests": 2},
+                "modelUsage": {"main": {"inputTokens": 6, "cacheCreationInputTokens": 4, "outputTokens": 3, "webSearchRequests": 0},
+                               "helper": {"inputTokens": 9000, "outputTokens": 200, "cacheReadInputTokens": 50, "webSearchRequests": 2},
                                "other": {"webSearchRequests": 1}}})
             .to_string(),
             false,
@@ -911,7 +914,8 @@ mod tests {
                 input: 10,
                 output: 3,
                 cache_read: 0,
-                searches: 3
+                searches: 3,
+                helper: 9200
             }
         );
     }
@@ -935,6 +939,7 @@ mod tests {
             output,
             cache_read,
             searches,
+            helper: 0,
         };
         let packet = CollectPacket::default();
 

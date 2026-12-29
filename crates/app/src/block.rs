@@ -366,12 +366,7 @@ impl Session {
     }
 
     /// 카드 인용 블록: 모델 없이 카드의 첫 원문 구절 그대로. 구절 확인(`check`)은 똑같이 지난다
-    pub fn finish_card_quote(
-        &mut self,
-        b: &Blocking,
-        day: &str,
-        at_ms: u64,
-    ) -> Result<BlockView, String> {
+    pub fn finish_card_quote(&mut self, b: &Blocking, at_ms: u64) -> Result<BlockView, String> {
         let draft = yeobaek_brain::block::card_quote(&b.req.evidence);
         let checked = yeobaek_brain::block::check(BlockKind::Quote, &draft, &b.req.evidence);
         let routed = Routed {
@@ -379,7 +374,7 @@ impl Session {
             brain: "여백".into(),
             model: CARD_MODEL.into(),
         };
-        self.finish_block(b, &Ok(routed), day, at_ms, false)
+        self.finish_block(b, &Ok(routed), at_ms, false)
     }
 
     /// 앞선 요청들: 지금 버전까지(되돌려 버린 뒤 버전은 빼고), 이어진 같은 요청은 하나로.
@@ -462,25 +457,18 @@ impl Session {
         &mut self,
         b: &Blocking,
         result: &Result<Routed<Checked>, BrainError>,
-        day: &str,
         at_ms: u64,
         compare: bool,
     ) -> Result<BlockView, String> {
         let (why, dropped) = match result {
             Err(e) => (e.to_string(), vec![]),
-            Ok(r) => {
-                // 모델을 부르지 않은 블록(카드 인용)은 사용량이 없다
-                if r.answer.usage != Default::default() {
-                    self.count_usage(day, r, &r.answer.usage);
-                }
-                match &r.answer.data {
-                    Some(data) => return self.add_version(b, r, data, at_ms, compare),
-                    None => (
-                        r.answer.declined.clone().unwrap_or_default(),
-                        r.answer.dropped.clone(),
-                    ),
-                }
-            }
+            Ok(r) => match &r.answer.data {
+                Some(data) => return self.add_version(b, r, data, at_ms, compare),
+                None => (
+                    r.answer.declined.clone().unwrap_or_default(),
+                    r.answer.dropped.clone(),
+                ),
+            },
         };
         let data = json!({ "block": b.id, "why": why, "dropped": dropped, "compare": compare });
         self.store
@@ -654,8 +642,7 @@ mod tests {
             brain: "mock".into(),
             model: "m".into(),
         });
-        s.finish_block(b, &result, "2026-12-20", 5_000, false)
-            .unwrap()
+        s.finish_block(b, &result, 5_000, false).unwrap()
     }
 
     fn run_as(s: &mut Session, b: &Blocking, model: &str, compare: bool) -> BlockView {
@@ -665,8 +652,7 @@ mod tests {
             brain: "mock".into(),
             model: model.into(),
         });
-        s.finish_block(b, &result, "2026-12-20", 5_000, compare)
-            .unwrap()
+        s.finish_block(b, &result, 5_000, compare).unwrap()
     }
 
     fn add_card(s: &Session, id: &str, status: &str, quote: Option<&str>) {
@@ -701,16 +687,15 @@ mod tests {
         add_card(&s, "c3", "bad", Some(NUMBERS));
         add_card(&s, "c4", "new", None);
 
-        // 인용: 모델 없음, 구절 그대로, 사용량 없음
+        // 인용: 모델 없음, 구절 그대로
         let id = s.new_block(BlockKind::Quote, 1).unwrap();
         let b = s.begin_card_block(id, "c1", clock(2)).unwrap();
-        let v = s.finish_card_quote(&b, "2026-12-23", 3).unwrap();
+        let v = s.finish_card_quote(&b, 3).unwrap();
         let d = v.data.as_ref().unwrap();
         assert_eq!(d.quote.as_ref().unwrap().text, NUMBERS);
         assert_eq!(d.title, "");
         assert_eq!(d.sources[0].locator, "https://example.org/heat");
         assert_eq!(v.versions[0].model, format!("여백/{CARD_MODEL}"));
-        assert!(s.store.usage_on("2026-12-23").unwrap().is_empty());
         // 이미 버전이 있으면 다시 놓지 않는다
         assert!(
             s.begin_card_block(id, "c1", clock(4))
@@ -744,7 +729,7 @@ mod tests {
             "시험 두뇌는 제목을 단다"
         );
         without_title(&mut result);
-        let v = s.finish_block(&b, &result, "2026-12-23", 7, false).unwrap();
+        let v = s.finish_block(&b, &result, 7, false).unwrap();
         let d = v.data.as_ref().unwrap();
         assert_eq!(d.title, "");
         for row in &d.rows {
@@ -805,9 +790,7 @@ mod tests {
             model: "m".into(),
         });
         std::fs::rename(&dir, &new).unwrap();
-        let e = s
-            .finish_block(&b, &made, "2026-12-20", 3, false)
-            .unwrap_err();
+        let e = s.finish_block(&b, &made, 3, false).unwrap_err();
         assert!(e.contains("첫 글"), "{e}");
         assert!(ask(&mut s).is_err(), "둘 곳이 없으면 두뇌를 부르지 않는다");
         assert!(!dir.exists());
@@ -1120,7 +1103,6 @@ mod tests {
                     brain: "mock".into(),
                     model: "m".into(),
                 }),
-                "2026-12-20",
                 3_000,
                 false,
             )

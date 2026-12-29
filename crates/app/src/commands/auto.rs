@@ -14,6 +14,7 @@ use crate::commands::library::{current_library, try_search};
 use crate::predict::PredictView;
 use crate::review::{PendingReview, ReviewView};
 use crate::session::{Pending, now_ms};
+use crate::spent::{Work, tally};
 use crate::state::{AppState, clock, today, with_same, with_session};
 use crate::{library, suggest};
 
@@ -109,10 +110,13 @@ pub(crate) fn set_suggesting(on: bool, state: State<'_, AppState>) -> Result<(),
 }
 
 pub(crate) fn spawn_suggest(app: AppHandle, p: suggest::PendingSuggest) {
+    let caller = app.clone();
     spawn_job(app, Job::Suggest, p.path.clone(), move |state| {
-        let result = state.collector.suggest(&p.req, &today());
+        let result = tally(&caller, &p.path, Work::Suggest, true, |t| {
+            state.collector.suggest(&p.req, &today(), t)
+        });
         let added = with_same(state, &p.path, "추천을", |s| {
-            s.finish_suggest(&p, &result, None, now_ms())
+            s.finish_suggest(&p, &result, now_ms())
         });
         (added.unwrap_or(0), vec![], result.err())
     });
@@ -150,8 +154,11 @@ pub(crate) fn review_view(state: State<'_, AppState>) -> Result<ReviewView, Stri
 }
 
 pub(crate) fn spawn_review(app: AppHandle, p: PendingReview) {
+    let caller = app.clone();
     spawn_job(app, Job::Review, p.path.clone(), move |state| {
-        let result = state.collector.review(&p.req, &today());
+        let result = tally(&caller, &p.path, Work::Review, true, |t| {
+            state.collector.review(&p.req, &today(), t)
+        });
         let added = with_same(state, &p.path, "검토를", |s| {
             s.add_review(&p, &result, now_ms())
         })
@@ -161,8 +168,11 @@ pub(crate) fn spawn_review(app: AppHandle, p: PendingReview) {
 }
 
 pub(crate) fn spawn_collect(app: AppHandle, p: Pending) {
+    let caller = app.clone();
     spawn_job(app, Job::Collect, p.path.clone(), move |state| {
-        let result = state.collector.run(&p, &today());
+        let result = tally(&caller, &p.path, Work::Collect, true, |t| {
+            state.collector.run(&p, &today(), t)
+        });
         let (mut got, due) = with_same(state, &p.path, "카드를", |s| {
             let got = s.add_gathered(&p, &result, now_ms())?;
             Ok((got, s.take_predicted_due()))

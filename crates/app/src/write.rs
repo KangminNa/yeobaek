@@ -188,7 +188,6 @@ impl Session {
         &mut self,
         m: &Making,
         result: &Result<Routed<Made>, BrainError>,
-        day: &str,
         at_ms: u64,
     ) -> Result<Preview, String> {
         match result {
@@ -227,7 +226,6 @@ impl Session {
                     })
                     .collect();
                 self.add_found(m, &who, &sources, at_ms)?;
-                self.count_usage(day, r, &r.answer.usage);
                 self.previews.insert(m.id, text.clone());
                 Ok(Preview {
                     id: m.id,
@@ -365,7 +363,7 @@ mod tests {
             )
             .unwrap();
         let r = p.make(&mk.req, &Pass, &mut NoUsage);
-        s.finish_make(&mk, &r, "2026-12-19", at + 1).unwrap()
+        s.finish_make(&mk, &r, at + 1).unwrap()
     }
 
     /// 찾아 쓰기에는 맥락으로 보낸 카드의 자료를 확인할 구절과 함께 넘긴다. 카드를 빼면 넘기지 않는다
@@ -501,7 +499,6 @@ mod tests {
         assert_eq!(s.tracker.doc(), DOC, "미리보기는 본문에 들어가지 않는다");
         assert_eq!(s.store().event_count(kind::MAKE).unwrap(), 1);
         assert_eq!(s.store().event_count(kind::MADE).unwrap(), 1);
-        assert_eq!(s.store().usage_on("2026-12-19").unwrap()[0].2.input, 10);
 
         // 넣기: 문단으로(빈 줄 + 글). 문단 완성 신호가 나오지 않는다
         let end = u16len(DOC);

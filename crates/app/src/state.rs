@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use tauri::{AppHandle, Manager, State};
 use yeobaek_brain::config::{self, Config};
 use yeobaek_brain::keys::KeyStore;
-use yeobaek_brain::proxy::{Models, NoUsage, Proxy, Role, Routed};
+use yeobaek_brain::proxy::{Models, NoUsage, Proxy, Role, Routed, UsageSink};
 use yeobaek_brain::scholar::Checker;
 use yeobaek_brain::{AskRequest, BrainError, Made, MakeRequest};
 use yeobaek_library::{Index, Library};
@@ -95,7 +95,7 @@ pub(crate) fn guarded<C, T>(
 }
 
 /// 역할 하나의 두뇌(대화, 써줘, 추천). 역할마다 따로 둔다(수집이나 써줘가 오래 걸려도 대화는 기다리지 않게).
-/// 처음 부를 때 연결한다. 사용량은 답과 함께 글별 기록에 남기므로(`finish_ask`, `finish_make`) 여기서는 버린다
+/// 처음 부를 때 연결한다. 사용량은 부르는 쪽이 준 곳에 알린다([`crate::spent`])
 pub(crate) struct Lane {
     role: Role,
     /// 모델과 몇 번째 설정인가(키만 바뀌어도 는다)
@@ -153,27 +153,33 @@ impl Lane {
         guarded(&mut guard, |c| f(&mut c.0))
     }
 
-    pub(crate) fn ask(&self, req: &AskRequest) -> Result<Routed, BrainError> {
-        self.with(|p| p.ask(req, &mut NoUsage))
+    pub(crate) fn ask(
+        &self,
+        req: &AskRequest,
+        sink: &mut dyn UsageSink,
+    ) -> Result<Routed, BrainError> {
+        self.with(|p| p.ask(req, sink))
     }
 
     /// 글만 읽기(11-2). 대화 두뇌로 본문만 보낸다
     pub(crate) fn read(
         &self,
         req: &yeobaek_brain::reading::ReadRequest,
+        sink: &mut dyn UsageSink,
     ) -> Result<Routed<yeobaek_brain::reading::Reading>, BrainError> {
-        self.with(|p| p.read(req, &mut NoUsage))
+        self.with(|p| p.read(req, sink))
     }
 
     /// 쓸거리 추천과 다시 쓰기(사용자가 눌렀을 때)
     pub(crate) fn suggest(
         &self,
         req: &yeobaek_brain::suggest::SuggestRequest,
+        sink: &mut dyn UsageSink,
     ) -> Result<Routed<yeobaek_brain::suggest::Suggestions>, BrainError> {
-        self.with(|p| p.suggest(req, false, &mut NoUsage))
+        self.with(|p| p.suggest(req, false, sink))
     }
 
-    /// 말로 자료원 관리. 제안만 받는다
+    /// 말로 자료원 관리. 제안만 받는다. 어느 글의 일도 아니라 사용량은 답에만 싣는다
     pub(crate) fn manage(
         &self,
         req: &yeobaek_brain::manage::ManageRequest,
@@ -182,17 +188,22 @@ impl Lane {
     }
 
     /// 찾아 쓰기의 출처는 링크를 열어 구절을 확인한다. 시험 두뇌(`mock/`)일 때만 이 컴퓨터 안쪽 주소를 연다
-    pub(crate) fn make(&self, req: &MakeRequest) -> Result<Routed<Made>, BrainError> {
+    pub(crate) fn make(
+        &self,
+        req: &MakeRequest,
+        sink: &mut dyn UsageSink,
+    ) -> Result<Routed<Made>, BrainError> {
         let check = Checker::standard(self.models()?.make.starts_with("mock/"))?;
-        self.with(|p| p.make(req, &check, &mut NoUsage))
+        self.with(|p| p.make(req, &check, sink))
     }
 
     /// 블록은 찾지 않는다. 근거 확인은 프록시 안([`yeobaek_brain::block::check`])에서 한다
     pub(crate) fn block(
         &self,
         req: &yeobaek_brain::block::BlockRequest,
+        sink: &mut dyn UsageSink,
     ) -> Result<Routed<yeobaek_brain::block::Checked>, BrainError> {
-        self.with(|p| p.block(req, &mut NoUsage))
+        self.with(|p| p.block(req, sink))
     }
 }
 
@@ -397,7 +408,7 @@ pub(crate) mod tests {
     #[test]
     fn new_settings_do_not_wait_for_a_running_call_and_apply_to_the_next() {
         let lane = Lane::new(Role::Make, &models("mock/old"));
-        assert_eq!(lane.suggest(&request()).unwrap().model, "old");
+        assert_eq!(lane.suggest(&request(), &mut NoUsage).unwrap().model, "old");
         changes_while_busy(
             |busy| {
                 lane.with(|_| {
@@ -408,7 +419,7 @@ pub(crate) mod tests {
             },
             || lane.reconfigure(&models("mock/new")),
         );
-        assert_eq!(lane.suggest(&request()).unwrap().model, "new");
+        assert_eq!(lane.suggest(&request(), &mut NoUsage).unwrap().model, "new");
     }
 
     /// 그만둔 부탁이 아직 돌고 있어도 다음 부탁은 바로 간다
@@ -423,8 +434,16 @@ pub(crate) mod tests {
                 })
                 .unwrap()
             },
-            || assert_eq!(lane.suggest(&request()).unwrap().model, "echo"),
+            || {
+                assert_eq!(
+                    lane.suggest(&request(), &mut NoUsage).unwrap().model,
+                    "echo"
+                )
+            },
         );
-        assert_eq!(lane.suggest(&request()).unwrap().model, "echo");
+        assert_eq!(
+            lane.suggest(&request(), &mut NoUsage).unwrap().model,
+            "echo"
+        );
     }
 }

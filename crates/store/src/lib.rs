@@ -82,6 +82,8 @@ pub mod kind {
     pub const CARD_OFF: &str = "card_off";
     /// 변환해 파일로 저장함(형식, 문장 수, 폴더)
     pub const CONVERTED: &str = "converted";
+    /// 두뇌를 한 번 불러 든 양: 쓰임, 저절로인지, 실패인지, 회사, 모델, 토큰([`super::Spent`])
+    pub const SPENT: &str = "spent";
 }
 
 const SCHEMA: &str = r#"
@@ -159,6 +161,7 @@ CREATE TABLE IF NOT EXISTS span_doc (
     text TEXT    NOT NULL
 );
 
+-- 하루 한도를 세는 표(auto-usage.db). 글의 기록에서는 이벤트(spent)에 남기기 전 판이 적은 것이다
 CREATE TABLE IF NOT EXISTS usage (
     day        TEXT    NOT NULL,
     brain      TEXT    NOT NULL,
@@ -247,6 +250,32 @@ pub struct UsageRow {
     pub output: u64,
     pub cache_read: u64,
     pub searches: u64,
+}
+
+/// 두뇌를 한 번 불러 든 양
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Spent {
+    /// 쓰임(`collect`, `chat` 등). 정하는 것은 부르는 쪽이다
+    pub job: String,
+    /// 사용자가 누르지 않았는데 저절로 부른 것
+    pub auto: bool,
+    pub failed: bool,
+    pub brain: String,
+    pub model: String,
+    pub usage: UsageRow,
+    /// 두뇌가 다른 모델에게 시킨 일에 든 입력 + 출력
+    pub helper: u64,
+}
+
+/// 쓰임마다 더한 것. `usage`의 입력에는 `helper`가 들어 있지 않다
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SpentRow {
+    pub job: String,
+    pub auto: bool,
+    pub calls: u64,
+    pub failed: u64,
+    pub usage: UsageRow,
+    pub helper: u64,
 }
 
 /// 목록에서 사라진 글을 들고 있는 기간(30일)
@@ -559,6 +588,75 @@ impl Store {
             ))
         })?;
         rows.collect()
+    }
+
+    /// 두뇌를 한 번 부른 것을 이벤트로 남긴다. 지울 수도 고칠 수도 없다
+    pub fn add_spent(&self, at_ms: u64, s: &Spent) -> Result<()> {
+        let u = &s.usage;
+        self.conn.execute(
+            "INSERT INTO events (at, kind, data) VALUES (?1, ?2, json_object(
+                 'job', ?3, 'auto', json(?4), 'failed', json(?5), 'brain', ?6, 'model', ?7,
+                 'input', ?8, 'output', ?9, 'cache_read', ?10, 'searches', ?11, 'helper', ?12))",
+            params![
+                at_ms as i64,
+                kind::SPENT,
+                s.job,
+                s.auto.to_string(),
+                s.failed.to_string(),
+                s.brain,
+                s.model,
+                u.input as i64,
+                u.output as i64,
+                u.cache_read as i64,
+                u.searches as i64,
+                s.helper as i64
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// 이 글에 든 것을 쓰임마다 더한다
+    pub fn spent(&self) -> Result<Vec<SpentRow>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT data ->> 'job', data ->> 'auto', count(*), sum(data ->> 'failed'),
+                    sum(data ->> 'input'), sum(data ->> 'output'), sum(data ->> 'cache_read'),
+                    sum(data ->> 'searches'), sum(data ->> 'helper')
+             FROM events WHERE kind = ?1 GROUP BY 1, 2 ORDER BY 1, 2",
+        )?;
+        let rows = stmt.query_map(params![kind::SPENT], |r| {
+            let n = |i: usize| r.get::<_, i64>(i).map(|v| v as u64);
+            Ok(SpentRow {
+                job: r.get(0)?,
+                auto: r.get(1)?,
+                calls: n(2)?,
+                failed: n(3)?,
+                usage: UsageRow {
+                    input: n(4)?,
+                    output: n(5)?,
+                    cache_read: n(6)?,
+                    searches: n(7)?,
+                },
+                helper: n(8)?,
+            })
+        })?;
+        rows.collect()
+    }
+
+    /// usage 표를 모두 더한 것. 글의 기록에서는 쓰임을 남기기 전 판이 적은 양이다
+    pub fn usage_total(&self) -> Result<UsageRow> {
+        self.conn.query_row(
+            "SELECT coalesce(sum(input), 0), coalesce(sum(output), 0),
+                    coalesce(sum(cache_read), 0), coalesce(sum(searches), 0) FROM usage",
+            [],
+            |r| {
+                Ok(UsageRow {
+                    input: r.get::<_, i64>(0)? as u64,
+                    output: r.get::<_, i64>(1)? as u64,
+                    cache_read: r.get::<_, i64>(2)? as u64,
+                    searches: r.get::<_, i64>(3)? as u64,
+                })
+            },
+        )
     }
 
     /// 자료원을 한 번 불렀다. `search`가 아니면 출처 확인
@@ -1568,6 +1666,51 @@ mod tests {
         assert_eq!(day[0].0, "anthropic");
         assert_eq!(day[0].2.input, 200);
         assert_eq!(day[0].2.searches, 2);
+    }
+
+    #[test]
+    fn what_was_spent_adds_up_per_job() {
+        let s = Store::open_in_memory().unwrap();
+        let one = |job: &str, auto, failed, input| Spent {
+            job: job.into(),
+            auto,
+            failed,
+            brain: "mock".into(),
+            model: "따옴표\" 이름".into(),
+            usage: UsageRow {
+                input,
+                output: 5,
+                cache_read: 7,
+                searches: 1,
+            },
+            helper: 100,
+        };
+        assert!(s.spent().unwrap().is_empty());
+        s.add_spent(1, &one("collect", true, false, 10)).unwrap();
+        s.add_spent(2, &one("collect", true, true, 20)).unwrap();
+        s.add_spent(3, &one("suggest", true, false, 1)).unwrap();
+        s.add_spent(4, &one("suggest", false, false, 2)).unwrap();
+        let rows = s.spent().unwrap();
+        let brief: Vec<_> = rows
+            .iter()
+            .map(|r| (r.job.as_str(), r.auto, r.calls, r.failed, r.usage.input))
+            .collect();
+        assert_eq!(
+            brief,
+            [
+                ("collect", true, 2, 1, 30),
+                ("suggest", false, 1, 0, 2),
+                ("suggest", true, 1, 0, 1)
+            ]
+        );
+        let c = &rows[0];
+        assert_eq!((c.usage.output, c.usage.cache_read), (10, 14));
+        assert_eq!((c.usage.searches, c.helper), (2, 200));
+        // 하루 한도의 표와는 따로다
+        assert_eq!(s.usage_total().unwrap(), UsageRow::default());
+        s.add_usage("d", "b", "m", &c.usage).unwrap();
+        s.add_usage("e", "b", "m", &c.usage).unwrap();
+        assert_eq!(s.usage_total().unwrap().input, 60);
     }
 
     #[test]

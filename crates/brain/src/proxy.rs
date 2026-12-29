@@ -261,7 +261,7 @@ impl Proxy {
 
 /// 두뇌를 부르고 든 양을 남긴다. 실패한 부름도 쓴 만큼 남긴다: 답을 버려도 하루 한도에서는 빠져야 한다.
 /// 사용량 기록이 실패해도 답은 돌려준다. 이미 돈을 낸 답을 버리지 않는다. 실패는 표준 오류로 알린다
-fn counted<T>(
+pub fn counted<T>(
     brain: &mut dyn Brain,
     sink: &mut dyn UsageSink,
     usage: impl FnOnce(&T) -> Usage,

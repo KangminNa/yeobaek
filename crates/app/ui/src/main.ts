@@ -39,6 +39,7 @@ import { recorder } from "./recorder";
 import { createReview } from "./review";
 import { configTrouble, createSetup } from "./setup";
 import { createSources } from "./sources";
+import { createSpent } from "./spent";
 import { createSuggest } from "./suggest";
 import { textOnly } from "./text-only";
 import { createWriter } from "./write";
@@ -173,6 +174,7 @@ const columns = createColumns(desk);
 const blocks = createBlocks(desk);
 const review = createReview(desk);
 const reading = createReading(desk);
+const spent = createSpent(desk);
 const cards = createCards(desk, showFound);
 const suggest = createSuggest(desk, cards.reveal);
 const chat = createChat(desk, () => (writer?.isOpen() ? writer.marks() : null));
@@ -431,10 +433,13 @@ async function openPath(path: string, before?: () => Promise<void>) {
     showFound(doc.cards, doc.predictions);
     purpose.show(doc.purpose);
     $("purpose-edit").hidden = false;
-    $("reading-section").hidden = false;
+    $("reading-section").hidden = $("spent-section").hidden = false;
+    $("spent-total").textContent = "";
+    $("spent").replaceChildren();
     suggest.clear();
     opening = false;
     shield();
+    void spent.refresh();
     await reading.refresh();
     await suggest.refresh();
     chat.load(doc.chat);
@@ -617,6 +622,8 @@ void backend
     showPending();
   })
   .catch(() => undefined);
+
+void backend.onSpent((path) => opened && path === docPath && void spent.refresh()).catch(() => undefined);
 
 writer = createWriter($("write"), {
   view,

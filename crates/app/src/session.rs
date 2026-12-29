@@ -1096,15 +1096,8 @@ pub(crate) struct NewCard<'a> {
     pub reason: &'a Value,
 }
 
-/// 답과 함께 온 사용량, 찾은 카드를 남기는 일. 역할마다(대화, 써줘, 블록, 읽기…) 같다
+/// 답과 함께 온 카드를 남기는 일. 역할마다(대화, 써줘, 블록, 읽기…) 같다
 impl Session {
-    /// 이 글에서 부른 만큼을 센다. 세지 못해도 받은 답은 버리지 않는다
-    pub(crate) fn count_usage<T>(&self, day: &str, r: &Routed<T>, u: &Usage) {
-        if let Err(e) = self.store.add_usage(day, &r.brain, &r.model, &usage_row(u)) {
-            eprintln!("사용량을 기록하지 못했습니다: {e}");
-        }
-    }
-
     /// 카드를 쌓고 번호를 돌려준다. `card_added` 기록은 부르는 쪽이 남긴다(어디서 왔는지가 다르다)
     pub(crate) fn add_card(&self, c: NewCard, at_ms: u64) -> Result<String, String> {
         let id = blake3::hash(c.seed.as_bytes()).to_hex()[..16].to_string();
@@ -1944,7 +1937,8 @@ pub(crate) mod tests {
             mock_config(&format!("mock/{base}")),
             Some(&dir.join("auto-usage.db")),
         );
-        let result = collector.run(&p, "2026-12-19");
+        let mut also = crate::spent::Tally::default();
+        let result = collector.run(&p, "2026-12-19", &mut also);
         let got = s.add_gathered(&p, &result, 11_000).unwrap();
         assert_eq!(got.added, 2);
         assert_eq!(got.dropped, [(DropKind::Known, 1), (DropKind::Unseen, 1)]);
@@ -1977,6 +1971,8 @@ pub(crate) mod tests {
         assert_eq!(s.store().event_count(kind::BLOCKED).unwrap(), 2);
         assert_eq!(s.store().event_count(kind::SAVE).unwrap(), 0);
         assert_eq!(collector.used_on("2026-12-19").searches, 1);
+        // 글마다 든 양을 세는 쪽에도 똑같이 알린다
+        assert_eq!(also.searches(), 1);
 
         // 치운 카드는 두뇌에 보내지 않고, 접어 둔 예측에서도 빠지고, 저절로 추천할 까닭이 되지 않는다
         let sends = |s: &Session| {
@@ -2105,7 +2101,7 @@ pub(crate) mod tests {
         let dir = temp_dir("stopped");
         let collector =
             crate::collect::Collector::new(mock_config("nowhere/x"), Some(&dir.join("u.db")));
-        let result = collector.run(&p, "2026-12-19");
+        let result = collector.run(&p, "2026-12-19", &mut yeobaek_brain::proxy::NoUsage);
         assert!(result.is_err());
         assert_eq!(
             s.add_gathered(&p, &result, 11_000).unwrap(),
@@ -2143,7 +2139,9 @@ pub(crate) mod tests {
         assert!(collector.start(Job::Collect));
         assert_eq!(collector.hold(Job::Review, day), None);
         assert_eq!(collector.hold(Job::Suggest, day), None);
-        collector.run(&p, day).unwrap();
+        collector
+            .run(&p, day, &mut yeobaek_brain::proxy::NoUsage)
+            .unwrap();
         // 하지만 수집이 도는 동안에도 하루 한도는 모두에게 걸린다
         for job in [Job::Review, Job::Suggest] {
             assert_eq!(collector.hold(job, day).as_deref(), Some("over_budget"));

@@ -13,7 +13,7 @@ use yeobaek_brain::proxy::{Proxy, UsageSink};
 use yeobaek_brain::{AskRequest, ContextPart, Usage};
 use yeobaek_core::guard::ItemKind;
 use yeobaek_library::{decode, root};
-use yeobaek_store::{Store, UsageRow, kind};
+use yeobaek_store::{Spent, Store, UsageRow, kind};
 
 pub struct Args {
     pub question: String,
@@ -110,21 +110,28 @@ fn ask(args: Args) -> Result<ExitCode, String> {
     Ok(ExitCode::SUCCESS)
 }
 
-/// 사용량을 글별 기록의 usage 표에 남긴다. 날짜는 사용자 시간대 기준
+/// 사용량을 글별 기록에 남긴다. 앱의 대화와 같은 쓰임이다
 struct StoreSink<'a> {
     store: &'a Store,
 }
 
 impl UsageSink for StoreSink<'_> {
     fn record(&mut self, brain: &str, model: &str, u: &Usage) -> Result<(), String> {
-        let row = UsageRow {
-            input: u.input,
-            output: u.output,
-            cache_read: u.cache_read,
-            searches: u.searches,
+        let spent = Spent {
+            job: "chat".into(),
+            brain: brain.into(),
+            model: model.into(),
+            usage: UsageRow {
+                input: u.input,
+                output: u.output,
+                cache_read: u.cache_read,
+                searches: u.searches,
+            },
+            helper: u.helper,
+            ..Default::default()
         };
         self.store
-            .add_usage(&today(), brain, model, &row)
+            .add_spent(now_ms(), &spent)
             .map_err(|e| e.to_string())
     }
 }
@@ -152,10 +159,6 @@ fn now_ms() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
-}
-
-pub fn today() -> String {
-    jiff::Zoned::now().date().to_string()
 }
 
 /// 글 폴더의 `목적.txt`. 없으면 빈 목적(비워둬도 시작된다)

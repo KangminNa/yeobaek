@@ -520,12 +520,11 @@ impl Session {
         Ok(out)
     }
 
-    /// 답을 기록하고 추천의 수를 준다. 실패도 남긴다. 저절로 한 것의 사용량은 하루 한도 쪽에 이미 세었으므로 `day`를 주지 않는다
+    /// 답을 기록하고 추천의 수를 준다. 실패도 남긴다.
     pub fn finish_suggest(
         &mut self,
         p: &PendingSuggest,
         result: &Result<Routed<Suggestions>, BrainError>,
-        day: Option<&str>,
         at_ms: u64,
     ) -> Result<usize, String> {
         let failed = |s: &Self, why: String| {
@@ -539,9 +538,6 @@ impl Session {
             Ok(r) => r,
             Err(e) => return failed(self, e.to_string()),
         };
-        if let Some(day) = day {
-            self.count_usage(day, r, &r.answer.usage);
-        }
         let usable = |s: &Suggestion| p.of.is_none() || !s.text.is_empty();
         if p.of.is_some() && !r.answer.items.iter().any(usable) {
             let mut dropped = r.answer.dropped.iter().map(|d| d.1);
@@ -779,7 +775,6 @@ mod tests {
         그해 여름 골목은 유난히 더웠다. 나무가 없어서 그랬을 것이다. 저녁이면 할머니들이 앉아 있던 평상도 함께 사라졌다.\n\n\
         구청은 뿌리가 보도블록을 들어 올려서 어쩔 수 없었다고 했다. 다른 방법은 없었을까 오래 생각했다.\n\n[[블록 1]]";
     const PURPOSE: &str = "# 목적\n\n## 한 문장으로\n\n도시의 큰 나무를 지키는 일은 더위를 견디는 가장 싼 방법이다\n\n## 다루지 않을 것\n\n\n";
-    const DAY: &str = "2026-12-23";
 
     fn open(text: &str, purpose: &str) -> Session {
         let mut s = Session::with_store(
@@ -834,7 +829,7 @@ mod tests {
         r: &Result<Routed<Suggestions>, BrainError>,
         at_ms: u64,
     ) -> SuggestView {
-        s.finish_suggest(p, r, Some(DAY), at_ms).unwrap();
+        s.finish_suggest(p, r, at_ms).unwrap();
         view(s)
     }
 
@@ -895,7 +890,6 @@ mod tests {
             .find(|b| b.range.is_some())
             .expect("문단 근거");
         assert_eq!(slice(&s, b.range.unwrap()), b.text);
-        assert_eq!(s.store.usage_on(DAY).unwrap().len(), 1);
 
         // 치운 것은 치웠다고 알린다. 되돌릴 수 있다
         let first = v.items[0].clone();
@@ -911,7 +905,7 @@ mod tests {
         // 다시 받을 때 이미 낸 것을 알리고, 같은 것이 오면 버린다. 남은 것이 없는 답은 보던 것을 밀어내지 않는다
         let p = s.begin_suggest(None, at(40), false).unwrap();
         assert!(p.req.already.contains(&last(&first).what));
-        assert_eq!(s.finish_suggest(&p, &answer(&p), None, 50).unwrap(), 0);
+        assert_eq!(s.finish_suggest(&p, &answer(&p), 50).unwrap(), 0);
         assert_eq!(view(&s), v);
 
         // 새 답이 오면 넣지 않은 앞의 것은 지난 추천이다
@@ -1067,7 +1061,7 @@ mod tests {
         let spot = (item.event, item.index, 1);
         let p = s.begin_rewrite(spot, "", None, at(200)).unwrap();
         assert_eq!(p.req.rewrite.as_ref().unwrap().text, new.text);
-        s.finish_suggest(&p, &Err(BrainError::Refused), None, 210)
+        s.finish_suggest(&p, &Err(BrainError::Refused), 210)
             .unwrap_err();
         let empty = Suggestion {
             what: new.what.clone(),
@@ -1076,7 +1070,7 @@ mod tests {
             text: String::new(),
             after: None,
         };
-        let e = s.finish_suggest(&p, &says(empty), None, 220).unwrap_err();
+        let e = s.finish_suggest(&p, &says(empty), 220).unwrap_err();
         assert!(e.contains("앞의 글은 그대로"), "{e}");
         assert_eq!(view(&s).items[0].versions, [old, new]);
         for gone in [(item.event, 9, 0), (item.event, item.index, 2)] {
@@ -1265,7 +1259,7 @@ mod tests {
         let items = receive(&mut s, None, 10).items;
         for k in 0..30 {
             let p = s.begin_suggest(None, at(100 + k), true).unwrap();
-            s.finish_suggest(&p, &Err(BrainError::Refused), None, 200 + k)
+            s.finish_suggest(&p, &Err(BrainError::Refused), 200 + k)
                 .unwrap_err();
         }
         assert_eq!(view(&s).items, items);
@@ -1426,8 +1420,7 @@ mod tests {
         let held = s.take_suggest(at(1), Some("over_budget".into())).unwrap();
         assert!(held.is_none(), "하루 한도");
         let p = s.take_suggest(at(1), None).unwrap().expect("처음");
-        s.finish_suggest(&p, &answer(&p), None, 2).unwrap();
-        assert!(s.store.usage_on(DAY).unwrap().is_empty());
+        s.finish_suggest(&p, &answer(&p), 2).unwrap();
 
         let later = SUGGEST_GAP_MS + 10;
         assert!(
@@ -1464,7 +1457,7 @@ mod tests {
         let mut s = open(BODY, PURPOSE);
         receive(&mut s, None, 15);
         let p = s.begin_suggest(None, at(30), false).unwrap();
-        s.finish_suggest(&p, &Err(BrainError::Refused), None, 40)
+        s.finish_suggest(&p, &Err(BrainError::Refused), 40)
             .unwrap_err();
         assert_eq!(view(&s).done.unwrap().at, 20);
 

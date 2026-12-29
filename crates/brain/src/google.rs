@@ -180,6 +180,7 @@ fn used(v: &Value) -> Usage {
         searches: v["candidates"][0]["groundingMetadata"]["webSearchQueries"]
             .as_array()
             .map_or(0, |a| a.len() as u64),
+        helper: 0,
     }
 }
 

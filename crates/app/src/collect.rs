@@ -104,8 +104,13 @@ impl Collector {
     }
 
     /// 두뇌를 부르고 출처를 확인한다
-    pub fn run(&self, p: &Pending, day: &str) -> Result<Routed<Gathered>, BrainError> {
-        self.call(day, |proxy, sink| {
+    pub fn run(
+        &self,
+        p: &Pending,
+        day: &str,
+        also: &mut dyn UsageSink,
+    ) -> Result<Routed<Gathered>, BrainError> {
+        self.call(day, also, |proxy, sink| {
             let models = self.models()?;
             let check = Checker::standard(models.auto.starts_with("mock/"))?;
             proxy.collect(&p.packet, &p.draft, &check, sink)
@@ -113,8 +118,13 @@ impl Collector {
     }
 
     /// 검토(반박)
-    pub fn review(&self, req: &ReviewRequest, day: &str) -> Result<Routed<Judged>, BrainError> {
-        self.call(day, |proxy, sink| proxy.review(req, sink))
+    pub fn review(
+        &self,
+        req: &ReviewRequest,
+        day: &str,
+        also: &mut dyn UsageSink,
+    ) -> Result<Routed<Judged>, BrainError> {
+        self.call(day, also, |proxy, sink| proxy.review(req, sink))
     }
 
     /// 저절로 하는 쓸거리 추천
@@ -122,15 +132,17 @@ impl Collector {
         &self,
         req: &SuggestRequest,
         day: &str,
+        also: &mut dyn UsageSink,
     ) -> Result<Routed<Suggestions>, BrainError> {
-        self.call(day, |proxy, sink| proxy.suggest(req, true, sink))
+        self.call(day, also, |proxy, sink| proxy.suggest(req, true, sink))
     }
 
-    /// 자동 수집 두뇌를 부르고 하루 한도에 센다. 몇십 초 걸릴 수 있으니 세션 잠금 밖에서 부른다.
+    /// 자동 수집 두뇌를 부르고 하루 한도에 센다. `also`에도 똑같이 알린다(글마다 든 양). 몇십 초 걸릴 수 있으니 세션 잠금 밖에서 부른다.
     /// 다시 연결해야 하는 오류면 저절로 하는 일을 모두 멈추고, 앱 밖에서 풀릴 오류면 잠시 쉰다
     fn call<T>(
         &self,
         day: &str,
+        also: &mut dyn UsageSink,
         f: impl FnOnce(&mut Proxy, &mut dyn UsageSink) -> Result<T, BrainError>,
     ) -> Result<T, BrainError> {
         let mut guard = self.connected()?;
@@ -138,6 +150,7 @@ impl Collector {
         let mut sink = DaySink {
             usage: &self.usage,
             day,
+            also,
         };
         let result = guarded(&mut guard, |(proxy, _)| f(proxy, &mut sink));
         // 부르는 사이에 키나 모델을 바꿨으면 앞 설정의 실패로 멈추지 않는다
@@ -204,6 +217,7 @@ impl Collector {
                     output: r.output,
                     cache_read: r.cache_read,
                     searches: r.searches,
+                    ..Default::default()
                 });
             }
         }
@@ -220,10 +234,12 @@ impl Collector {
 struct DaySink<'a> {
     usage: &'a Mutex<Option<Store>>,
     day: &'a str,
+    also: &'a mut dyn UsageSink,
 }
 
 impl UsageSink for DaySink<'_> {
     fn record(&mut self, brain: &str, model: &str, u: &Usage) -> Result<(), String> {
+        let _ = self.also.record(brain, model, u);
         let guard = self.usage.lock().map_err(|e| e.to_string())?;
         let store = guard.as_ref().ok_or("사용량 기록이 없습니다")?;
         store
@@ -234,6 +250,8 @@ impl UsageSink for DaySink<'_> {
 
 #[cfg(test)]
 mod tests {
+    use yeobaek_brain::proxy::NoUsage;
+
     use super::*;
     use crate::state::tests::{changes_while_busy, models, request};
 
@@ -246,10 +264,13 @@ mod tests {
         };
         let c = Collector::new(config("mock/old"), Some(&dir.join("usage.db")));
         let day = "2026-12-24";
-        assert_eq!(c.suggest(&request(), day).unwrap().model, "old");
+        assert_eq!(
+            c.suggest(&request(), day, &mut NoUsage).unwrap().model,
+            "old"
+        );
         changes_while_busy(
             |busy| {
-                let r = c.call(day, |_, _| {
+                let r = c.call(day, &mut NoUsage, |_, _| {
                     busy();
                     Err::<(), _>(BrainError::Unauthorized)
                 });
@@ -258,9 +279,14 @@ mod tests {
             || c.reconfigure(config("mock/new")),
         );
         assert_eq!(c.hold(Job::Suggest, day), None, "앞 키의 실패다");
-        assert_eq!(c.suggest(&request(), day).unwrap().model, "new");
+        assert_eq!(
+            c.suggest(&request(), day, &mut NoUsage).unwrap().model,
+            "new"
+        );
 
-        let r = c.call(day, |_, _| Err::<(), _>(BrainError::Unauthorized));
+        let r = c.call(day, &mut NoUsage, |_, _| {
+            Err::<(), _>(BrainError::Unauthorized)
+        });
         assert!(r.is_err());
         assert!(c.hold(Job::Suggest, day).unwrap().starts_with("stopped"));
         std::fs::remove_dir_all(dir).unwrap();
@@ -276,7 +302,7 @@ mod tests {
         let c = Collector::new(config(), Some(&dir.join("usage.db")));
         let day = "2026-12-25";
         let blocked = || Err::<(), _>(BrainError::Blocked("한도에 닿았습니다".into()));
-        assert!(c.call(day, |_, _| blocked()).is_err());
+        assert!(c.call(day, &mut NoUsage, |_, _| blocked()).is_err());
         for job in [Job::Collect, Job::Review, Job::Suggest] {
             assert_eq!(
                 c.hold(job, day).as_deref(),
@@ -288,10 +314,10 @@ mod tests {
         assert_eq!(c.hold(Job::Collect, day), None);
 
         // 설정을 고치면 기다리지 않는다. 부르는 사이에 고쳤으면 앞 설정의 실패로 쉬지 않는다
-        assert!(c.call(day, |_, _| blocked()).is_err());
+        assert!(c.call(day, &mut NoUsage, |_, _| blocked()).is_err());
         c.reconfigure(config());
         assert_eq!(c.hold(Job::Collect, day), None);
-        let r = c.call(day, |_, _| {
+        let r = c.call(day, &mut NoUsage, |_, _| {
             c.reconfigure(config());
             blocked()
         });
@@ -299,7 +325,7 @@ mod tests {
         assert_eq!(c.hold(Job::Collect, day), None);
 
         // 한 번만 실패한 것은 쉬지 않는다
-        let r = c.call(day, |_, _| {
+        let r = c.call(day, &mut NoUsage, |_, _| {
             Err::<(), _>(BrainError::Unavailable("붐빕니다".into()))
         });
         assert!(r.is_err());
@@ -316,10 +342,15 @@ mod tests {
         };
         let c = Collector::new(config, Some(&dir.join("usage.db")));
         let day = "2026-12-25";
-        let r = c.call(day, |_, _| -> Result<(), _> { panic!("시험 패닉") });
+        let r = c.call(day, &mut NoUsage, |_, _| -> Result<(), _> {
+            panic!("시험 패닉")
+        });
         assert!(matches!(r, Err(BrainError::Unavailable(_))), "{r:?}");
         assert_eq!(c.hold(Job::Collect, day), None, "멈추지 않는다");
-        assert_eq!(c.suggest(&request(), day).unwrap().model, "echo");
+        assert_eq!(
+            c.suggest(&request(), day, &mut NoUsage).unwrap().model,
+            "echo"
+        );
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

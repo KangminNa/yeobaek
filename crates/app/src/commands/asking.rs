@@ -6,7 +6,8 @@ use tauri::{AppHandle, State};
 use crate::commands::library::refresh_library;
 use crate::reading;
 use crate::session::{Session, now_ms};
-use crate::state::{AppState, aside, clock, today, with_same, with_session};
+use crate::spent::{SpentView, Work, tally};
+use crate::state::{AppState, aside, clock, with_same, with_session};
 use crate::suggest::PendingSuggest;
 use crate::talk::{ChatView, ContextItem, Turn};
 use crate::write::{MakeAsk, Preview};
@@ -29,6 +30,7 @@ pub(crate) async fn ask(
     exclude: Vec<String>,
     app: AppHandle,
 ) -> Result<Turn, String> {
+    let caller = app.clone();
     aside(app, move |state| {
         refresh_library(&state, cursor);
         let (asking, path) = with_session(&state, |s| {
@@ -37,9 +39,11 @@ pub(crate) async fn ask(
                 s.path().to_path_buf(),
             ))
         })?;
-        let result = state.chat.ask(&asking.req);
+        let result = tally(&caller, &path, Work::Chat, false, |t| {
+            state.chat.ask(&asking.req, t)
+        });
         with_same(&state, &path, "답을", |s| {
-            s.finish_ask(&asking, &result, &today(), now_ms())
+            s.finish_ask(&asking, &result, now_ms())
         })
     })
     .await
@@ -70,6 +74,7 @@ pub(crate) async fn make(
     research: bool,
     app: AppHandle,
 ) -> Result<Preview, String> {
+    let caller = app.clone();
     aside(app, move |state| {
         refresh_library(&state, cursor);
         let (making, path) = with_session(&state, |s| {
@@ -88,9 +93,11 @@ pub(crate) async fn make(
                 s.path().to_path_buf(),
             ))
         })?;
-        let result = state.writer.make(&making.req);
+        let result = tally(&caller, &path, Work::Make, false, |t| {
+            state.writer.make(&making.req, t)
+        });
         with_same(&state, &path, "미리보기를", |s| {
-            s.finish_make(&making, &result, &today(), now_ms())
+            s.finish_make(&making, &result, now_ms())
         })
     })
     .await
@@ -99,13 +106,16 @@ pub(crate) async fn make(
 /// 글만 읽기(11-2): 맥락 없는 모델이 본문만 읽는다. 사용자가 부를 때만
 #[tauri::command]
 pub(crate) async fn read_draft(app: AppHandle) -> Result<reading::ReadingView, String> {
+    let caller = app.clone();
     aside(app, move |state| {
         let (pending, path) = with_session(&state, |s| {
             Ok((s.begin_reading(now_ms())?, s.path().to_path_buf()))
         })?;
-        let result = state.chat.read(&pending.req);
+        let result = tally(&caller, &path, Work::Read, false, |t| {
+            state.chat.read(&pending.req, t)
+        });
         with_same(&state, &path, "읽기를", |s| {
-            s.finish_reading(&pending, &result, &today(), now_ms())
+            s.finish_reading(&pending, &result, now_ms())
         })
     })
     .await
@@ -146,12 +156,15 @@ async fn suggest_with(
     cursor: Option<usize>,
     begin: impl FnOnce(&mut Session) -> Result<PendingSuggest, String> + Send + 'static,
 ) -> Result<(), String> {
+    let caller = app.clone();
     aside(app, move |state| {
         refresh_library(&state, cursor);
         let pending = with_session(&state, begin)?;
-        let result = state.suggester.suggest(&pending.req);
+        let result = tally(&caller, &pending.path, Work::Suggest, false, |t| {
+            state.suggester.suggest(&pending.req, t)
+        });
         let count = with_same(&state, &pending.path, "추천을", |s| {
-            s.finish_suggest(&pending, &result, Some(&today()), now_ms())
+            s.finish_suggest(&pending, &result, now_ms())
         })?;
         match count {
             0 => Err("이번에는 쓸 만한 추천이 나오지 않았습니다".into()),
@@ -159,4 +172,10 @@ async fn suggest_with(
         }
     })
     .await
+}
+
+/// 정보 칸 "이 글에 든 토큰"
+#[tauri::command]
+pub(crate) fn spent_view(state: State<'_, AppState>) -> Result<SpentView, String> {
+    with_session(&state, |s| s.spent_view())
 }

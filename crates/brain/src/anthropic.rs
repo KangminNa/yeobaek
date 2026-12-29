@@ -647,6 +647,7 @@ fn usage(message: &Message) -> Usage {
             .as_ref()
             .map(|s| n(s.web_search_requests))
             .unwrap_or(0),
+        helper: 0,
     }
 }
 

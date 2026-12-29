@@ -150,7 +150,7 @@ pub enum Change {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(default)]
 pub struct Budget {
-    /// 입력 + 출력 토큰
+    /// 두뇌가 쓴 입력 + 출력 토큰. 다른 모델에게 시킨 검색·쪽 읽기([`Usage::helper`])는 세지 않는다
     pub auto_tokens_per_day: u64,
     pub auto_searches_per_day: u64,
 }
