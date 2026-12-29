@@ -2,7 +2,7 @@
 // 읽고 있지 않으면(맨 위이고 마우스도 안 움직였으면) 새 자료가 맨 위에 보인다.
 // Tauri 백엔드는 가짜다. 실행: ui에서 `npm run dev`를 띄운 뒤 `node e2e/hold.cjs [스크린샷 경로]`.
 const assert = require('assert');
-const { start, unfold } = require('./lib/app.cjs');
+const { start, unfold, more } = require('./lib/app.cjs');
 
 const card = (id) => ({
   id, kind: 'evidence', about: `자료 ${id}`, summary: `${id}의 요약입니다. 두 줄쯤 되는 글이라 카드마다 높이가 있습니다.`,
@@ -44,7 +44,7 @@ const view = (open) => ({ open, hits: 0, missed: 0, recent: [] });
   const top = (sel) => page.$eval(sel, (e) => (e.querySelector('p') ?? e).getBoundingClientRect().top);
   // 화면은 1px 단위로만 구른다
   const stays = async (sel, was, what) => assert.ok(Math.abs((await top(sel)) - was) <= 1, `${what}: ${was} → ${await top(sel)}`);
-  const scrolled = () => page.$eval('#panel', (e) => e.scrollTop);
+  const scrolled = () => page.$eval('#side', (e) => e.scrollTop);
 
   // 1) 읽고 있지 않으면 새 자료가 보인다
   await come(['a1', 'a2', 'a3', 'a4'], [guess(1, ['p1', 'p2'])]);
@@ -59,13 +59,15 @@ const view = (open) => ({ open, hits: 0, missed: 0, recent: [] });
   await stays('#cards [data-id="a0"]', first, '맨 위에서 읽던 카드');
   assert.ok((await scrolled()) > 0);
 
-  // 3) 굴려서 읽던 카드도 제자리고, 고른 글도 그대로다
+  // 3) 굴려서 읽던 카드도 제자리고, 고른 글과 펴 둔 출처도 그대로다
+  await more(page);
   await page.$eval('#cards [data-id="a2"]', (e) => { document.activeElement.blur(); e.scrollIntoView(); getSelection().selectAllChildren(e.querySelector('.url')); });
   await page.mouse.move(5, 5);
   const mid = await top('#cards [data-id="a2"]');
   await come(['n3', 'n2', 'n1', 'a0', 'a1', 'a2', 'a3', 'a4'], [guess(1, ['p1', 'p2'])]);
   await stays('#cards [data-id="a2"]', mid, '굴려서 읽던 카드');
   assert.strictEqual(await page.evaluate(() => getSelection().anchorNode.closest?.('.url') && getSelection().anchorNode.closest('.card').dataset.id), 'a2', '고른 글');
+  assert.ok(await page.isVisible('#cards [data-id="a2"] .url'), '펴 둔 출처');
 
   // 4) 펼친 예측: 같은 것이 와도, 자료가 늘어도 펼친 채다. 펼치지 않은 것은 접힌 채다
   await unfold(page, 'predict-section');
@@ -86,6 +88,7 @@ const view = (open) => ({ open, hits: 0, missed: 0, recent: [] });
   await stays('#cards [data-id="p2"]', p2, '옮겨 간 카드');
 
   // 6) 단추를 누르고 있는 사이에 오면 뗀 뒤에 그린다. 누른 것은 이루어진다
+  await more(page, '#cards [data-id="p2"]');
   const box = await (await page.$('#cards [data-id="p2"] .source-open')).boundingBox();
   await page.mouse.move(box.x + 5, box.y + 5);
   await page.mouse.down();
@@ -108,7 +111,7 @@ const view = (open) => ({ open, hits: 0, missed: 0, recent: [] });
   await unfold(page, 'predict-section'); // 다시 누르면 접힌다
   await unfold(page, 'library');
   await page.setViewportSize({ width: 1280, height: 230 }); // 카드는 보이지 않고 아래 묶음들만 보인다
-  await page.$eval('#panel', (p) => { document.activeElement.blur(); p.scrollTop = p.scrollHeight; });
+  await page.$eval('#side', (p) => { document.activeElement.blur(); p.scrollTop = p.scrollHeight; });
   await page.mouse.move(5, 5);
   const title = await top('#library summary');
   await come(['r1', ...many], []);

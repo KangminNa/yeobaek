@@ -2,7 +2,7 @@
 // 커서를 둔 적 없거나, 답을 기다리는 사이 본문이 바뀌었거나, 앱이 거절하면 본문은 그대로다.
 // 실행: ui에서 `npm run dev`를 띄운 뒤 `node e2e/cite.cjs [스크린샷 경로]`.
 const assert = require('assert');
-const { start } = require('./lib/app.cjs');
+const { start, more } = require('./lib/app.cjs');
 
 (async () => {
   const { browser, page } = await start({ height: 700 });
@@ -33,6 +33,8 @@ const { start } = require('./lib/app.cjs');
   const press = (i) => page.locator('#cards [data-id="a"] .source-cite').nth(i).click();
   const FIRST = '숲은 시원하다.\n\n길은 덥다.';
   assert.strictEqual(await page.$('#cards [data-id="f"] .source-cite'), null, '이 컴퓨터의 파일은 달지 않는다');
+
+  await more(page);
 
   // 1) 커서를 둔 적 없으면 묻지도 않는다
   await press(0);

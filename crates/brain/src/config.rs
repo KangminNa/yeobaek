@@ -18,7 +18,7 @@
 //! claude_code = true       # Claude Code 지난 대화 가져오기(기본 꺼짐). 켜 두면 앱을 열 때 새 대화를 더 가져온다
 //!
 //! [editor]                 # 쓰는 화면의 글씨. 내보낼 글꼴과는 따로다
-//! font = "sans"            # sans(시스템), serif(명조), mono(고정폭), 또는 글꼴 이름
+//! font = "sans"            # sans(Pretendard), serif(명조), mono(고정폭), 또는 글꼴 이름
 //! size = 17                # 글자 크기(px, 13~28)
 //! line_height = 1.9        # 줄 간격(1.2~2.6)
 //! width = 720              # 글 폭(px, 480~1200)

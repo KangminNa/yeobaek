@@ -3,7 +3,7 @@
 // Esc는 아무것도 만들지 않는다. 끌지 않고 "블록으로 넣기"로도 된다(커서가 있는 문단 뒤). 카드 글은 HTML이 아니다.
 // Tauri 백엔드는 가짜다. 실행: ui에서 `npm run dev`를 띄운 뒤 `node e2e/drop.cjs [스크린샷 경로]`.
 const assert = require('assert');
-const { start } = require('./lib/app.cjs');
+const { start, more } = require('./lib/app.cjs');
 
 const DOC = '첫 문단이다.\n\n둘째 문단이다.\n\n셋째 문단.';
 const NUMBERS = '가 도시는 2.1도, 나 도시는 1.4도 낮았다.';
@@ -112,6 +112,7 @@ const WORDS = '나무 그늘은 <b>걷는</b> 사람을 쉬게 한다.';
 
   // 5) 끌지 않고: 커서가 있는 문단(둘째) 뒤에 도표
   await page.click(line(2));
+  await more(page);
   await page.click('.card[data-card="c1"] .card-insert');
   await page.waitForSelector('.drop-menu');
   await page.click('.drop-menu button[data-kind="chart"]');
@@ -125,6 +126,7 @@ const WORDS = '나무 그늘은 <b>걷는</b> 사람을 쉬게 한다.';
     window.__fail = true;
   });
   await page.click(line(0));
+  await more(page);
   await page.click('.card[data-card="c1"] .card-insert');
   await page.click('.drop-menu button[data-kind="table"]');
   await page.waitForFunction(() => /숫자가 없어/.test(document.querySelector('.editor').textContent));

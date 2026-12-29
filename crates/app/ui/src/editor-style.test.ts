@@ -15,7 +15,7 @@ describe("editor-style", () => {
   });
 
   it("직접 적은 글꼴은 따옴표로 감싸고, CSS가 될 수 없는 이름은 버린다", () => {
-    expect(fontStack("Pretendard")).toMatch(/^"Pretendard", system-ui/);
+    expect(fontStack("Pretendard")).toMatch(/^"Pretendard", Pretendard, system-ui/);
     expect(fontStack("mono")).toMatch(/monospace$/);
     for (const bad of ['x"; color: red', "a;b", "url(x)", "}"]) {
       expect(fontStack(bad)).toBe(fontStack("sans"));

@@ -1,4 +1,4 @@
-// 옆 칸을 다시 그려도 읽던 것을 제자리에 둔다. 추천 칸과 정보 칸이 함께 쓴다.
+// 여백을 다시 그려도 읽던 것을 제자리에 둔다. 추천 글과 자료가 한 단에 있어 위의 추천이 길어져도 아래 자료를 지킨다.
 // WebKit에는 스크롤 고정(overflow-anchor)이 없어 직접 잰다.
 
 /** 자식을 `nodes`로 맞춘다. 제자리에 있는 것은 건드리지 않는다 */
@@ -23,17 +23,19 @@ export function hold(box: Element, at: Element | undefined, draw: () => void, ag
 
 const ITEMS = ".card, .prediction, .claim";
 
-/** 정보 칸에서 읽던 것: 보이는 맨 위의 카드(예측 안의 카드면 그 카드), 없으면 보이는 맨 위의 묶음 */
+/** 정보에서 읽던 것: 여백(`box`)에 보이는 맨 위의 카드(예측 안의 카드면 그 카드), 없으면 보이는 맨 위의 묶음.
+ * 그 위에 추천이나 대화가 보이면 없음: 그것을 읽는 중이고, 그 자리는 suggest.ts가 지킨다 */
 export function reading(box: Element): HTMLElement | undefined {
   const edge = box.getBoundingClientRect();
   const seen = (sel: string) =>
-    [...box.querySelectorAll<HTMLElement>(sel)].filter((e) => {
+    [...box.querySelectorAll<HTMLElement>(`#panel :is(${sel}), #suggest-panel :is(.suggestion, .turn)`)].filter((e) => {
       const r = e.getBoundingClientRect();
       // 접힌 묶음 속의 것은 보이지 않아도 자리가 있다고 나올 수 있다
       return !e.closest("details:not([open])") && e.getClientRects().length && r.bottom > edge.top && r.top < edge.bottom;
     });
   const items = seen(ITEMS);
-  return items.find((e) => !items.some((o) => o !== e && e.contains(o))) ?? seen("section")[0];
+  const first = items.find((e) => !items.some((o) => o !== e && e.contains(o))) ?? seen("section")[0];
+  return first?.closest("#panel") ? first : undefined;
 }
 
 /** 새로 그린 뒤의 같은 것. 예측이 맞아 "모은 것"으로 옮겨 간 카드도 따라간다 */

@@ -10,6 +10,7 @@
     "test": "vitest run",
     "e2e": "node scripts/e2e.mjs",
     "check": "node scripts/check.mjs",
+    "readme": "node scripts/readme.cjs",
     "app": "cd .. && tauri dev",
     "app:build": "cd .. && tauri build"
   },

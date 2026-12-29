@@ -2,7 +2,7 @@
 // 저장이 실패하면 저장된 값으로 되돌린다. 연결 확인이 실패하면 까닭과 "마지막 결과"를 다시 읽는다. 글은 HTML이 아니다. Esc로 닫는다.
 // Tauri 백엔드는 가짜다. 실행: ui에서 `npm run dev`를 띄운 뒤 `node e2e/sources.cjs [스크린샷 경로]`.
 const assert = require('assert');
-const { start } = require('./lib/app.cjs');
+const { start, menu } = require('./lib/app.cjs');
 
 (async () => {
   const { browser, page } = await start();
@@ -34,7 +34,7 @@ const { start } = require('./lib/app.cjs');
   const C = '[data-source=crossref]';
   const msg = (s, re) => page.waitForFunction(([s, re]) => new RegExp(re).test(document.querySelector(`${s} .setup-msg`).textContent), [s, re]);
 
-  await page.click('#sources-open');
+  await menu(page, '#sources-open');
   await page.waitForSelector(A);
   assert.strictEqual(await page.$('#sources img'), null, '글은 HTML이 아니다');
   assert.match(await page.textContent(`${A} .setup-state`), /오늘 찾기 3\/200번 · 출처 확인 5번 · 아직 부른 적 없음/);
@@ -94,7 +94,7 @@ const { start } = require('./lib/app.cjs');
 
   await page.keyboard.press('Escape');
   assert.strictEqual(await page.isVisible('#sources'), false);
-  assert.strictEqual(await page.evaluate(() => document.activeElement.id), 'sources-open');
+  assert.strictEqual(await page.evaluate(() => document.activeElement.id), 'menu-open');
   assert.strictEqual(await page.evaluate(() => window.__xss), undefined);
   await browser.close();
   console.log('ALL OK');

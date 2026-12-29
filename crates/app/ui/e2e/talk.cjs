@@ -2,7 +2,7 @@
 // 등록 제안은 직접 등록 칸을 채울 뿐이다. 닫은 뒤 늦게 온 답은 보이지 않는다. 모델의 글은 HTML이 아니다.
 // Tauri 백엔드는 가짜다. 실행: ui에서 `npm run dev`를 띄운 뒤 `node e2e/talk.cjs [스크린샷 경로]`.
 const assert = require('assert');
-const { start } = require('./lib/app.cjs');
+const { start, menu } = require('./lib/app.cjs');
 
 (async () => {
   const { browser, page } = await start({ height: 1300 });
@@ -40,7 +40,7 @@ const { start } = require('./lib/app.cjs');
   const said = (re) => page.waitForFunction((re) => new RegExp(re).test(document.querySelector('#source-talk .setup-msg').textContent), re);
   const ask = async (t) => { await page.fill(`${T} textarea`, t); await page.click(`${T} button[type=submit]`); };
 
-  await page.click('#sources-open');
+  await menu(page, '#sources-open');
   await page.waitForSelector('[data-source=my-2]');
   await ask('키는 1234');
   await said('보내지 않았습니다');
@@ -75,7 +75,7 @@ const { start } = require('./lib/app.cjs');
   await ask('느린 부탁');
   await page.keyboard.press('Escape');
   await page.waitForTimeout(600);
-  await page.click('#sources-open');
+  await menu(page, '#sources-open');
   assert.strictEqual(await page.textContent(`${T} .source-plan`), '');
   assert.strictEqual(await page.evaluate(() => window.__xss), undefined);
   await browser.close();

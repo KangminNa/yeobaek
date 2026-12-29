@@ -4,7 +4,7 @@
 // 고치지 않았으면 저장하지 않고 닫는다. 저장하지 못하면 묻는다: 취소면 닫지 않고(close_cancel) 글이 그대로 남는다.
 // Tauri 백엔드는 가짜다. 실행: ui에서 `npm run dev`를 띄운 뒤 `node e2e/close.cjs`.
 const assert = require('assert');
-const { start } = require('./lib/app.cjs');
+const { start, unfold } = require('./lib/app.cjs');
 
 (async () => {
   const { browser, page } = await start({ height: 800 });
@@ -96,6 +96,7 @@ const { start } = require('./lib/app.cjs');
   // 6) 목적 양식에 적던 것: 저장을 누르지 않고 닫아도 저장한다. 저장하는 사이에 더 적은 것도 저장한다
   const field = (name) => `textarea[data-field="${name}"]`;
   const purposes = () => page.evaluate(() => window.__calls.filter((c) => c.cmd === 'save_purpose').map((c) => Object.fromEntries(c.args.fields)));
+  await unfold(page, 'purpose-section');
   await page.click('#purpose-edit');
   await reset();
   await page.evaluate(() => window.__close());
@@ -114,9 +115,10 @@ const { start } = require('./lib/app.cjs');
   assert.strictEqual((await purposes())[1]['한 문장으로'], '그늘은 길을 바꾼다');
   assert.strictEqual((await purposes())[1]['계기'], '지난여름');
 
-  // 7) "고치기"를 다시 눌러도 적던 것이 남는다. ⌘S로도 저장하고 양식은 열려 있다. 취소하면 버린다
+  // 7) 양식이 열려 있는 동안 "고치기"는 숨는다. 다시 불려도 적던 것이 남는다. ⌘S로도 저장하고 양식은 열려 있다. 취소하면 버린다
   await page.fill(field('계기'), '올여름');
-  await page.click('#purpose-edit');
+  assert.strictEqual(await page.isVisible('#purpose-edit'), false);
+  await page.$eval('#purpose-edit', (b) => b.click());
   assert.strictEqual(await page.inputValue(field('계기')), '올여름');
   await reset();
   await page.press(field('계기'), 'Control+s');

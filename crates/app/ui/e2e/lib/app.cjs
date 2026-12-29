@@ -3,11 +3,11 @@
 // 이 폴더의 파일은 시험이 아니다(시험은 e2e/*.cjs).
 const { chromium } = require('playwright');
 
-async function start({ width = 1280, height = 900 } = {}) {
+async function start({ width = 1280, height = 900, scale = 1 } = {}) {
   const browser = await chromium.launch();
   // `npm run e2e`는 자기가 띄운 화면의 주소를 준다. 시험 하나만 node로 돌릴 때는 `npm run dev`의 주소
   const baseURL = process.env.YEOBAEK_UI ?? 'http://localhost:1420';
-  const page = await browser.newPage({ viewport: { width, height }, baseURL });
+  const page = await browser.newPage({ viewport: { width, height }, deviceScaleFactor: scale, baseURL });
   // 화면에서 난 오류는 확인을 다 지나도 실패로 친다
   page.on('pageerror', (e) => {
     console.error('PAGE ERROR', e.message);
@@ -77,7 +77,17 @@ function fake() {
   };
 }
 
-/** 정보 칸에 접힌 묶음을 편다(predict-section, library, reading-section, previous-section) */
+/** 여백에 접힌 묶음을 편다(now-section, purpose-section, predict-section, library, …) */
 const unfold = (page, id) => page.click(`#${id} .fold > summary`);
 
-module.exports = { start, unfold };
+/** 카드의 접어 둔 출처와 단추를 모두 편다 */
+const more = (page, at = '#cards') => page.$$eval(`${at} .more`, (l) => l.forEach((d) => { d.open = true; }));
+
+/** 메뉴를 열고 그 안의 단추를 누른다. 켜고 끄는 단추는 눌러도 메뉴가 열려 있으므로 닫아 둔다 */
+async function menu(page, id) {
+  if (await page.isHidden('#menu')) await page.click('#menu-open');
+  await page.click(id);
+  if (await page.$eval(id, (b) => b.matches('.switch'))) await page.click('#menu-open');
+}
+
+module.exports = { start, unfold, menu, more };

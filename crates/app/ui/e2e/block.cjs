@@ -106,6 +106,17 @@ const DOC = '서론. 처음 75.8%, 가운데 53.8%.\n\n[[블록 1]]\n\n끝.';
   assert.deepStrictEqual((await calls('set_block_version')).map((c) => c.args), [{ id: 1, version: 1 }]);
   assert.match(await page.textContent('.cm-block[data-id="1"] .blk-head'), /v1/);
   assert.strictEqual(await page.$$eval('.cm-block[data-id="1"] rect.bar', (r) => r.length), 2);
+  // 화면의 막대(header.bar)에 건 모양이 막대그래프에 걸리지 않는다: 막대는 모두 바닥(0)까지 닿고, 쓰는 동안에도 보인다
+  const chart = await page.$eval('.cm-block[data-id="1"] svg', (svg) => {
+    const quiet = document.body.classList.contains('quiet');
+    document.body.classList.add('quiet');
+    const base = svg.querySelector('.axis').getBoundingClientRect().top;
+    const gaps = [...svg.querySelectorAll('rect.bar')].map((r) => Math.round(Math.abs(r.getBoundingClientRect().bottom - base)));
+    const shown = getComputedStyle(svg).visibility;
+    document.body.classList.toggle('quiet', quiet);
+    return { gaps, shown };
+  });
+  assert.deepStrictEqual(chart, { gaps: [0, 0], shown: 'visible' });
 
   // 3) 캡션은 사용자가 쓴다
   await page.fill('#block .blk-caption-form input', '그림 1. 위치별 정확도');

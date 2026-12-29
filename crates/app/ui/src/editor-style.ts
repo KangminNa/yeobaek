@@ -13,14 +13,14 @@ export const EDITOR_LIMITS = {
 
 /** 고를 수 있는 글꼴: 이름이 아니라 묶음(설치된 글꼴을 차례로 찾는다) */
 export const FONT_PRESETS: Record<string, { label: string; stack: string }> = {
-  sans: { label: "시스템 글꼴", stack: 'system-ui, -apple-system, "Apple SD Gothic Neo", "Noto Sans KR", sans-serif' },
+  sans: { label: "Pretendard", stack: 'Pretendard, system-ui, -apple-system, "Apple SD Gothic Neo", "Noto Sans KR", sans-serif' },
   serif: { label: "명조", stack: '"AppleMyungjo", "Noto Serif KR", "Nanum Myeongjo", "Batang", serif' },
   mono: { label: "고정폭", stack: 'ui-monospace, "D2Coding", "SF Mono", Menlo, Consolas, monospace' },
 };
 
 const FONT_NAME = /^[\p{L}\p{N} _-]{1,60}$/u;
 
-/** 글꼴 값 → CSS font-family. 직접 적은 이름은 따옴표로 감싸고, 없으면 시스템 글꼴로 */
+/** 글꼴 값 → CSS font-family. 직접 적은 이름은 따옴표로 감싸고, 없으면 Pretendard로 */
 export function fontStack(font: string): string {
   const preset = FONT_PRESETS[font];
   if (preset) return preset.stack;

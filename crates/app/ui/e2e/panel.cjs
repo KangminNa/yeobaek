@@ -2,7 +2,7 @@
 // 목적 고치기(글 종류를 바꿔도 쓴 칸 유지, 종류와 칸 모양이 함께 저장, 직접 적기)도 본다. Tauri 백엔드는 가짜다.
 // 실행: ui에서 `npm run dev`를 띄운 뒤 `node e2e/panel.cjs [스크린샷 경로]`.
 const assert = require('assert');
-const { start } = require('./lib/app.cjs');
+const { start, unfold } = require('./lib/app.cjs');
 
 const LAYOUTS = {
   paper: ['글 종류', '누가 읽나', '읽고 나서 무엇을', '한 문장으로', '다루지 않을 것', '분량·마감·제출처', '아직 확신 없는 것', '연구 질문', '기여'],
@@ -70,10 +70,12 @@ const LAYOUTS = {
   // 2-1) 초점의 앞 낱말 셋으로 브라우저에서 검색한다. 누를 때만 간다
   const asked = () => page.evaluate(() => window.__calls.filter((c) => c.cmd === 'search_web').map((c) => c.args.words));
   assert.deepStrictEqual(await asked(), []);
+  await unfold(page, 'now-section');
   await page.click('#now .web-search');
   assert.deepStrictEqual(await asked(), ['모델 인코딩 위치']);
 
   // 3) 목적 고치기: 칸 채우기 → 소설로 바꿨다 논문으로 돌아와도 값 유지 → 저장. 종류 칸이 없던 예전 논문은 논문이 골라져 있다
+  await unfold(page, 'purpose-section');
   await page.click('#purpose-edit');
   const on = () => page.$$eval('[data-genre].on', (bs) => bs.map((b) => b.textContent));
   assert.deepStrictEqual(await page.$$eval('[data-genre]', (bs) => bs.map((b) => b.textContent)), ['논문', '블로그', '소설', '그 밖의 글']);

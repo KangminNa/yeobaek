@@ -339,7 +339,7 @@ export function sourceClick(target: EventTarget | null): { card: string; index: 
   return { card: card.dataset.id!, index: Number(open.dataset.index), address: open.textContent!, act: btn === open ? "open" : btn.matches(".source-copy") ? "copy" : "cite" };
 }
 
-function cardEl(c: Card): HTMLElement {
+function cardEl(c: Card, old?: HTMLElement): HTMLElement {
   const drop = droppable(c);
   const attrs: Record<string, string> = { class: "card", "data-id": c.id, "data-kind": c.kind };
   if (drop) {
@@ -353,22 +353,27 @@ function cardEl(c: Card): HTMLElement {
   return el(
     "li",
     attrs,
-    el("p", {}, el("span", { class: "kind" }, KIND_TEXT[c.kind] ?? c.kind), " ", el("strong", {}, c.about), el("span", { class: "fresh", hidden: "" }, "새것")),
+    el("p", {}, el("strong", {}, el("span", { class: "kind" }, `${KIND_TEXT[c.kind] ?? c.kind}: `), c.about), el("span", { class: "fresh", hidden: "" }, "새것")),
     el("p", {}, c.summary),
-    ...c.sources.map((s, i) =>
-      el(
-        "div",
-        { class: "source" },
-        s.quote ? el("blockquote", {}, s.quote) : null,
-        el("p", { class: "muted" }, s.title),
-        el("p", { class: "url" }, ...address(s.locator, i)),
-      ),
-    ),
     el(
-      "p",
-      { class: "card-actions" },
-      drop ? el("button", { type: "button", class: "link card-insert", title: "커서가 있는 문단 뒤에 표·도표·인용 블록으로 넣습니다" }, "블록으로 넣기") : null,
-      el("button", { type: "button", class: "link card-dismiss", title: "AI에게 보내지 않고, 다시 모으지도 않습니다", "aria-label": `치우기: ${c.about}` }, "치우기"),
+      "details",
+      { class: "more", ...(old?.querySelector(":scope > .more[open]") ? { open: "" } : {}) },
+      el("summary", {}, el("span", { class: "source-name" }, c.sources[0]?.title ?? "출처"), c.sources.length > 1 ? ` 외 ${c.sources.length - 1}` : null),
+      ...c.sources.map((s, i) =>
+        el(
+          "div",
+          { class: "source" },
+          s.quote ? el("blockquote", {}, s.quote) : null,
+          c.sources.length > 1 ? el("p", {}, s.title) : null,
+          el("p", { class: "url" }, ...address(s.locator, i)),
+        ),
+      ),
+      el(
+        "p",
+        { class: "card-actions" },
+        drop ? el("button", { type: "button", class: "link card-insert", title: "커서가 있는 문단 뒤에 표·도표·인용 블록으로 넣습니다" }, "블록으로 넣기") : null,
+        el("button", { type: "button", class: "link card-dismiss", title: "AI에게 보내지 않고, 다시 모으지도 않습니다", "aria-label": `치우기: ${c.about}` }, "치우기"),
+      ),
     ),
   );
 }
@@ -613,10 +618,7 @@ const ITEM_TEXT: Record<ItemKind, string> = {
 /** 대화. 답은 항목 목록이다(본문 문장은 오지 않는다) */
 export function renderTurns(target: HTMLElement, turns: Turn[]) {
   if (turns.length === 0) {
-    target.replaceChildren(
-      el("p", { class: "muted" }, "물으면 아래 칸에 보이는 맥락만 함께 보냅니다. 답은 문장이 아니라 근거·빈틈·확인 항목으로 옵니다."),
-    );
-    return;
+    return target.replaceChildren();
   }
   target.replaceChildren(el("ol", { class: "turns" }, ...turns.map(turnEl)));
 }

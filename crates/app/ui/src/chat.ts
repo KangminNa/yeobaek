@@ -22,7 +22,7 @@ export function createChat(d: Desk, writerMarks: () => [number, number][] | null
   /** 그 물음을 보고 있나. 위의 추천을 읽는 중이면 답이 와도 내리지 않는다 */
   function atLastTurn(): boolean {
     const turn = lastTurn()?.getBoundingClientRect();
-    const seen = $("suggest-scroll").getBoundingClientRect();
+    const seen = $("side").getBoundingClientRect();
     return !!turn && turn.top < seen.bottom && turn.bottom > seen.top;
   }
 

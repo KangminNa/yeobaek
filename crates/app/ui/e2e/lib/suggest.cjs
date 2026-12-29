@@ -26,6 +26,8 @@ function fake({ TEXT, HERE, SHADE, CALL }) {
     ms: 150,
     /** 추천 칸을 다시 받는 데 걸리는 시간 */
     slow: 0,
+    /** 저장하지 못한다 */
+    full: false,
     /** 다음 부름은 이 까닭으로 실패한다 */
     fail: '',
     version,
@@ -98,6 +100,7 @@ function fake({ TEXT, HERE, SHADE, CALL }) {
       for (const e of args.edits) t.doc = t.doc.slice(0, e.pos) + e.inserted + t.doc.slice(e.pos + e.deleted.length);
       return { weight: 1, signals: 0, out_of_sync: false, now: args.idle ? now : null, cards: args.idle ? [card] : null, review: null };
     }
+    if (cmd === 'save_doc' && t.full) throw '저장하지 못했습니다: 디스크가 가득 찼습니다';
     if (cmd === 'open_doc') {
       t.doc = TEXT;
       return opened(args, { text: TEXT, cards: [card], purpose: { kind: 'essay', fields: [], version: 0, layouts: { paper: [], essay: [] } } });
@@ -126,9 +129,12 @@ async function openSuggest(size, setup) {
     /** `n`번째 추천(0부터) 안의 것 */
     of: (n, inside = '') => `#suggest > .suggestion:nth-child(${n + 1}) ${inside}`,
     open: (path = '/서재/글/첫 글/본문.txt') => page.evaluate((p) => window.yeobaek.openPath(p), path),
-    /** `n`번째 추천이 접혀 있으면 편다 */
+    /** `n`번째 추천이 접혀 있으면 "근거와 고칠 말"까지 편다 */
     async expand(n) {
-      if (!(await page.isVisible(at.of(n, '.suggest-why')))) await page.click(at.of(n, 'summary'));
+      for (const s of ['> details', '.more']) {
+        const open = await page.$eval(at.of(n), (li, s) => li.querySelector(`:scope ${s}`)?.open, s);
+        if (open === false) await page.click(at.of(n, `${s} > summary`));
+      }
     },
     /** 추천을 받아 그려질 때까지 기다린다 */
     async receive() {

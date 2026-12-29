@@ -11,14 +11,14 @@ const { openSuggest, TEXT, HERE, SHADE } = require('./lib/suggest.cjs');
   const text = (n) => page.textContent(of(n, '.suggest-text p[id]'));
   const note = (n) => page.textContent(of(n, '.suggest-note'));
   const turns = (n) => page.textContent(of(n, '.suggest-turns'));
-  const reads = (n, t) => page.waitForFunction(([s, t]) => document.querySelector(s)?.textContent === `AI${t}`, [of(n, '.suggest-text p[id]'), t]);
+  const reads = (n, t) => page.waitForFunction(([s, t]) => document.querySelector(s)?.textContent === t, [of(n, '.suggest-text p[id]'), t]);
   const act = (n, name) => of(n, `[data-act="${name}"]`);
   await receive();
 
   // 누르면 그 추천만 다시 쓴다. 기다리는 동안 지금 글이 보이고, 또 눌러도 한 번만 부른다
   await page.click(act(0, 'short'));
   assert.match(await note(0), /다시 쓰는 중/);
-  assert.strictEqual(await text(0), `AI${own}`);
+  assert.strictEqual(await text(0), own);
   assert.strictEqual(await page.getAttribute(act(0, 'other'), 'aria-disabled'), 'true');
   await page.click(act(0, 'other'), { force: true });
   await reads(0, '다시 쓴 글이다(더 짧게).');
@@ -27,7 +27,7 @@ const { openSuggest, TEXT, HERE, SHADE } = require('./lib/suggest.cjs');
   // 앞의 글로 돌아가 보고, 거기서 다르게
   assert.match(await turns(0), /앞의 글 2\/2 다음 글/);
   await page.click(act(0, 'older'));
-  assert.strictEqual(await text(0), `AI${own}`);
+  assert.strictEqual(await text(0), own);
   assert.match(await turns(0), /1\/2/);
   await page.click(act(0, 'other'));
   await reads(0, '다시 쓴 글이다(다르게).');
@@ -35,6 +35,7 @@ const { openSuggest, TEXT, HERE, SHADE } = require('./lib/suggest.cjs');
   if (process.argv[2]) await page.screenshot({ path: process.argv[2] });
 
   // 말로 고치기: 조합 중 Enter와 Shift+Enter는 보내지 않는다. 보내면 칸을 비우고 초점은 남는다
+  await expand(0);
   await page.click(act(0, 'ask'));
   await page.keyboard.type('할머니 이야기로');
   await page.evaluate((s) => document.querySelector(s).dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', isComposing: true, bubbles: true, cancelable: true })), act(0, 'ask'));
@@ -51,7 +52,7 @@ const { openSuggest, TEXT, HERE, SHADE } = require('./lib/suggest.cjs');
   await page.keyboard.type('더 담담하게');
   await page.keyboard.press('Enter');
   await page.waitForFunction((s) => /다시 쓰지 못했습니다: 답이 늦어/.test(document.querySelector(s).textContent), of(0, '.suggest-note'));
-  assert.strictEqual(await text(0), 'AI다시 쓴 글이다(할머니 이야기로).');
+  assert.strictEqual(await text(0), '다시 쓴 글이다(할머니 이야기로).');
   assert.strictEqual(await page.inputValue(act(0, 'ask')), '더 담담하게');
   await page.evaluate(() => { window.__t.fail = ''; });
 
@@ -76,7 +77,7 @@ const { openSuggest, TEXT, HERE, SHADE } = require('./lib/suggest.cjs');
   await page.click(act(0, 'older'));
   await page.click(act(0, 'older'));
   await page.click(act(0, 'older'));
-  assert.strictEqual(await text(0), `AI${own}`);
+  assert.strictEqual(await text(0), own);
   await page.click(act(0, 'insert'));
   await page.waitForFunction((t) => window.yeobaek.view.state.doc.toString() === t, `${TEXT.replace(HERE, `${HERE}\n\n${SHADE}`)} 이어 쓴다.`);
   assert.strictEqual((await calls('record_edits')).flatMap((c) => c.edits).find((e) => e.make)?.make ?? 100, 100);

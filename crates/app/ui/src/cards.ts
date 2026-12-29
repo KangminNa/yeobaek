@@ -7,6 +7,7 @@ import { renderCards } from "./panel";
 
 export function createCards(d: Desk, show: (cards: backend.Card[], predictions: backend.PredictView) => void) {
   const panel = $("panel");
+  const side = $("side");
   const jump = $("cards-new");
   /** 이 글에서 그린 적 있는 카드. 글을 막 열었으면 없음 */
   let known: Set<string> | null = null;
@@ -28,7 +29,7 @@ export function createCards(d: Desk, show: (cards: backend.Card[], predictions: 
       for (const e of seen) if (e.isIntersecting) unseen.delete((e.target as HTMLElement).dataset.id!);
       count();
     },
-    { root: panel, rootMargin: "-40px 0px" },
+    { root: side, rootMargin: "-40px 0px" },
   );
 
   /** desk.paint 안에서 부른다 */
@@ -62,9 +63,9 @@ export function createCards(d: Desk, show: (cards: backend.Card[], predictions: 
       return d.notice(`${off ? "치우지" : "되돌리지"} 못했습니다: ${e}`);
     }
     const next = list.isConnected ? ((list.children[at] ?? list.lastElementChild) as HTMLElement | null) : null;
-    if (off && next && next.getBoundingClientRect().top < panel.getBoundingClientRect().top) next.scrollIntoView({ block: "start" });
+    if (off && next && next.getBoundingClientRect().top < side.getBoundingClientRect().top) next.scrollIntoView({ block: "start" });
     if (!focused || panel.contains(document.activeElement)) return;
-    const to = next?.querySelector<HTMLElement>(".card-dismiss, .card-back") ?? $("cards-off").querySelector<HTMLElement>("summary");
+    const to = next?.querySelector<HTMLElement>(".more[open] .card-dismiss, .more:not([open]) > summary, .card-back") ?? $("cards-off").querySelector<HTMLElement>("summary");
     (to?.getClientRects().length ? to : panel).focus({ preventScroll: true });
   }
 

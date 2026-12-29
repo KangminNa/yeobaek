@@ -2,7 +2,7 @@
 // 키는 등록하거나 닫으면 칸에서 사라진다. 지우기는 두 번 눌러야 한다. 받은 글은 HTML이 아니다.
 // Tauri 백엔드는 가짜다. 실행: ui에서 `npm run dev`를 띄운 뒤 `node e2e/register.cjs [스크린샷 경로]`.
 const assert = require('assert');
-const { start } = require('./lib/app.cjs');
+const { start, menu } = require('./lib/app.cjs');
 
 (async () => {
   const { browser, page } = await start({ height: 1500 });
@@ -46,7 +46,7 @@ const { start } = require('./lib/app.cjs');
   const load = () => page.click(`${N} button[type=submit]`);
   const save = page.locator(`${N} button.primary`);
 
-  await page.click('#sources-open');
+  await menu(page, '#sources-open');
   await page.waitForSelector('[data-source=arxiv]');
   assert.strictEqual(await save.count(), 0, '불러오기 전에는 등록할 수 없다');
   assert.strictEqual(await page.locator('[data-source=arxiv] button.link').count(), 0, '들어 있는 곳은 못 지운다');

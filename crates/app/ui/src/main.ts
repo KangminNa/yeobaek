@@ -1,4 +1,4 @@
-// 여백 화면: 왼쪽부터 내가 쓰는 칸(편집기), AI가 추천 글을 쓰는 칸(대화도 여기), 정보 칸. 여닫기는 columns.ts.
+// 여백 화면: 왼쪽은 내가 쓰는 글, 오른쪽은 여백 하나(위에 추천 글과 대화, 아래에 자료와 정보). 여백을 비우고 채우는 것은 margin.ts, 여닫기는 columns.ts.
 // 편집은 모아서 1초마다 앱에 보낸다. 4초 동안 입력이 없으면 "멈춤"을 알리고(지우던 구간이 닫힌다), 고친 글이면 저장한다.
 // 옆 칸은 타이핑 중에 바꾸지 않는다. 그리는 때는 셋이다: 글을 열 때, 입력이 멈췄을 때, 사용자가 옆 칸에서 무엇을 눌렀을 때.
 // 누른 것의 답이 쓰는 중에 오면 맡아 두었다가 멈추면 그린다(Desk.paint).
@@ -32,6 +32,8 @@ import { aiMake, type Edit } from "./input";
 import { createFolds } from "./folds";
 import { createLibrary } from "./library";
 import { collectResult, renderNow, renderPredictions, searchClick, sourceClick } from "./panel";
+import { createMargin } from "./margin";
+import { createMenu } from "./menu";
 import { createPast } from "./past";
 import { createPurpose } from "./purpose";
 import { createReading } from "./reading";
@@ -127,13 +129,16 @@ for (const type of ["pointerup", "pointercancel", "dragend", "pointermove"] as c
 /** 정보 칸을 읽는 중: 굴려 두었거나, 마지막으로 친 뒤에 그 칸에서 마우스를 움직였거나, 초점이 거기 있다 */
 let panelAt = 0;
 $("panel").addEventListener("pointermove", () => (panelAt = Date.now()), { passive: true });
-const readingPanel = () => $("panel").scrollTop > 0 || panelAt > lastTyped || $("panel").contains(document.activeElement);
+const readingPanel = () => $("side").scrollTop > 0 || panelAt > lastTyped || $("panel").contains(document.activeElement);
 
 function paintWaiting() {
-  if (waiting.size === 0 || writing() || pressing) return;
-  const box = $("panel");
+  if (writing()) return;
+  margin.wake();
+  if (waiting.size === 0 || pressing) return;
+  const box = $("side");
   const at = readingPanel() ? readingAt(box) : undefined;
   hold(box, at, paintAll, () => at && same(box, at));
+  margin.place();
 }
 function paintAll() {
   for (const [key, draw] of [...waiting]) {
@@ -170,7 +175,7 @@ const desk: Desk = {
   notice,
 };
 const past = createPast($("past") as HTMLDetailsElement, desk);
-const columns = createColumns(desk);
+const columns = createColumns(desk, () => margin.wake());
 const blocks = createBlocks(desk);
 const review = createReview(desk);
 const reading = createReading(desk);
@@ -186,8 +191,13 @@ let writer: ReturnType<typeof createWriter> | null = null;
 
 const view = new EditorView({
   parent: $("editor"),
-  state: newState("", "위의 새 글이나 열기를 눌러 글을 여세요."),
+  state: newState("", "메뉴에서 새 글을 만들거나 글을 여세요."),
 });
+
+const margin = createMargin(desk, suggest.anchor);
+// 제목은 본문과 함께 구른다. 높이는 글자 수에 따라 달라서 재어 본문을 그만큼 내린다(style.css의 --title)
+view.scrollDOM.append($("title"));
+new ResizeObserver(() => view.scrollDOM.style.setProperty("--title", `${$("title").offsetHeight}px`)).observe($("title"));
 
 /** `hint`는 본문이 비었을 때만 보인다 */
 function newState(doc: string, hint = "여기에 씁니다. 문장은 당신이 씁니다. 빈 줄에서 Space를 누르면 AI에게 부탁할 수 있습니다."): EditorState {
@@ -264,7 +274,10 @@ function newState(doc: string, hint = "여기에 씁니다. 문장은 당신이 
         }
         if (u.docChanged) {
           lastInput = Date.now();
-          if (u.transactions.some((tr) => tr.docChanged && tr.annotation(aiMake) === undefined)) lastTyped = lastInput;
+          if (u.transactions.some((tr) => tr.docChanged && tr.annotation(aiMake) === undefined)) {
+            lastTyped = lastInput;
+            if (view.hasFocus) margin.typed();
+          }
           idleSent = false;
           setDirty(true);
           writer?.map(u.changes);
@@ -564,6 +577,7 @@ async function beforeClose() {
 function setDirty(d: boolean) {
   if (d && !dirty) triedAt = Date.now();
   dirty = d;
+  $("saved").classList.toggle("failed", opened && d && saveFailed); // 쓰는 동안에도 보인다
   $("saved").textContent = !opened ? "" : !d ? "저장됨" : saveFailed ? "저장 못 함" : "고침";
 }
 
@@ -691,6 +705,14 @@ window.addEventListener("beforeunload", (e) => {
 });
 
 createFolds($("panel"));
+// 적는 칸은 적은 만큼 길어진다(style.css의 field-sizing). 모르는 WebKit에서는 재어 늘린다
+if (!CSS.supports("field-sizing", "content")) {
+  document.addEventListener("input", (e) => {
+    if (!(e.target instanceof HTMLTextAreaElement)) return;
+    e.target.style.height = "auto";
+    e.target.style.height = `${e.target.scrollHeight + 1}px`;
+  });
+}
 createLibrary($("library"), desk);
 
 /** 덮는 화면이 열려 있거나 글을 여는 동안 뒤의 화면에 글쇠와 초점이 가지 않게 막는다 */
@@ -721,13 +743,13 @@ const convert = createConvert($("convert"), {
   paper: purpose.paper,
   closed: () => {
     shield();
-    $("convert-open").focus();
+    $("menu-open").focus();
   },
 });
 $("convert-open").addEventListener("click", () => void convert.show());
 const sources = createSources($("sources"), () => {
   shield();
-  $("sources-open").focus();
+  $("menu-open").focus();
 });
 $("sources-open").addEventListener("click", () => void sources.show());
 $("settings").addEventListener("click", () => void showSetup());
@@ -739,7 +761,8 @@ async function showSetup() {
   }
 }
 
-// 새 글: 막대 안의 작은 칸에 제목을 적는다
+const menu = createMenu(() => view.focus());
+// 새 글: 메뉴 안의 작은 칸에 제목을 적는다
 const newForm = $("new-form") as HTMLFormElement;
 const newTitle = $("new-title") as HTMLInputElement;
 $("new").addEventListener("click", () => {
@@ -752,14 +775,11 @@ newForm.addEventListener("submit", async (e) => {
   try {
     const path = await backend.newDoc(newTitle.value);
     newTitle.value = "";
-    newForm.hidden = true;
+    menu.close();
     await openPath(path);
   } catch (err) {
     notice(String(err));
   }
-});
-newTitle.addEventListener("keydown", (e) => {
-  if (e.key === "Escape") newForm.hidden = true;
 });
 
 // 서재를 아직 고르지 않았으면 첫 실행 화면. 아니면 실행할 때 준 글, 없으면 서재에서 가장 최근 글을 연다

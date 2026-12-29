@@ -15,7 +15,7 @@ import { EditorView } from "@codemirror/view";
 import type { SuggestBasis, SuggestItem, SuggestVersion, SuggestView } from "./backend";
 import * as backend from "./backend";
 import { $, type Desk, MOD, cursor, jump } from "./desk";
-import { hold, sync } from "./hold";
+import { hold, reading, sync } from "./hold";
 import { aiMake } from "./input";
 import { el } from "./panel";
 import { TODO, placeText, splitSources } from "./place";
@@ -40,6 +40,8 @@ interface Ui {
   /** 사용자가 펴거나 접었다. 본문에 넣은 뒤에는 따로 센다(넣으면 접히고, 되돌리면 전처럼 보인다) */
   open?: boolean;
   openPlaced?: boolean;
+  /** "근거와 고칠 말"을 폈다 */
+  more?: boolean;
   /** 보고 있는 글(versions의 차례). 없으면 마지막 것 */
   at?: number;
   /** 다시 쓰는 중 */
@@ -179,13 +181,15 @@ export function createSuggest(d: Desk, reveal: (card: string) => boolean) {
 
   /** 위의 추천이 바뀌어도 읽던 것(추천이나 대화)은 제자리에 둔다 */
   function draw() {
-    const box = $("suggest-scroll");
+    const box = $("side");
     const edge = box.getBoundingClientRect().top;
     // 맨 위에 있으면 새 추천을 보인다. 다만 물음 칸에 있으면 읽던 답이 먼저다
     const keep = box.scrollTop > 0 || $("ask").contains(document.activeElement);
     const at = keep ? [...box.querySelectorAll(".suggestion, .turn")].find((e) => e.getBoundingClientRect().bottom > edge) : undefined;
     const key = (at as HTMLElement | undefined)?.dataset.key;
     const list = at?.parentElement;
+    const below = keep && !at ? reading(box) : undefined; // 아래의 자료를 읽는 중이다
+    if (below) return hold(box, below, drawAll, () => null);
     hold(box, at, drawAll, () => {
       // 지난 추천으로 간 것은 따라가지 않는다(새로 받은 것이 칸 밖에 남는다)
       const now = key ? box.querySelector(`[data-key="${key}"]`) : null;
@@ -257,27 +261,39 @@ export function createSuggest(d: Desk, reveal: (card: string) => boolean) {
     }
     const head = el("summary", { "data-act": "title" }, el("strong", { class: "suggest-what" }, v.what), s.placed ? el("span", { class: "suggest-placed" }, "본문에 넣음") : null);
     head.addEventListener("click", () => (u[s.placed ? "openPlaced" : "open"] = !(head.parentElement as HTMLDetailsElement).open));
-    const body: (HTMLElement | null)[] = [el("p", { class: "suggest-why" }, v.why)];
+    const why = el("p", { class: "suggest-why" }, v.why);
+    const body: (HTMLElement | null)[] = [];
+    const more: (HTMLElement | null)[] = [];
 
     if (v.text && !s.placed) {
-      const before = v.tail
+      const where = v.tail
         ? button("tail", "", () => void visit(key, (w) => w.after), { class: "suggest-tail", title: "이 문단 바로 뒤에 넣습니다. 누르면 그 문단으로 갑니다" })
         : el("p", { class: "suggest-tail" }, "커서가 있는 문단 뒤에 넣습니다(커서를 둔 적이 없으면 글 끝에)");
-      if (v.tail) before.append(el("span", { class: "tag" }, "내 글"), v.tail);
+      if (v.tail) where.append("넣을 자리: ", v.tail);
       const [own, sources] = splitSources(v.text);
       body.push(
         el(
           "div",
           { class: "suggest-text" },
-          before,
-          el("p", { id }, el("span", { class: "tag ai" }, "AI"), ...marked(own)),
+          el("p", { id }, ...marked(own)),
           sources ? el("p", { class: "suggest-sources" }, sources) : null,
         ),
       );
+      // 이어질 문단이 있으면 여백이 그 높이에서 시작한다. 없으면 어디에 들어가는지 늘 보인다
+      const here = button("here", "커서 문단 뒤에 넣기", () => void insert(key, true), { class: "link" });
+      if (v.tail) more.push(where, here);
+      else body.push(where);
     }
     const note = u.making ? "다시 쓰는 중… 계속 쓰셔도 됩니다." : u.failed ? `다시 쓰지 못했습니다: ${u.failed}` : "";
     if (!s.placed) body.push(note ? el("p", { class: "suggest-note" }, note) : null, turnsOf(key, s), actionsOf(key, v, id, button));
-    body.push(basisOf(key, v));
+    if (v.text) more.unshift(why, basisOf(key, v), s.placed ? null : askOf(key, v));
+    else body.push(why, basisOf(key, v));
+    if (more.length) {
+      const fold = el("details", { class: "more" }, el("summary", { "data-act": "more" }, s.placed ? "근거" : "근거와 고칠 말"), ...more) as HTMLDetailsElement;
+      fold.open = !!u.more;
+      fold.addEventListener("toggle", () => (u.more = fold.open));
+      body.push(fold);
+    }
     return el("li", { class: "suggestion", "data-key": key }, el("details", {}, head, ...body));
   }
 
@@ -305,10 +321,26 @@ export function createSuggest(d: Desk, reveal: (card: string) => boolean) {
     const u = stateOf(key);
     const off = button("off", "치우기", () => void dismiss(key, true), { class: "link", title: "다시 추천하지 않습니다", "aria-label": `치우기: ${v.what}` });
     if (!v.text) {
-      return el("div", { class: "suggest-actions" }, el("div", {}, button("write", "글로 써 보기", () => void rewrite(key, ""), {}, u.making), off));
+      return el("div", { class: "suggest-actions" }, button("write", "글로 써 보기", () => void rewrite(key, ""), { class: "primary" }, u.making), off);
     }
+    return el(
+      "div",
+      { class: "suggest-actions" },
+      button("insert", "본문에 넣기", () => void insert(key, false), {
+        class: "primary suggest-insert", "aria-describedby": id,
+        title: v.after ? `이 문단 뒤에 넣습니다: ${v.tail}` : "커서가 있는 문단 뒤에 넣습니다(커서를 둔 적이 없으면 글 끝에)",
+      }),
+      button("other", "다르게", () => void rewrite(key, ""), {}, u.making),
+      button("short", "더 짧게", () => void rewrite(key, "더 짧게"), {}, u.making),
+      off,
+    );
+  }
+
+  /** 고칠 말을 적는 칸 */
+  function askOf(key: string, v: SuggestVersion): HTMLElement {
+    const u = stateOf(key);
     const ask = el("textarea", {
-      class: "suggest-ask", rows: "2", "data-act": "ask", placeholder: "예: 더 담담하게", "aria-label": `어떻게 고칠지: ${v.what}`,
+      class: "suggest-ask", rows: "1", "data-act": "ask", placeholder: "어떻게 고칠까요? 예: 더 담담하게", "aria-label": `어떻게 고칠지: ${v.what}`,
     }) as HTMLTextAreaElement;
     ask.value = u.ask ?? "";
     ask.readOnly = !!u.making;
@@ -319,25 +351,7 @@ export function createSuggest(d: Desk, reveal: (card: string) => boolean) {
       e.preventDefault();
       if (ask.value.trim()) void rewrite(key, ask.value.trim());
     });
-    return el(
-      "div",
-      { class: "suggest-actions" },
-      el(
-        "div",
-        {},
-        button("insert", "본문에 넣기", () => void insert(key, false), { class: "suggest-insert", "aria-describedby": id }),
-        v.after ? button("here", "커서 문단 뒤에 넣기", () => void insert(key, true), { class: "link" }) : null,
-        off,
-      ),
-      el(
-        "div",
-        {},
-        el("span", { class: "muted" }, "고치기"),
-        button("other", "다르게", () => void rewrite(key, ""), { class: "chip" }, u.making),
-        button("short", "더 짧게", () => void rewrite(key, "더 짧게"), { class: "chip" }, u.making),
-        ask,
-      ),
-    );
+    return ask;
   }
 
   function basisOf(key: string, v: SuggestVersion): HTMLElement {
@@ -499,6 +513,11 @@ export function createSuggest(d: Desk, reveal: (card: string) => boolean) {
 
   return {
     refresh,
+    /** 보고 있는 첫 추천(`key`)이 이어질 문단의 자리. 여백이 그 높이에서 시작한다 */
+    anchor(): { key: string; at: number | null } | null {
+      const s = view?.items.find((s) => seen(s) && !s.placed);
+      return s ? { key: keyOf(s), at: s.versions[current(s)].after?.[0] ?? null } : null;
+    },
     /** 다른 글을 열었다 */
     clear() {
       view = null;

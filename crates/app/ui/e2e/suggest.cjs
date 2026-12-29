@@ -3,6 +3,7 @@
 // 저절로 온 추천은 쓰는 중에도, 보던 것이 남아 있을 때도 바꿔 끼우지 않는다. 실패하면 알리고 지난 추천을 둔다. 바깥 글은 HTML이 아니다.
 // Tauri 백엔드는 가짜다. 실행: ui에서 `npm run dev`를 띄운 뒤 `node e2e/suggest.cjs [스크린샷 경로]`.
 const assert = require('assert');
+const { menu } = require('./lib/app.cjs');
 const { openSuggest, TEXT, HERE, SHADE, CALL } = require('./lib/suggest.cjs');
 
 (async () => {
@@ -30,9 +31,10 @@ const { openSuggest, TEXT, HERE, SHADE, CALL } = require('./lib/suggest.cjs');
   assert.deepStrictEqual(await calls('suggest_now'), [{ cursor: null }]);
   assert.deepStrictEqual(await whats(), ['그늘과 기온 차이', '전화를 끊은 뒤', '평상의 이웃들']);
   assert.match(await status(), /^AI\(echo\)가 썼습니다/);
-  assert.deepStrictEqual(await page.$$eval('#suggest details', (l) => l.map((d) => d.open)), [true, false, false], '첫 추천만 펼친다');
+  assert.deepStrictEqual(await page.$$eval('#suggest > li > details', (l) => l.map((d) => d.open)), [true, false, false], '첫 추천만 펼친다');
   const shown = (await page.$$eval(of(0, '.suggest-text > *'), (l) => l.map((e) => e.textContent)));
-  assert.deepStrictEqual(shown, [`내 글${HERE}`, `AI${SHADE.split('\n\n')[0]}`, SHADE.split('\n\n')[1]]);
+  assert.deepStrictEqual(shown, [SHADE.split('\n\n')[0], SHADE.split('\n\n')[1]]);
+  assert.strictEqual(await page.textContent(of(0, '.more .suggest-tail')), `넣을 자리: ${HERE}`);
   assert.deepStrictEqual(await page.$$eval(of(0, 'b'), (l) => l.map((b) => b.textContent)), ['[평상에 앉아 있던 사람]'], '채울 곳은 굵게');
   assert.match(await page.textContent(of(0, '.suggest-basis')), /지금 문단 그해.*모은 자료 가로수와 기온: <img src=x/);
   assert.strictEqual(await page.$('#suggest img'), null);
@@ -60,7 +62,7 @@ const { openSuggest, TEXT, HERE, SHADE, CALL } = require('./lib/suggest.cjs');
   assert.strictEqual(await doc(), after(SHADE));
   await page.waitForFunction(() => /본문에 넣음/.test(document.querySelector('#suggest').textContent), null, { timeout: 8000 });
   assert.strictEqual(await page.isVisible(of(0, '.suggest-insert')), false);
-  assert.deepStrictEqual(await page.$$eval('#suggest details', (l) => l.map((d) => d.open)), [false, false, false], '다음 것을 저절로 펼치지 않는다');
+  assert.deepStrictEqual(await page.$$eval('#suggest > li > details', (l) => l.map((d) => d.open)), [false, false, false], '다음 것을 저절로 펼치지 않는다');
   await undo();
   assert.strictEqual(await doc(), `지난봄 ${TEXT}`);
   await page.waitForFunction(() => !/본문에 넣음/.test(document.querySelector('#suggest').textContent), null, { timeout: 8000 });
@@ -82,7 +84,7 @@ const { openSuggest, TEXT, HERE, SHADE, CALL } = require('./lib/suggest.cjs');
   await page.click(of(0, '.suggest-basis button'));
   // 그 문단 끝에 커서만 둔다: 이어 친 글이 문단을 지우지 않는다
   await page.waitForFunction((t) => { const { doc, selection: { main } } = window.yeobaek.view.state; return main.empty && main.head === doc.toString().indexOf(t) + t.length; }, HERE);
-  await page.click('#show-panel');
+  await menu(page, '#show-panel');
   assert.strictEqual(await page.isVisible('#panel'), false);
   await page.click(of(0, '.suggest-basis li:nth-child(2) button'));
   assert.ok(await page.isVisible('#panel .card.picked'));
@@ -142,6 +144,7 @@ const { openSuggest, TEXT, HERE, SHADE, CALL } = require('./lib/suggest.cjs');
 
   // 저절로 하는 일이 쉬면 까닭을 그 칸 옆에. 끄면 다음에 켤 때도 꺼져 있다
   await page.evaluate(() => { window.__t.resting = '오늘 저절로 쓸 몫을 다 써서 쉽니다.'; });
+  await page.click('#auto-section summary');
   await page.uncheck('#suggest-auto');
   await page.check('#suggest-auto');
   await page.waitForFunction(() => /다 써서 쉽니다/.test(document.querySelector('#suggest-rest').textContent));

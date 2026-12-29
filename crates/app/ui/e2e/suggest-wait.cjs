@@ -73,6 +73,7 @@ const cases = {
     page.on('dialog', (d) => d.accept()); // 저장하지 않은 내용
     await page.evaluate(() => window.yeobaek.openPath('/서재/글/첫 글/본문.txt'));
     await page.waitForFunction(() => document.querySelector('#suggest-go').ariaDisabled === 'true');
+    await page.click('#purpose-section summary');
     await page.click('#purpose-edit');
     await page.fill('#purpose textarea', '나무는 시설이다');
     await page.click('#purpose button[type=submit]');
@@ -91,9 +92,10 @@ const cases = {
     await page.waitForFunction((t) => window.yeobaek.view.state.doc.toString() === t, `${TEXT.replace(HERE, `${HERE}\n\n${SHADE}`)} 비가 왔다`);
   },
 
-  async '고칠 말을 적는 동안 그 추천을 옮기거나 갈지 않는다'({ page, status, of, receive, next, write, compose, drawn, kept, focus }) {
+  async '고칠 말을 적는 동안 그 추천을 옮기거나 갈지 않는다'({ page, expand, status, of, receive, next, write, compose, drawn, kept, focus }) {
     const ask = of(0, '[data-act=ask]');
     await receive();
+    await expand(0);
     await next('딴 추천');
     await page.evaluate(() => { window.__t.ms = 600; });
     await page.click('#suggest-go');
@@ -133,6 +135,9 @@ const cases = {
       await page.keyboard.type(' 쓴다.');
       await page.waitForTimeout(100);
     } while (await page.evaluate(() => window.__t.batches.length < 2));
+    // 쓰는 동안 여백은 비어 있다. 마우스를 움직여야 단추가 보인다
+    assert.strictEqual(await page.isVisible(of(0, '.suggest-insert')), false);
+    await page.mouse.move(at.x + 22, at.y + 9);
     await page.mouse.down();
     await page.waitForTimeout(1300);
     assert.deepStrictEqual(await whats(), FIRST);
@@ -194,7 +199,8 @@ const cases = {
     await page.keyboard.type('또 ');
     await page.click(of(1, 'summary'));
     await page.click(of(1, 'summary'));
-    const at = () => page.evaluate(() => [document.querySelector('#suggest-scroll').scrollTop, document.activeElement.closest('.suggestion')?.dataset.key]);
+    await page.$eval(of(1, 'summary'), (e) => e.scrollIntoView());
+    const at = () => page.evaluate(() => [document.querySelector('#side').scrollTop, document.activeElement.closest('.suggestion')?.dataset.key]);
     const was = await at();
     assert.ok(was[0] > 0 && was[1], JSON.stringify(was));
     await page.waitForTimeout(5200);

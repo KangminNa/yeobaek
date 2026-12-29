@@ -5,7 +5,7 @@
 // "설정"으로 다시 연다. 서재가 있으면 Esc로 닫는다. 글은 HTML이 아니다.
 // Tauri 백엔드는 가짜다. 실행: ui에서 `npm run dev`를 띄운 뒤 `node e2e/setup.cjs [스크린샷 경로]`.
 const assert = require('assert');
-const { start } = require('./lib/app.cjs');
+const { start, menu } = require('./lib/app.cjs');
 
 const KEY = 'sk-ant-api03-SECRETSECRET0123456789';
 const OPENAI = 'sk-proj-OPENSECRET0123456789abcdef';
@@ -266,7 +266,7 @@ const OPENAI = 'sk-proj-OPENSECRET0123456789abcdef';
   assert.strictEqual(st.line, `${20 * 2.2}px`);
   assert.match(st.font, /Myungjo|Serif/);
   assert.doesNotMatch(await page.evaluate(() => getComputedStyle(document.querySelector('.panel, #panel, aside') ?? document.body).fontFamily), /Myungjo/);
-  await page.click('#settings');
+  await menu(page, '#settings');
   await page.waitForSelector('#setup:not([hidden])');
   assert.strictEqual(await page.inputValue('.setup-type select'), 'serif');
   // 끌면 바로 보이고(저장 전), 손을 떼면 저장한다
@@ -301,19 +301,19 @@ const OPENAI = 'sk-proj-OPENSECRET0123456789abcdef';
   await page.keyboard.press('Escape');
 
   // 9) 설정으로 다시 열고 Esc로 닫는다. 새 글은 막대에서도 만든다
-  await page.click('#settings');
+  await menu(page, '#settings');
   await page.waitForSelector('#setup:not([hidden])');
   assert.strictEqual(await page.textContent('#setup-title'), '설정');
   await page.keyboard.press('Escape');
   assert.strictEqual(await page.isVisible('#setup'), false);
-  await page.click('#new');
+  await menu(page, '#new');
   await page.fill('#new-title', '둘째 글');
   await page.press('#new-title', 'Enter');
   await page.waitForFunction(() => document.querySelector('#title').textContent.includes('둘째 글'));
   assert.strictEqual(await page.isVisible('#new-form'), false);
 
   // 10) 키를 지우면 다시 알리고, 단추는 키가 없는 역할만 바꾼다(OpenAI로 고른 대화와 사진은 그대로)
-  await page.click('#settings');
+  await menu(page, '#settings');
   await page.waitForSelector('select[data-role=chat] option[value="openai/gpt-x"]', { state: 'attached' });
   await page.selectOption('select[data-role=chat]', 'openai/gpt-x');
   await page.waitForFunction(() => window.__calls.filter((c) => c.cmd === 'save_models').length === 3);
@@ -327,7 +327,7 @@ const OPENAI = 'sk-proj-OPENSECRET0123456789abcdef';
   assert.strictEqual(await page.isVisible('.setup-need button'), false, 'Claude Code가 없으면 단추도 없다');
   await page.keyboard.press('Escape');
   // Claude Code가 없으면 길은 키뿐이다. 한 번 펴 주고, 접으면 다시 펴지 않는다
-  await page.click('#settings');
+  await menu(page, '#settings');
   await page.waitForSelector(`${A} input[type=password]`);
   await page.click('.setup-keys > summary');
   await page.selectOption('select[data-role=chat]', 'openai/gpt-x');
@@ -335,7 +335,7 @@ const OPENAI = 'sk-proj-OPENSECRET0123456789abcdef';
   assert.strictEqual(await page.isVisible('.setup-key'), false);
   await page.keyboard.press('Escape');
   await page.evaluate(() => (window.__noCli = false));
-  await page.click('#settings');
+  await menu(page, '#settings');
   await page.waitForSelector('.setup-need button:not([hidden])');
   assert.match(await page.textContent('.setup-need'), /^자동 수집, 써줘에 고른/);
   await page.click('.setup-need button');
@@ -366,7 +366,7 @@ const OPENAI = 'sk-proj-OPENSECRET0123456789abcdef';
   assert.strictEqual(await page.isVisible('#setup'), false, '첫 실행 화면이 뜨지 않는다');
   assert.strictEqual((await calls('open_doc')).length, 1);
   assert.match(await page.textContent('#notice'), /다시 켜 주세요\.$/);
-  await page.click('#settings');
+  await menu(page, '#settings');
   await page.waitForSelector('#setup:not([hidden])');
   assert.strictEqual(await page.textContent('#setup-title'), '설정');
   assert.match(await page.textContent('#setup [role=alert]'), /쉼표를 넣지 않습니다/);

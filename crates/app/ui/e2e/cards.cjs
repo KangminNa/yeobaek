@@ -2,7 +2,7 @@
 // 멈춰 있을 때 오면 그때 그린다. 카드 글은 HTML로 해석되지 않고, 주소는 링크가 아니라 단추다(누르면 앱에 카드와 몇 번째인지만 보낸다. 복사도 된다). 실패 알림은 한 번만 보인다.
 // Tauri 백엔드는 가짜다. 실행: ui에서 `npm run dev`를 띄운 뒤 `node e2e/cards.cjs [스크린샷 경로]`.
 const assert = require('assert');
-const { start } = require('./lib/app.cjs');
+const { start, more } = require('./lib/app.cjs');
 
 const CARD = {
   id: 'c1',
@@ -71,6 +71,8 @@ const CARD = {
 
   // 2-1) 주소를 누르면 브라우저로 열어 달라고 한다. 화면은 그대로다. 못 열면 까닭을 알린다. 복사하면 주소가 담긴다
   const url = page.url();
+  assert.strictEqual(await page.isVisible('#cards .source-open'), false, '출처와 단추는 접혀 있다');
+  await page.click('#cards .more > summary');
   await page.click('#cards .source-open');
   assert.deepStrictEqual(await page.evaluate(() => window.__calls.filter((c) => c.cmd === 'open_source').map((c) => c.args)), [{ card: 'c1', index: 0 }]);
   assert.strictEqual(page.url(), url);

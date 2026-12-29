@@ -2,7 +2,7 @@
 // 서식째 복사는 HTML과 글을 함께 담는다. 누르기 전에는 저장하지 않는다. 문장이 달라졌으면 복사도 저장도 잠근다.
 // Tauri 백엔드는 가짜다. 실행: ui에서 `npm run dev`를 띄운 뒤 `node e2e/convert.cjs [스크린샷 경로]`.
 const assert = require('assert');
-const { start } = require('./lib/app.cjs');
+const { start, menu } = require('./lib/app.cjs');
 
 (async () => {
   const { browser, page } = await start({ height: 1100 });
@@ -34,13 +34,13 @@ const { start } = require('./lib/app.cjs');
   const audited = (re) => page.waitForFunction((re) => new RegExp(re).test(document.querySelector('.convert-audit').textContent), re);
   assert.ok(await page.isHidden('#convert-open'));
   await page.evaluate(() => window.yeobaek.openPath('/서재/글/나무 이야기/본문.txt'));
-  await page.waitForSelector('#convert-open:not([hidden])');
+  await page.waitForSelector('#convert-open:not([hidden])', { state: 'attached' });
   // 막대에는 제목, 어느 파일인지는 올려 보면
   assert.deepStrictEqual([await page.textContent('#title'), await page.getAttribute('#title', 'title')], ['나무 이야기?', '/서재/글/나무 이야기/본문.txt']);
   await page.click('.cm-content');
   await page.keyboard.press('Control+Home');
   await page.keyboard.type('x');
-  await page.click('#convert-open');
+  await menu(page, '#convert-open');
   await audited('문장 3개 확인 · 문장 변경 0곳');
 
   // 쓴 것을 먼저 보내고, 도표는 PNG로
@@ -134,7 +134,7 @@ const { start } = require('./lib/app.cjs');
   for (const [kind, genre, seen] of [['essay', '학위 논문', true], ['paper', null, true], ['paper', '블로그', false]]) {
     await page.evaluate((p) => { window.__purpose = p; }, { kind, fields: genre ? [['글 종류', genre]] : [], version: 1, layouts: { paper: [], essay: [] } });
     await page.evaluate((g) => window.yeobaek.openPath(`/서재/글/${g}/본문.txt`), genre ?? '옛 논문');
-    await page.click('#convert-open');
+    await menu(page, '#convert-open');
     await audited('문장 변경');
     assert.strictEqual(await page.isVisible('#convert input[value=ieee]'), seen, `${kind} ${genre}`);
     await page.keyboard.press('Escape');
