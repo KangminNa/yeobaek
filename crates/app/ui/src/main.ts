@@ -29,6 +29,7 @@ import { hold, reading as readingAt, same } from "./hold";
 import { applyEditor } from "./editor-style";
 import { finder, openFind } from "./find";
 import { aiMake, type Edit } from "./input";
+import { createFolds } from "./folds";
 import { createLibrary } from "./library";
 import { collectResult, renderNow, renderPredictions, searchClick, sourceClick } from "./panel";
 import { createPast } from "./past";
@@ -378,7 +379,11 @@ async function openPicked() {
 /** 모은 것과 곧 필요할 것. 읽는 동안에도 오므로 desk.paint로 그려 누르던 단추와 읽던 자리를 지킨다 */
 function showFound(found: backend.Card[] | null, predictions: backend.PredictView | null) {
   if (found) desk.paint("cards", () => cards.draw(found));
-  if (predictions) desk.paint("predictions", () => renderPredictions($("predictions"), $("predict-status"), predictions));
+  if (predictions)
+    desk.paint("predictions", () => {
+      $("predict-count").textContent = predictions.open.length ? ` ${predictions.open.length}` : "";
+      renderPredictions($("predictions"), $("predict-status"), predictions);
+    });
 }
 
 /** `before`는 지금 글을 저장한 뒤, 새로 열기 전에 한다. 넘어지면 지금 글을 그대로 둔다 */
@@ -678,6 +683,7 @@ window.addEventListener("beforeunload", (e) => {
   if (dirty || purpose.unsaved()) e.preventDefault();
 });
 
+createFolds($("panel"));
 createLibrary($("library"), desk);
 
 /** 덮는 화면이 열려 있거나 글을 여는 동안 뒤의 화면에 글쇠와 초점이 가지 않게 막는다 */
@@ -705,6 +711,7 @@ const convert = createConvert($("convert"), {
   },
   charts: blocks.charts,
   path: () => docPath,
+  paper: purpose.paper,
   closed: () => {
     shield();
     $("convert-open").focus();

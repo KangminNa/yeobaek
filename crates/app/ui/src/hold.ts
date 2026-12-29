@@ -29,7 +29,8 @@ export function reading(box: Element): HTMLElement | undefined {
   const seen = (sel: string) =>
     [...box.querySelectorAll<HTMLElement>(sel)].filter((e) => {
       const r = e.getBoundingClientRect();
-      return e.getClientRects().length && r.bottom > edge.top && r.top < edge.bottom;
+      // 접힌 묶음 속의 것은 보이지 않아도 자리가 있다고 나올 수 있다
+      return !e.closest("details:not([open])") && e.getClientRects().length && r.bottom > edge.top && r.top < edge.bottom;
     });
   const items = seen(ITEMS);
   return items.find((e) => !items.some((o) => o !== e && e.contains(o))) ?? seen("section")[0];

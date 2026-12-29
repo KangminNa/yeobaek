@@ -1,0 +1,19 @@
+// 정보 칸의 묶음 가운데 늘 볼 것이 아닌 것(곧 필요할 것, 서재, 글만 읽으면, 지난 세션)은 제목만 보이게 접어 둔다.
+// 편 것은 이 컴퓨터(localStorage)에 남아 다음에 열 때도 그대로다.
+
+const KEY = "yeobaek.folds";
+
+export function createFolds(panel: HTMLElement) {
+  const folds = [...panel.querySelectorAll<HTMLDetailsElement>("details.fold")];
+  const id = (f: HTMLDetailsElement) => f.closest("section")!.id;
+  let open: unknown = [];
+  try {
+    open = JSON.parse(localStorage.getItem(KEY) ?? "[]");
+  } catch {
+    // 읽지 못하면 모두 접는다
+  }
+  for (const f of folds) {
+    f.open = Array.isArray(open) && open.includes(id(f));
+    f.addEventListener("toggle", () => localStorage.setItem(KEY, JSON.stringify(folds.filter((o) => o.open).map(id))));
+  }
+}

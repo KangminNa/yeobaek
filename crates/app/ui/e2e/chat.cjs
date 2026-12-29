@@ -3,7 +3,7 @@
 // 물음·답 글은 HTML로 해석되지 않는다. 실패하면 물음을 칸에 남긴다.
 // Tauri 백엔드는 가짜다. 실행: ui에서 `npm run dev`를 띄운 뒤 `node e2e/chat.cjs [스크린샷 경로]`.
 const assert = require('assert');
-const { start } = require('./lib/app.cjs');
+const { start, unfold } = require('./lib/app.cjs');
 
 (async () => {
   const { browser, page } = await start();
@@ -46,6 +46,9 @@ const { start } = require('./lib/app.cjs');
   // 1) 다시 연 글: 지난 대화와 지난 세션이 이어진다
   assert.match(await page.textContent('#turns'), /지난번 물음[\s\S]*빈틈[\s\S]*지난번 답/);
   assert.strictEqual(await page.isVisible('#previous-section'), true);
+  assert.strictEqual(await page.isVisible('#previous dl'), false, '접혀 있다');
+  await unfold(page, 'previous-section');
+  assert.strictEqual(await page.isVisible('#previous dl'), true);
   const prev = await page.textContent('#previous');
   assert.match(prev, /412자 씀/);
   assert.match(prev, /인코딩 · 위치/);

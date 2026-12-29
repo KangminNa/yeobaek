@@ -23,7 +23,7 @@ const { start } = require('./lib/app.cjs');
           changes: ['블록을 그림 1개로'], blanks: ['<img src=y onerror="window.__xss=1">'], before: [], saved: a.save ? '/서재/글/나무 이야기/변환/블로그-HTML' : null,
         };
       }
-      if (cmd === 'open_doc') return opened(args, { title: '나무 이야기?', text: '본문\n[[블록 1]]', purpose: { kind: 'essay', fields: [], version: 0, layouts: { paper: [], essay: [] } }, blocks: [block] });
+      if (cmd === 'open_doc') return opened(args, { title: '나무 이야기?', text: '본문\n[[블록 1]]', purpose: window.__purpose ?? { kind: 'essay', fields: [], version: 0, layouts: { paper: [], essay: [] } }, blocks: [block] });
       if (cmd === 'record_edits') return { weight: 1, signals: 0, out_of_sync: false, now: null, cards: null, review: null };
       if (cmd === 'set_review') return { on: false, claims: [], waiting: 0 };
       return null;
@@ -99,6 +99,13 @@ const { start } = require('./lib/app.cjs');
     assert.strictEqual(await page.locator('#convert .convert-actions button:visible').count(), 1);
   }
 
+  // 목적이 논문이 아니면 학회 형식은 단추 뒤에 있다. 누르면 펴지고 초점이 남는다
+  assert.ok(await page.isHidden('#convert input[value=kcc]'));
+  await page.click('button:has-text("학회 형식 보기")');
+  assert.ok(await page.isVisible('#convert input[value=acm]'));
+  assert.ok(await page.isHidden('button:has-text("학회 형식 보기")'));
+  assert.strictEqual(await page.evaluate(() => document.activeElement.value), 'docx');
+
   // 학회 형식에서만 저자 칸이 보이고, 그 값이 간다
   assert.ok(await page.isHidden('.paper-form'));
   assert.strictEqual((await asks()).at(-1).paper, null);
@@ -122,6 +129,16 @@ const { start } = require('./lib/app.cjs');
   for (const b of ['서식째 복사', 'HTML 복사', '파일로 저장']) assert.ok(await page.isDisabled(`button:has-text("${b}")`), b);
   await page.keyboard.press('Escape');
   assert.ok(await page.isHidden('#convert'));
+
+  // 논문이면 처음부터 보인다. 직접 적은 종류도, 종류 칸이 없던 옛 논문도. 블로그는 칸 모양이 논문이었어도 아니다
+  for (const [kind, genre, seen] of [['essay', '학위 논문', true], ['paper', null, true], ['paper', '블로그', false]]) {
+    await page.evaluate((p) => { window.__purpose = p; }, { kind, fields: genre ? [['글 종류', genre]] : [], version: 1, layouts: { paper: [], essay: [] } });
+    await page.evaluate((g) => window.yeobaek.openPath(`/서재/글/${g}/본문.txt`), genre ?? '옛 논문');
+    await page.click('#convert-open');
+    await audited('문장 변경');
+    assert.strictEqual(await page.isVisible('#convert input[value=ieee]'), seen, `${kind} ${genre}`);
+    await page.keyboard.press('Escape');
+  }
   await browser.close();
   console.log('ALL OK');
 })().catch((e) => { console.error(e); process.exit(1); });

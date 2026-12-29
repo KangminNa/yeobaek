@@ -4,7 +4,7 @@
 // 읽힌 뒤 글이 바뀌면(멈출 때 reading_view) 알린다. 실패하면 알림을 띄우고 버튼을 되살린다.
 // Tauri 백엔드는 가짜다. 실행: ui에서 `npm run dev`를 띄운 뒤 `node e2e/reading.cjs [스크린샷 경로]`.
 const assert = require('assert');
-const { start } = require('./lib/app.cjs');
+const { start, unfold } = require('./lib/app.cjs');
 
 const TEXT = '긴 문맥을 받는 언어 모델은 앞부분 정보를 덜 쓴다. 이 글은 원인이 위치 인코딩에 있다고 본다.\n\n실험에서 위치 인코딩을 바꾸면 정확도가 올랐다.';
 const QUOTE = '원인이 위치 인코딩에 있다고';
@@ -61,6 +61,8 @@ const QUOTE = '원인이 위치 인코딩에 있다고';
 
   // 1) 짧은 글: 칸은 있고 버튼은 잠겨 있다
   await page.waitForSelector('#reading-section:not([hidden])');
+  assert.strictEqual(await page.isVisible('#reading-go'), false, '접혀 있다');
+  await unfold(page, 'reading-section');
   assert.strictEqual(await page.isDisabled('#reading-go'), true);
   assert.match(await page.textContent('#reading'), /200자 넘게 쓰면.*지금 120자/);
 

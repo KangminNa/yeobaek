@@ -13,6 +13,8 @@ interface Hooks {
   charts: () => backend.BlockView[];
   /** 지금 열린 글 */
   path: () => string;
+  /** 그 글의 목적이 논문인가 */
+  paper: () => boolean;
   closed: () => void;
 }
 
@@ -28,6 +30,17 @@ export function createConvert(root: HTMLElement, h: Hooks) {
     return { input, label: el("label", {}, input, ` ${name}`) };
   };
   const formats = [format("html", "블로그(HTML)"), format("markdown", "블로그(마크다운)"), format("pdf", "PDF"), format("docx", "Word"), format("kcc", "KCC"), format("ieee", "IEEE"), format("acm", "ACM")];
+  const PAPERS = ["kcc", "ieee", "acm"];
+  /** 학회 형식은 목적이 논문일 때만 보인다. 아니어도 이 단추로 편다 */
+  const more = el("button", { type: "button", class: "link" }, "학회 형식 보기(KCC, IEEE, ACM)") as HTMLButtonElement;
+  function offer(papers: boolean) {
+    more.hidden = papers;
+    for (const f of formats) if (PAPERS.includes(f.input.value)) f.label.hidden = !papers;
+  }
+  more.addEventListener("click", () => {
+    offer(true);
+    formats.find((f) => f.input.checked)!.input.focus(); // 누른 단추가 사라진다
+  });
   const audit = el("p", { class: "convert-audit", "aria-live": "polite" });
   const lists = el("div", { class: "convert-lists" });
   const frame = el("iframe", { class: "convert-preview", sandbox: "", title: "변환 미리보기" }) as HTMLIFrameElement;
@@ -49,7 +62,7 @@ export function createConvert(root: HTMLElement, h: Hooks) {
       el("h1", { id: "convert-title" }, "변환"),
       el("p", { class: "muted" }, "형식만 바꿉니다. 문장은 바꾸지 않고, 모델을 부르거나 밖으로 보내지 않습니다."),
       el("label", {}, "글 제목", title),
-      el("div", { class: "convert-formats", role: "radiogroup", "aria-label": "형식" }, ...formats.map((f) => f.label)),
+      el("div", { class: "convert-formats", role: "radiogroup", "aria-label": "형식" }, ...formats.map((f) => f.label), more),
       paper.root,
       audit,
       lists,
@@ -69,7 +82,6 @@ export function createConvert(root: HTMLElement, h: Hooks) {
   /** 화면의 칸이 어느 글의 것인가. 불러오기 전에는 없다: 앞 글의 저자를 새 글에 쓰지 않는다 */
   let loaded: string | null = null;
   let paperDirty = false;
-  const PAPERS = ["kcc", "ieee", "acm"];
   /** 학회 형식일 때만 저자 정보를 보낸다 */
   const info = () => (PAPERS.includes(chosen()) ? paper.value() : null);
   const chosen = () => formats.find((f) => f.input.checked)!.input.value as backend.ConvertFormat;
@@ -214,6 +226,7 @@ export function createConvert(root: HTMLElement, h: Hooks) {
       frame.srcdoc = "";
       holder.replaceChildren(frame);
       if (!formats.some((f) => f.input.checked)) formats[0].input.checked = true;
+      offer(h.paper() || PAPERS.includes(chosen()));
       lock();
       root.hidden = false;
       title.focus();

@@ -2,7 +2,7 @@
 // 덮는 화면이 열린 동안 뒤의 화면으로 초점이 가지 않는다, 앞 글의 "읽는 중"이 새 글에 남지 않는다.
 // 가짜 앱은 진짜처럼 열린 글의 경로와 부탁의 경로가 다르면 거절한다. 실행: `node e2e/switch.cjs`.
 const assert = require('assert');
-const { start } = require('./lib/app.cjs');
+const { start, unfold } = require('./lib/app.cjs');
 
 (async () => {
   const { browser, page } = await start();
@@ -65,6 +65,7 @@ const { start } = require('./lib/app.cjs');
 
   // 2) 변환: 앞 글의 저자를 새 글에 쓰지 않는다
   await page.click('#convert-open');
+  await page.click('button:has-text("학회 형식 보기")');
   await page.check('#convert input[value=kcc]');
   await page.waitForFunction(() => document.querySelector('.paper-author input').value === '나저자');
   // 고치자마자 다른 형식으로 바꾸고 닫아도 남는다
@@ -74,6 +75,7 @@ const { start } = require('./lib/app.cjs');
   await page.waitForTimeout(500);
   await check('막 고친 저자', async () => assert.strictEqual((await app()).paper['/나.txt'].authors[0].org, '나대학'));
   await page.click('#convert-open');
+  await page.click('button:has-text("학회 형식 보기")');
   await page.check('#convert input[value=kcc]');
   await page.waitForTimeout(500);
   await page.keyboard.press('Escape');
@@ -120,6 +122,7 @@ const { start } = require('./lib/app.cjs');
 
   // 4) 앞 글을 읽히는 중에 글을 바꿔도 새 글의 단추가 풀린다
   await hold('read_draft');
+  await unfold(page, 'reading-section');
   await page.click('#reading-go');
   await page.waitForFunction(() => window.__app.wait.read_draft?.length);
   await open('/가.txt');

@@ -3,7 +3,7 @@
 
 import * as backend from "./backend";
 import { $ } from "./desk";
-import { purposeForm, renderPurpose, type PurposeForm, type PurposeValue } from "./panel";
+import { GENRE, purposeForm, renderPurpose, type PurposeForm, type PurposeValue } from "./panel";
 
 export interface PurposeHandlers {
   /** 저장했다 */
@@ -75,5 +75,12 @@ export function createPurpose(h: PurposeHandlers) {
     box.querySelector("textarea")?.focus();
   }
 
-  return { show, edit, save, unsaved };
+  /** 논문의 목적인가. 고른 종류나 직접 적은 종류("학위 논문")로 본다. 그 칸이 생기기 전의 논문도 */
+  function paper(): boolean {
+    if (!view) return false;
+    const genre = view.fields.find(([k, t]) => k === GENRE && t.trim())?.[1];
+    return genre ? genre.includes("논문") : view.kind === "paper";
+  }
+
+  return { show, edit, save, unsaved, paper };
 }

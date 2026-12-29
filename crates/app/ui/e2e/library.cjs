@@ -4,7 +4,7 @@
 // 서재가 없으면 앱이 준 까닭을 그대로 보여준다.
 // Tauri 백엔드는 가짜다. 실행: ui에서 `npm run dev`를 띄운 뒤 `node e2e/library.cjs [스크린샷 경로]`.
 const assert = require('assert');
-const { start } = require('./lib/app.cjs');
+const { start, unfold } = require('./lib/app.cjs');
 
 (async () => {
   const { browser, page } = await start();
@@ -37,6 +37,10 @@ const { start } = require('./lib/app.cjs');
   });
 
   await page.goto('/');
+  // 0) 한 번도 펴지 않았어도 색인하지 못한 파일은 알린다
+  await page.evaluate(() => window.__emit('library-indexed', { read: 0, removed: 0, failed: ['깨진.pdf: 읽지 못함'] }));
+  await page.waitForSelector('#library-status >> text=읽지 못함 1');
+  await unfold(page, 'library');
   await page.waitForSelector('#library-search');
   const calls = (cmd) => page.evaluate((cmd) => window.__calls.filter((c) => c.cmd === cmd), cmd);
 
@@ -84,6 +88,17 @@ const { start } = require('./lib/app.cjs');
   await page.fill('#library-query', '아무거나');
   await page.press('#library-query', 'Enter');
   await page.waitForSelector('#library-hits .warn >> text=서재를 먼저 골라 주세요');
+
+  // 6) 접으면 찾기 칸은 숨고, 색인하지 못한 파일은 접은 채로도 알린다. 편 것은 다시 켜도 편 채다
+  await unfold(page, 'library');
+  assert.strictEqual(await page.isVisible('#library-query'), false);
+  await page.evaluate(() => window.__emit('library-indexed', { read: 0, removed: 0, failed: ['깨진.pdf: 읽지 못함'] }));
+  await page.waitForSelector('#library-status >> text=읽지 못함 1');
+  await unfold(page, 'library');
+  await page.waitForFunction(() => localStorage.getItem('yeobaek.folds') === '["library"]');
+  await page.reload();
+  await page.waitForSelector('#library-query');
+  assert.deepStrictEqual(await page.$$eval('.fold', (fs) => fs.filter((f) => f.open).map((f) => f.closest('section').id)), ['library']);
 
   // 다시 결과를 띄워 사진을 남긴다
   await page.evaluate(() => (window.__noLibrary = false));

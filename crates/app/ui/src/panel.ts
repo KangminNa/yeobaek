@@ -166,7 +166,7 @@ export function renderPurpose(target: HTMLElement, view: PurposeView) {
 }
 
 /** 목적의 "글 종류" 칸. 자료 모으기, 대화, 추천이 이 글을 그대로 읽는다(core/purpose.rs의 GENRE와 같은 이름) */
-const GENRE = "글 종류";
+export const GENRE = "글 종류";
 /** 고를 수 있는 종류와 칸 모양. 값이 빈 것은 직접 적는다 */
 const GENRES: [string, PurposeKind][] = [
   ["논문", "paper"],

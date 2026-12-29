@@ -76,4 +76,7 @@ function fake() {
   };
 }
 
-module.exports = { start };
+/** 정보 칸에 접힌 묶음을 편다(predict-section, library, reading-section, previous-section) */
+const unfold = (page, id) => page.click(`#${id} .fold > summary`);
+
+module.exports = { start, unfold };

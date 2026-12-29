@@ -49,6 +49,11 @@ export function createLibrary(root: HTMLElement, d: Pick<Desk, "notice" | "paint
   const add = root.querySelector<HTMLButtonElement>("#library-add")!;
   const status = root.querySelector<HTMLElement>("#library-status")!;
   const results = root.querySelector<HTMLElement>("#library-hits")!;
+  // 묶음을 접어 두어도 색인하지 못한 파일을 알린다
+  const fold = root.querySelector<HTMLDetailsElement>("details.fold")!;
+  const place = () => (fold.open ? add : fold).after(status);
+  fold.addEventListener("toggle", place);
+  place();
   let seq = 0;
   /** 뒤에서 끝난 일을 알린다. 본문을 쓰는 중이면 멈춘 뒤에 */
   const say = (text: string, failed: string[] = []) =>

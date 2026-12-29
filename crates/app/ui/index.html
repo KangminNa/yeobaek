@@ -75,11 +75,6 @@
             <div></div>
           </details>
         </section>
-        <section id="predict-section">
-          <h2>곧 필요할 것</h2>
-          <p id="predict-status" class="muted small"></p>
-          <div id="predictions"></div>
-        </section>
         <section id="review-section" hidden>
           <h2>반박</h2>
           <p id="review-status" class="muted small"></p>
@@ -89,23 +84,38 @@
           <h2>목적 <button id="purpose-edit" type="button" class="link" hidden>고치기</button></h2>
           <div id="purpose"></div>
         </section>
+        <section id="predict-section">
+          <details class="fold">
+            <summary><h2>곧 필요할 것<span id="predict-count"></span></h2></summary>
+            <p id="predict-status" class="muted small"></p>
+            <div id="predictions"></div>
+          </details>
+        </section>
         <section id="library">
-          <h2>서재 <button id="library-add" type="button" class="link">자료 넣기</button></h2>
-          <form id="library-search" class="library-search">
-            <input id="library-query" type="search" placeholder="서재에서 찾기 (자료, 내 글, 지난 대화)" aria-label="서재에서 찾기" />
-            <button type="submit">찾기</button>
-          </form>
-          <p id="library-status" class="muted small"></p>
-          <div id="library-hits"></div>
+          <details class="fold">
+            <summary><h2>서재</h2></summary>
+            <form id="library-search" class="library-search">
+              <input id="library-query" type="search" placeholder="서재에서 찾기 (자료, 내 글, 지난 대화)" aria-label="서재에서 찾기" />
+              <button type="submit">찾기</button>
+            </form>
+            <button id="library-add" type="button" class="link">자료 넣기</button>
+            <p id="library-status" class="muted small"></p>
+            <div id="library-hits"></div>
+          </details>
         </section>
         <section id="reading-section" hidden>
-          <h2>글만 읽으면 <button id="reading-go" type="button" class="link" title="목적도 대화도 모르는 모델에게 본문만 읽힙니다">읽혀 보기</button></h2>
-          <p id="reading-status" class="muted small"></p>
-          <div id="reading"></div>
+          <details class="fold">
+            <summary><h2>글만 읽으면</h2></summary>
+            <button id="reading-go" type="button" class="link" title="목적도 대화도 모르는 모델에게 본문만 읽힙니다">읽혀 보기</button>
+            <p id="reading-status" class="muted small"></p>
+            <div id="reading"></div>
+          </details>
         </section>
         <section id="previous-section" hidden>
-          <h2>지난 세션</h2>
-          <div id="previous"></div>
+          <details class="fold">
+            <summary><h2>지난 세션</h2></summary>
+            <div id="previous"></div>
+          </details>
         </section>
         <details id="past" hidden>
           <summary>지난 알림</summary>

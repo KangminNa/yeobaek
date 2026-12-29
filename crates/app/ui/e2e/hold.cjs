@@ -2,7 +2,7 @@
 // 읽고 있지 않으면(맨 위이고 마우스도 안 움직였으면) 새 자료가 맨 위에 보인다.
 // Tauri 백엔드는 가짜다. 실행: ui에서 `npm run dev`를 띄운 뒤 `node e2e/hold.cjs [스크린샷 경로]`.
 const assert = require('assert');
-const { start } = require('./lib/app.cjs');
+const { start, unfold } = require('./lib/app.cjs');
 
 const card = (id) => ({
   id, kind: 'evidence', about: `자료 ${id}`, summary: `${id}의 요약입니다. 두 줄쯤 되는 글이라 카드마다 높이가 있습니다.`,
@@ -41,7 +41,7 @@ const view = (open) => ({ open, hits: 0, missed: 0, recent: [] });
     await page.evaluate(([c, g]) => { window.__cards = c; window.__guesses = g; window.__emit('collected', { added: 1, error: null }); }, [cards.map(card), view(open)]);
     await page.waitForTimeout(150);
   };
-  const top = (sel) => page.$eval(sel, (e) => e.querySelector('p').getBoundingClientRect().top);
+  const top = (sel) => page.$eval(sel, (e) => (e.querySelector('p') ?? e).getBoundingClientRect().top);
   // 화면은 1px 단위로만 구른다
   const stays = async (sel, was, what) => assert.ok(Math.abs((await top(sel)) - was) <= 1, `${what}: ${was} → ${await top(sel)}`);
   const scrolled = () => page.$eval('#panel', (e) => e.scrollTop);
@@ -68,6 +68,7 @@ const view = (open) => ({ open, hits: 0, missed: 0, recent: [] });
   assert.strictEqual(await page.evaluate(() => getSelection().anchorNode.closest?.('.url') && getSelection().anchorNode.closest('.card').dataset.id), 'a2', '고른 글');
 
   // 4) 펼친 예측: 같은 것이 와도, 자료가 늘어도 펼친 채다. 펼치지 않은 것은 접힌 채다
+  await unfold(page, 'predict-section');
   await page.click('.prediction summary');
   const all = ['n3', 'n2', 'n1', 'a0', 'a1', 'a2', 'a3', 'a4'];
   const open = () => page.$$eval('.prediction', (ps) => ps.map((p) => !!p.querySelector('details').open));
@@ -99,6 +100,19 @@ const view = (open) => ({ open, hits: 0, missed: 0, recent: [] });
   await page.evaluate(() => window.yeobaek.flush(performance.now()));
   await page.waitForTimeout(200);
   assert.deepStrictEqual(await page.$$eval('#cards .card', (e) => e.map((x) => x.dataset.id)), ['late', 'z1']);
+
+  // 8) 펴 둔 예측까지 묶음째 접었다. 그 예측이 맞아 카드가 옮겨 가도, 보이지 않던 카드를 따라가지 않는다
+  const many = ['c1', 'c2', 'c3', 'c4', 'c5', 'c6', 'c7', 'c8'];
+  await come(many, [guess(9, ['r1'])]);
+  await page.click('.prediction summary');
+  await unfold(page, 'predict-section'); // 다시 누르면 접힌다
+  await unfold(page, 'library');
+  await page.setViewportSize({ width: 1280, height: 230 }); // 카드는 보이지 않고 아래 묶음들만 보인다
+  await page.$eval('#panel', (p) => { document.activeElement.blur(); p.scrollTop = p.scrollHeight; });
+  await page.mouse.move(5, 5);
+  const title = await top('#library summary');
+  await come(['r1', ...many], []);
+  await stays('#library summary', title, '접힌 채로 보던 자리');
 
   await browser.close();
   console.log('ALL OK');

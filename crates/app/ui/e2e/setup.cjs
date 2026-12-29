@@ -102,7 +102,7 @@ const OPENAI = 'sk-proj-OPENSECRET0123456789abcdef';
 
   // 1) 첫 실행: 제목, 키 칸에 초점, 서재 전에는 닫을 수 없다. 글은 열지 않는다
   assert.strictEqual(await page.textContent('#setup-title'), '여백 시작하기');
-  assert.strictEqual(await page.evaluate(() => document.activeElement.getAttribute('aria-label')), 'Anthropic API 키');
+  assert.strictEqual(await page.evaluate(() => document.activeElement.id), 'setup-title');
   assert.strictEqual(await page.isDisabled('.setup-foot button'), true);
   await page.keyboard.press('Escape');
   assert.strictEqual(await page.isVisible('#setup'), true, '서재 전에는 Esc로도 닫지 않는다');
@@ -117,6 +117,11 @@ const OPENAI = 'sk-proj-OPENSECRET0123456789abcdef';
   assert.match(await page.textContent('.setup-need'), /^대화, 자동 수집, 써줘에 고른 모델은 API 키가 없어/);
   const lack = 'Anthropic API 키가 없어 쓸 수 없습니다';
   assert.deepStrictEqual(await noKey(), [lack, lack, lack, ''], '고르지 않은 사진은 키가 필요 없다');
+
+  // 1-2) 키 칸은 접혀 있다. Claude Code가 있으면 저절로 펴지 않는다
+  assert.strictEqual(await page.isVisible('.setup-key'), false);
+  assert.strictEqual(await page.textContent('.setup-keys > summary'), '다른 AI 쓰기: API 키(Anthropic, OpenAI, Google)');
+  await page.click('.setup-keys > summary');
 
   // 2) 키: 틀린 꼴은 까닭을 보여준다. 입력칸은 보낼 때마다 비운다
   const A = '[data-provider=anthropic]';
@@ -313,9 +318,21 @@ const OPENAI = 'sk-proj-OPENSECRET0123456789abcdef';
   await page.selectOption('select[data-role=chat]', 'openai/gpt-x');
   await page.waitForFunction(() => window.__calls.filter((c) => c.cmd === 'save_models').length === 3);
   await page.evaluate(() => (window.__noCli = true));
+  // 키 칸은 열 때마다 접혀 있고, 어느 회사의 키가 있는지는 접은 채로 보인다
+  assert.strictEqual(await page.isVisible('.setup-key'), false);
+  assert.match(await page.textContent('.setup-keys > summary'), / · 키 있음: Anthropic, OpenAI$/);
+  await page.click('.setup-keys > summary');
   await page.click(`${A} >> text=키체인에서 지우기`);
   await page.waitForFunction(() => document.querySelector('.setup-need').textContent.includes('찾지 못했습니다'));
   assert.strictEqual(await page.isVisible('.setup-need button'), false, 'Claude Code가 없으면 단추도 없다');
+  await page.keyboard.press('Escape');
+  // Claude Code가 없으면 길은 키뿐이다. 한 번 펴 주고, 접으면 다시 펴지 않는다
+  await page.click('#settings');
+  await page.waitForSelector(`${A} input[type=password]`);
+  await page.click('.setup-keys > summary');
+  await page.selectOption('select[data-role=chat]', 'openai/gpt-x');
+  await page.waitForTimeout(200);
+  assert.strictEqual(await page.isVisible('.setup-key'), false);
   await page.keyboard.press('Escape');
   await page.evaluate(() => (window.__noCli = false));
   await page.click('#settings');
@@ -332,6 +349,7 @@ const OPENAI = 'sk-proj-OPENSECRET0123456789abcdef';
   assert.strictEqual(await page.inputValue('select[data-role=make]'), 'claude-code/default');
   assert.strictEqual(await page.evaluate(() => document.activeElement.dataset.role), 'chat', '초점을 잃지 않는다');
   // 사진은 Claude Code로 바꿀 수 없다: 그 줄에만 말하고 단추로 건드리지 않는다
+  await page.click('.setup-keys > summary');
   await page.click(`${O} >> text=키체인에서 지우기`);
   await page.waitForFunction(() => /^대화에 고른/.test(document.querySelector('.setup-need').textContent));
   assert.match((await noKey())[3], /^OpenAI API 키가 없어/);

@@ -4,7 +4,7 @@
 // 검색 단추는 누를 때만, 보이는 낱말만 앱에 넘긴다.
 // Tauri 백엔드는 가짜다. 실행: ui에서 `npm run dev`를 띄운 뒤 `node e2e/predict.cjs [스크린샷 경로]`.
 const assert = require('assert');
-const { start } = require('./lib/app.cjs');
+const { start, unfold } = require('./lib/app.cjs');
 
 const CARD = {
   id: 'c9',
@@ -46,6 +46,11 @@ const CARD = {
   await page.evaluate(() => window.yeobaek.openPath('/서재/글/첫 글/본문.txt'));
   const calls = (cmd) => page.evaluate((cmd) => window.__calls.filter((c) => c.cmd === cmd).length, cmd);
 
+  // 0) 묶음은 접혀 있고, 몇 가지인지만 제목 옆에 보인다
+  await page.waitForFunction(() => document.querySelector('#predict-count').textContent === ' 1');
+  assert.strictEqual(await page.isVisible('.prediction'), false);
+  await unfold(page, 'predict-section');
+
   // 1) 예측: 주제, 까닭, 낱말이 보이고 카드는 접혀 있다. "모은 것"에는 없다
   await page.waitForSelector('.prediction');
   const p = await page.textContent('.prediction');
@@ -84,6 +89,7 @@ const CARD = {
   await page.waitForTimeout(5200);
   assert.match(await page.textContent('#cards'), /절대 위치와 상대 위치/);
   assert.strictEqual(await page.$('.prediction'), null);
+  assert.strictEqual(await page.textContent('#predict-count'), '');
   assert.match(await page.textContent('#predictions'), /미리 찾아 둡니다/);
   assert.strictEqual(await page.textContent('#predict-status'), '지난 예측 적중 1/2 · 최근: 위치 인코딩 적중');
 

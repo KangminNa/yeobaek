@@ -30,7 +30,7 @@ export function createSetup(root: HTMLElement, d: SetupDeps) {
   let v: backend.SetupView | null = null;
   let busy = false;
 
-  const heading = el("h1", { id: "setup-title" });
+  const heading = el("h1", { id: "setup-title", tabindex: "-1" });
   const lead = el("p", { class: "muted" });
   /** 설정 파일에 읽지 못한 줄이 있다: 어디가 틀렸고 어떻게 돌아오는지 */
   const broken = el("p", { class: "setup-broken", role: "alert" });
@@ -40,7 +40,10 @@ export function createSetup(root: HTMLElement, d: SetupDeps) {
   const needGo = el("button", { type: "button", class: "primary" }, "Claude Code로 바꾸기") as HTMLButtonElement;
   const need = el("div", { class: "setup-need" }, needText, needGo);
   // 회사마다 키 칸 하나(처음 그릴 때 만든다)
-  const keyBox = el("div", { class: "setup-keys" });
+  // Claude Code로 쓰면 필요 없으니 접어 둔다. 키 말고는 길이 없을 때만 한 번 저절로 편다
+  const keySummary = el("summary", {});
+  const keyBox = el("details", { class: "setup-keys" }, keySummary) as HTMLDetailsElement;
+  let keysOffered = false;
   const keyRows = new Map<string, KeyRow>();
   /** 회사에서 받은 목록까지 더한 모델(늦게 온다) */
   let fetched: backend.Choice[] | null = null;
@@ -201,6 +204,9 @@ export function createSetup(root: HTMLElement, d: SetupDeps) {
       row.del.hidden = k.source !== "keychain";
       row.save.disabled = busy;
     }
+    const have = v.keys.filter((k) => k.source !== "missing").map((k) => k.name);
+    keySummary.textContent = `다른 AI 쓰기: API 키(${v.keys.map((k) => k.name).join(", ")})${have.length ? ` · 키 있음: ${have.join(", ")}` : ""}`;
+    if (v.keychain_error) offerKeys();
     if (v.keychain_error) keyRows.get("anthropic")!.msg.textContent = v.keychain_error;
 
     const all = [...(fetched ?? v.choices)];
@@ -277,6 +283,11 @@ export function createSetup(root: HTMLElement, d: SetupDeps) {
   /** 목록에 있는 첫 Claude Code(로그인한 계정의 기본 모델). 목록이 아직 안 왔으면 없다 */
   const claudeCode = () => fetched?.find((c) => c.id.startsWith("claude-code/"));
 
+  function offerKeys() {
+    if (!keysOffered) keyBox.open = true;
+    keysOffered = true;
+  }
+
   function drawNeed() {
     const names = lacking().map(([, name]) => name);
     need.hidden = !names.length || !fetched; // Claude Code가 있는지 알고 나서 말한다
@@ -286,8 +297,9 @@ export function createSetup(root: HTMLElement, d: SetupDeps) {
       `${names.join(", ")}에 고른 모델은 API 키가 없어 쓸 수 없습니다. ` +
       (cli
         ? "키 없이 쓰려면 이 컴퓨터에 로그인해 둔 Claude Code로 바꾸세요."
-        : "키를 넣거나, Claude Code를 설치하고 로그인한 뒤 이 화면을 다시 열어 주세요(지금은 이 컴퓨터에서 찾지 못했습니다).");
+        : "아래 \u201c다른 AI 쓰기\u201d에 키를 넣거나, Claude Code를 설치하고 로그인한 뒤 이 화면을 다시 열어 주세요(지금은 이 컴퓨터에서 찾지 못했습니다).");
     needGo.hidden = !cli;
+    if (!cli) offerKeys();
     needGo.disabled = busy;
   }
 
@@ -601,11 +613,11 @@ export function createSetup(root: HTMLElement, d: SetupDeps) {
       for (const r of keyRows.values()) r.msg.textContent = "";
       fetched = null;
       fetchedImages = null;
+      keyBox.open = keysOffered = false;
       root.hidden = false;
       draw();
       drawType(typeSaved); // draw가 부르면 적는 중인 이름이 지워진다
-      const anthropic = v.keys.find((k) => k.provider === "anthropic");
-      (anthropic?.source === "missing" ? keyRows.get("anthropic")!.input : close).focus();
+      heading.focus();
       void loadChoices();
       return v;
     },

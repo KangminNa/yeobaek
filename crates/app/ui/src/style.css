@@ -93,6 +93,10 @@ button { font: inherit; color: inherit; }
 .panel:focus-visible { outline: 2px solid var(--ink); outline-offset: -2px; }
 .panel section { margin-bottom: 28px; }
 .panel h2 { display: flex; justify-content: space-between; font-size: 12px; margin: 0 0 10px; color: var(--muted); font-weight: 600; }
+.panel section:has(> .fold:not([open])) { margin-bottom: 14px; }
+.panel .fold > summary { color: var(--muted); cursor: pointer; }
+.panel .fold > summary h2 { display: inline; }
+.panel .fold[open] > summary { margin-bottom: 10px; }
 .panel dl { display: grid; grid-template-columns: max-content 1fr; gap: 6px 10px; margin: 0; }
 .panel dt { color: var(--muted); }
 .panel dd { margin: 0; overflow-wrap: anywhere; }
@@ -329,6 +333,10 @@ ul.predictions { list-style: none; padding: 0; margin: 0; }
 #block textarea { width: 100%; }
 
 /* 10-6: 회사마다 키 칸 */
+.setup h1:focus { outline: none; }
+.setup-keys { margin: 8px 0; }
+.setup-keys > summary { cursor: pointer; }
+.setup-keys[open] > summary { margin-bottom: 10px; }
 .setup-key { margin: 0 0 14px; }
 .setup-key h3 { margin: 0 0 4px; font-size: 0.95em; font-weight: 600; }
 .setup-key .setup-row { margin: 4px 0; }
@@ -455,6 +463,7 @@ ul.suggest-basis { margin-top: 10px; }
 .convert-lists li { overflow-wrap: anywhere; }
 .convert-lists h3 { margin: 0; font-size: 13px; }
 .convert-formats { flex-wrap: wrap; }
+.convert-formats label[hidden] { display: none; }
 .paper-form { margin: 4px 0 14px; padding: 12px; border: 1px solid var(--rule); border-radius: 4px; }
 .paper-form h3 { margin: 0 0 4px; font-size: 13px; }
 .paper-form p { margin: 0 0 10px; }
