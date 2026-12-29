@@ -11,7 +11,7 @@ AI를 얼마나 쓸지는 쓰는 사람이 정하고, 여백은 그것을 재거
 새 판은 `Cargo.toml`의 `version`을 올려 커밋한 뒤 같은 번호의 태그를 올리면 GitHub가 만들어 올린다.
 
 ```bash
-git tag v0.1.1 && git push origin v0.1.1
+git tag v0.1.2 && git push origin v0.1.2
 ```
 
 ## 빌드
