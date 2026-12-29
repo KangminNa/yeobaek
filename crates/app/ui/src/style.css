@@ -326,6 +326,21 @@ ul.spent li { display: flex; justify-content: space-between; gap: 12px; padding:
 /* 변환 */
 .convert-page { max-width: 820px; }
 .convert-page input[type="text"] { width: 100%; }
+.publish-page { max-width: 1100px; }
+.publish-page > section { max-width: 820px; }
+.publish-page label:has(input[type="text"]) { display: block; margin: 16px 0 0; }
+.publish-place ol, .publish-help { padding-left: 1.4em; }
+.publish-place li, .publish-help li { margin: 6px 0; }
+.publish-where { margin: 24px 0 0; }
+.publish-where button { margin-left: 12px; }
+.publish-picks { display: flex; flex-wrap: wrap; gap: 4px 20px; margin: 24px 0 0; padding: 0; border: 0; }
+.publish-picks legend { padding: 0; font-weight: 700; }
+.publish-page .convert-audit { margin-top: 28px; }
+.publish-page .convert-preview { width: min(1052px, 100vw - 48px); height: 620px; }
+.publish-live, .publish-page details { margin-top: 24px; }
+.publish-state { font-weight: 700; }
+.publish-posts { margin-top: 8px; }
+.publish-posts button + span { margin: 0 12px; }
 .convert-formats { display: flex; flex-wrap: wrap; gap: 8px 20px; margin: 12px 0; }
 .convert-actions { display: flex; flex-wrap: wrap; gap: 8px 20px; margin: 16px 0 0; }
 .convert-audit { font-weight: 700; }

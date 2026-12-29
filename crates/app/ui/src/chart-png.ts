@@ -1,6 +1,6 @@
 // 도표를 PNG로: 화면의 그리기(renderChart)를 그대로 써서 그린다. 변환이 파일과 블로그에 넣을 그림으로 쓴다.
 
-import type { BlockData } from "./backend";
+import type { BlockData, BlockView } from "./backend";
 import { renderChart } from "./block-render";
 
 const W = 560;
@@ -39,4 +39,14 @@ export async function chartPng(d: BlockData): Promise<string> {
   g.fillRect(0, 0, canvas.width, canvas.height);
   g.drawImage(img, 0, 0, canvas.width, canvas.height);
   return canvas.toDataURL("image/png").split(",")[1];
+}
+
+/** 도표 블록 번호 → PNG. 하나가 안 되어도 나머지는 준다. 빠진 도표는 앱이 빈칸으로 알린다 */
+export async function chartPngs(blocks: BlockView[]): Promise<Record<number, string>> {
+  const made: Record<number, string> = {};
+  for (const b of blocks) {
+    const png = await chartPng(b.data!).catch(() => null);
+    if (png) made[b.id] = png;
+  }
+  return made;
 }

@@ -10,6 +10,7 @@ publish = false
 license = "MIT"
 
 [workspace.dependencies]
+include_dir = "0.7"
 # 내부 크레이트. 패키지 이름이 `core`면 Rust 표준 `core`와 부딪혀서 `yeobaek-` 접두사를 붙인다.
 # 다른 크레이트가 쓰기 시작할 때 여기에 더한다(cargo가 안 쓰는 항목을 경고한다).
 yeobaek-core = { path = "crates/core" }

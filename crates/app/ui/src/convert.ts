@@ -3,7 +3,7 @@
 
 import * as backend from "./backend";
 import { copy } from "./clipboard";
-import { chartPng } from "./chart-png";
+import { chartPngs } from "./chart-png";
 import { el } from "./panel";
 import { createPaperForm } from "./paper-form";
 
@@ -235,12 +235,7 @@ export function createConvert(root: HTMLElement, h: Hooks) {
         await h.sync();
         const path = h.path();
         const start = await backend.convertStart(path);
-        const made: Record<number, string> = {};
-        for (const b of h.charts()) {
-          // 하나가 안 되어도 나머지는 바꾼다. 빠진 도표는 앱이 빈칸으로 알린다
-          const png = await chartPng(b.data!).catch(() => null);
-          if (png) made[b.id] = png;
-        }
+        const made = await chartPngs(h.charts());
         if (mine !== turn) return;
         title.value = start.title;
         paper.set(start.paper);

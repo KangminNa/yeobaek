@@ -35,6 +35,14 @@
 //! url = "https://example.org/rss"   # {q} 자리에 검색어, {key} 자리에 키
 //! ```
 //!
+//! [publish]                # 발행: 글을 모으는 GitHub 저장소와 그 페이지에 보일 이름
+//! repo = "https://github.com/me/me.github.io"
+//! name = "나무 옆에서"
+//! author = "강"
+//! process = true           # 글마다 붙이는 작성 기록: 쓴 때, 확인한 출처, 든 토큰
+//! sources = true
+//! tokens = true
+//!
 //! 앱이 이 파일을 고칠 때(첫 실행, 설정)는 바꾼 값만 바꾸고 주석과 다른 값은 그대로 둔다([`update`]).
 
 use std::path::{Path, PathBuf};
@@ -57,6 +65,35 @@ pub struct Config {
     pub editor: Editor,
     pub sources: Sources,
     pub custom: Customs,
+    pub publish: Publish,
+}
+
+/// 발행하는 곳과 이름, 글에 붙일 작성 기록. 로그인은 여기 없다(컴퓨터의 git이 갖고 있다)
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, serde::Serialize)]
+#[serde(default)]
+pub struct Publish {
+    /// GitHub 저장소 주소. 비었으면 아직 정하지 않았다
+    pub repo: String,
+    /// 페이지 이름
+    pub name: String,
+    /// 쓴 사람(비워도 된다)
+    pub author: String,
+    pub process: bool,
+    pub sources: bool,
+    pub tokens: bool,
+}
+
+impl Default for Publish {
+    fn default() -> Self {
+        Self {
+            repo: String::new(),
+            name: String::new(),
+            author: String::new(),
+            process: true,
+            sources: true,
+            tokens: true,
+        }
+    }
 }
 
 /// 쓰는 화면의 글씨(글꼴, 크기, 줄 간격, 폭). 내보낼 글꼴과는 따로다
@@ -144,6 +181,7 @@ pub enum Change {
     AddCustom(String, Custom),
     /// 등록과 그 켜기·횟수 설정을 함께 지운다
     RemoveCustom(String),
+    Publish(Publish),
 }
 
 /// 하루 한도. 자동 수집에만 건다
@@ -386,6 +424,15 @@ pub fn apply(raw: &str, changes: &[Change]) -> Result<String, String> {
                 t["size"] = value(i64::from(e.size));
                 t["line_height"] = value(e.line_height);
                 t["width"] = value(i64::from(e.width));
+            }
+            Change::Publish(p) => {
+                let t = table(&mut doc, "publish")?;
+                t["repo"] = value(&p.repo);
+                t["name"] = value(&p.name);
+                t["author"] = value(&p.author);
+                t["process"] = value(p.process);
+                t["sources"] = value(p.sources);
+                t["tokens"] = value(p.tokens);
             }
             Change::AddCustom(id, c) => {
                 let all = table(&mut doc, "custom")?;
@@ -770,5 +817,21 @@ mod tests {
             ..Default::default()
         };
         assert!(b.reached(&u));
+    }
+
+    /// 발행 설정은 적지 않아도 작성 기록이 켜져 있고, 쓴 값만 바뀐다
+    #[test]
+    fn publish_is_kept_beside_the_rest() {
+        let raw = "# 내 설정\n[editor]\nsize = 20\n";
+        assert_eq!(parse(raw).unwrap().publish, Publish::default());
+        let p = Publish {
+            repo: "https://github.com/kim/kim.github.io".into(),
+            name: "나무 \"옆\"".into(),
+            tokens: false,
+            ..Default::default()
+        };
+        let next = apply(raw, &[Change::Publish(p.clone())]).unwrap();
+        assert!(next.starts_with(raw));
+        assert_eq!(parse(&next).unwrap().publish, p);
     }
 }

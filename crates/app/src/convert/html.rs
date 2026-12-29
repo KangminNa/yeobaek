@@ -10,7 +10,7 @@ figure{margin:1.6em 0}img{max-width:100%;height:auto}table{border-collapse:colla
 figcaption,.source{color:#555;font-size:.85em}blockquote{margin:0;padding-left:14px;border-left:3px solid #111}body>blockquote{margin:1.6em 0}li,p,td{overflow-wrap:anywhere}\
 pre{margin:1.6em 0;padding:12px 14px;border:1px solid #ddd;overflow-x:auto;font-size:.88em;line-height:1.5;tab-size:4}";
 
-pub(super) fn esc(s: &str) -> String {
+pub(crate) fn esc(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
         match c {
@@ -152,6 +152,16 @@ pub(super) fn html(out: &[Out], src: impl Fn(usize) -> String) -> String {
         }
     }
     h
+}
+
+/// [`page`]가 만든 문서에서 제목 뒤의 본문만
+pub(crate) fn body_of(page: &str) -> &str {
+    let body = page.split_once("<body>\n").map_or(page, |(_, b)| b);
+    let body = match body.strip_prefix("<h1>") {
+        Some(b) => b.split_once("</h1>\n").map_or(b, |(_, b)| b),
+        None => body,
+    };
+    body.strip_suffix("</body>\n</html>\n").unwrap_or(body)
 }
 
 pub(super) fn page(title: &str, body: &str) -> String {

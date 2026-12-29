@@ -35,6 +35,7 @@ import { collectResult, renderNow, renderPredictions, searchClick, sourceClick }
 import { createMargin } from "./margin";
 import { createMenu } from "./menu";
 import { createPast } from "./past";
+import { createPublish } from "./publish";
 import { createPurpose } from "./purpose";
 import { createReading } from "./reading";
 import { recorder } from "./recorder";
@@ -414,6 +415,7 @@ async function openPath(path: string, before?: () => Promise<void>) {
     if (place === null) return;
     const doc = await backend.openDoc(place);
     convert.close(); // 앞 글의 변환 화면
+    publish.close();
     writer?.close();
     opened = true;
     openSeq += 1;
@@ -456,7 +458,7 @@ async function openPath(path: string, before?: () => Promise<void>) {
     await reading.refresh();
     await suggest.refresh();
     chat.load(doc.chat);
-    $("convert-open").hidden = false;
+    $("convert-open").hidden = $("publish-open").hidden = false;
     await review.load(doc.review);
     notice("");
     view.focus();
@@ -715,13 +717,14 @@ if (!CSS.supports("field-sizing", "content")) {
 }
 createLibrary($("library"), desk);
 
+const COVERS = ["setup", "sources", "convert", "publish"];
 /** 덮는 화면이 열려 있거나 글을 여는 동안 뒤의 화면에 글쇠와 초점이 가지 않게 막는다 */
 function shield() {
-  const over = ["setup", "sources", "convert"].some((id) => !$(id).hidden);
+  const over = COVERS.some((id) => !$(id).hidden);
   for (const e of document.querySelectorAll<HTMLElement>("header, main, #write, #ask-ai")) e.inert = over || opening;
 }
 const covers = new MutationObserver(shield);
-for (const id of ["setup", "sources", "convert"]) covers.observe($(id), { attributes: true, attributeFilter: ["hidden"] });
+for (const id of COVERS) covers.observe($(id), { attributes: true, attributeFilter: ["hidden"] });
 
 const setup = createSetup($("setup"), {
   openPath,
@@ -732,7 +735,7 @@ const setup = createSetup($("setup"), {
   },
 });
 
-const convert = createConvert($("convert"), {
+const out = {
   // 쓴 것까지 앱에 보낸 뒤 바꾼다
   sync: async () => {
     await flush(null);
@@ -740,13 +743,15 @@ const convert = createConvert($("convert"), {
   },
   charts: blocks.charts,
   path: () => docPath,
-  paper: purpose.paper,
   closed: () => {
     shield();
     $("menu-open").focus();
   },
-});
+};
+const convert = createConvert($("convert"), { ...out, paper: purpose.paper });
 $("convert-open").addEventListener("click", () => void convert.show());
+const publish = createPublish($("publish"), out);
+$("publish-open").addEventListener("click", () => void publish.show());
 const sources = createSources($("sources"), () => {
   shield();
   $("menu-open").focus();

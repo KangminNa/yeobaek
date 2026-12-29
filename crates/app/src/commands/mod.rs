@@ -6,5 +6,6 @@ pub(crate) mod blocks;
 pub(crate) mod close;
 pub(crate) mod doc;
 pub(crate) mod library;
+pub(crate) mod publish;
 pub(crate) mod settings;
 pub(crate) mod sources;

@@ -82,6 +82,8 @@ pub mod kind {
     pub const CARD_OFF: &str = "card_off";
     /// 변환해 파일로 저장함(형식, 문장 수, 폴더)
     pub const CONVERTED: &str = "converted";
+    /// 발행을 눌렀다(저장소, 그 글의 번호, 소개, 확인 도장). 올리기 전에 남긴다: 올라갔는지는 저장소의 목록이 안다
+    pub const PUBLISHED: &str = "published";
     /// 두뇌를 한 번 불러 든 양: 쓰임, 저절로인지, 실패인지, 회사, 모델, 토큰([`super::Spent`])
     pub const SPENT: &str = "spent";
 }
@@ -1144,6 +1146,15 @@ impl Store {
         let mut stmt = self.conn.prepare(&sql)?;
         let rows = stmt.query_map([id], event_row)?;
         rows.collect()
+    }
+
+    /// 이 종류의 이벤트가 남은 때, 이른 것부터
+    pub fn event_times(&self, kind: &str) -> Result<Vec<u64>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT at FROM events WHERE kind = ?1 ORDER BY at")?;
+        let rows = stmt.query_map([kind], |r| r.get::<_, i64>(0))?;
+        rows.map(|r| r.map(|at| at.max(0) as u64)).collect()
     }
 
     /// 이벤트 하나

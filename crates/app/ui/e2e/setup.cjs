@@ -239,7 +239,7 @@ const OPENAI = 'sk-proj-OPENSECRET0123456789abcdef';
   await page.fill('input[aria-label="새 글 제목"] >> nth=-1', '<b>제목</b>');
   await page.click('text=만들고 쓰기');
   await page.waitForFunction(() => document.querySelector('.setup-step:nth-of-type(5) .setup-msg').textContent.includes('쓸 수 없는'));
-  assert.strictEqual(await page.$('.setup b'), null, '글은 HTML이 아니다');
+  assert.strictEqual(await page.locator('#setup b').count(), 0, '글은 HTML이 아니다');
   await page.fill('input[aria-label="새 글 제목"] >> nth=-1', '긴 문맥');
   await page.click('text=만들고 쓰기');
   await page.waitForFunction(() => document.querySelector('#setup').hidden);

@@ -13,6 +13,7 @@ pub mod lost;
 mod open;
 mod place;
 pub mod predict;
+pub mod publish;
 pub mod reading;
 pub mod review;
 pub mod session;
@@ -215,6 +216,13 @@ pub fn run() {
             commands::doc::convert_doc,
             commands::doc::convert_start,
             commands::doc::save_paper_info,
+            commands::publish::publish_view,
+            commands::publish::publish_setup,
+            commands::publish::publish_preview,
+            commands::publish::publish_doc,
+            commands::publish::publish_remove,
+            commands::publish::publish_live,
+            commands::publish::publish_open,
             commands::asking::suggest_now,
             commands::asking::rewrite_suggestion,
             commands::auto::suggest_view,

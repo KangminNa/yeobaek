@@ -41,3 +41,4 @@ blake3.workspace = true
 tauri = { version = "2", features = [] }
 tauri-plugin-dialog = "2"
 jiff.workspace = true
+include_dir.workspace = true

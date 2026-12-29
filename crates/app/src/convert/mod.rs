@@ -12,7 +12,7 @@
 mod audit;
 pub(crate) mod cites;
 mod docx;
-mod html;
+pub(crate) mod html;
 mod markdown;
 mod paper;
 mod pdf;
@@ -261,7 +261,7 @@ fn is_web(s: &str) -> bool {
 }
 
 /// 저장할 파일들: 이름과 내용
-type Files = Vec<(String, Vec<u8>)>;
+pub(crate) type Files = Vec<(String, Vec<u8>)>;
 
 /// 변환할 거리. 글의 사본이라 오래 걸려도 쓰기를 막지 않는다
 pub struct Job {
@@ -280,7 +280,7 @@ pub struct Job {
 pub struct Made {
     pub view: ConvertView,
     format: Format,
-    files: Files,
+    pub(crate) files: Files,
 }
 
 impl Job {

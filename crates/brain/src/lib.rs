@@ -22,7 +22,7 @@ pub mod custom;
 pub mod engine;
 #[cfg(test)]
 mod fake_http;
-mod fetch;
+pub mod fetch;
 pub mod google;
 pub mod keys;
 pub mod manage;

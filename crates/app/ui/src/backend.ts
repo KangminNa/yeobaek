@@ -371,6 +371,55 @@ export const convertDoc = (format: ConvertFormat, title: string, charts: Record<
 export const convertStart = (path: string) => invoke<{ title: string; paper: PaperInfo }>("convert_start", { path });
 export const savePaperInfo = (info: PaperInfo, path: string) => invoke<void>("save_paper_info", { info, path });
 
+// 발행(publish/)
+
+/** 글 옆에 붙일 작성 기록 */
+export interface PublishPick {
+  process: boolean;
+  sources: boolean;
+  tokens: boolean;
+}
+export interface PublishedPost {
+  id: string;
+  title: string;
+  date: string;
+  updated: string | null;
+  url: string;
+}
+export interface PublishView {
+  /** 아직 정하지 않았으면 비어 있다 */
+  repo: string;
+  name: string;
+  author: string;
+  pick: PublishPick;
+  site: string | null;
+  posts: PublishedPost[];
+  /** 이 글이 올라가 있으면 그 번호 */
+  here: string | null;
+  title: string;
+  about: string;
+}
+export interface PublishAsk {
+  title: string;
+  about: string;
+  charts: Record<number, string>;
+  pick: PublishPick;
+}
+export interface PublishPreview {
+  /** 스크립트 없는 HTML 문서. sandbox 틀에만 넣는다 */
+  page: string;
+  audit: ConvertView["audit"];
+  blanks: string[];
+  before: string[];
+}
+export const publishView = (path: string) => invoke<PublishView>("publish_view", { path });
+export const publishSetup = (repo: string, name: string, author: string, path: string) => invoke<PublishView>("publish_setup", { repo, name, author, path });
+export const publishPreview = (ask: PublishAsk, path: string) => invoke<PublishPreview>("publish_preview", { ask, path });
+export const publishDoc = (ask: PublishAsk, path: string) => invoke<PublishView>("publish_doc", { ask, path });
+export const publishRemove = (id: string, path: string) => invoke<PublishView>("publish_remove", { id, path });
+export const publishLive = (path: string) => invoke<boolean>("publish_live", { path });
+export const publishOpen = (what: string) => invoke<void>("publish_open", { what });
+
 // 쓸거리 추천(suggest.rs)
 
 /** 추천의 근거. 모델의 글이 아니라 앱이 보낸 재료다 */

@@ -24,6 +24,13 @@ const MAX_HOLD: Duration = Duration::from_secs(3600);
 /// 장부에 "마지막 결과"로 남는 글이라 남은 초는 적지 않는다(나중에 보면 틀린 말이 된다)
 const BUSY: &str = "자료원이 바쁩니다(HTTP 429)";
 
+/// 공개된 쪽에 이 글이 있나. 없거나(404) 아직 옛 쪽이면 거짓이다
+pub fn page_has(url: &str, text: &str) -> Result<bool, String> {
+    let page = Fetch::new(url, Duration::ZERO).map_err(|e| e.to_string())?;
+    let url = Url::parse(url).map_err(|e| e.to_string())?;
+    Ok(page.get(url)?.is_some_and(|b| b.contains(text)))
+}
+
 /// 429: 이만큼 기다리라는 답
 struct Busy(Duration);
 
@@ -193,5 +200,23 @@ mod tests {
         }
         assert!(start.elapsed() < Duration::from_secs(4));
         assert_eq!(asked.load(Ordering::SeqCst), 1);
+    }
+
+    /// 아직 없는 쪽(404)과 옛 쪽은 "아니다"이고, 물을 때 이름이나 연락처를 싣지 않는다
+    #[test]
+    fn a_page_is_there_only_with_the_new_text() {
+        let no = String::new;
+        let (url, got) = crate::fake_http::serve(vec![
+            (404, no(), "없음".into()),
+            (200, no(), "<p>옛 판 a1</p>".into()),
+            (200, no(), "<p>새 판 b2</p>".into()),
+        ]);
+        let page = format!("{url}/2026-12-29/");
+        let seen: Vec<_> = (0..3).map(|_| page_has(&page, "b2").unwrap()).collect();
+        assert_eq!(seen, [false, false, true]);
+        for g in got.join().unwrap() {
+            let agent = g.header("user-agent").unwrap();
+            assert_eq!(agent, concat!("yeobaek/", env!("CARGO_PKG_VERSION")));
+        }
     }
 }
