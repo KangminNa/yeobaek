@@ -642,11 +642,35 @@ pub fn seen_key(url: &str) -> String {
         .unwrap_or_else(|| same_page(url))
 }
 
-/// 같은 쪽인지 비교할 꼴: 앞뒤 공백, `#` 뒤, 끝 `/`를 뗀다
+/// 같은 쪽인지 비교할 꼴: 앞뒤 공백, `#` 뒤, 끝 `/`를 뗀다. 한글과 괄호는 글자로 적든 `%EB…`로 적든 같다.
+/// 풀면 뜻이 달라지는 것(`%2F`, `%26` 등)은 풀지 않는다
 pub fn same_page(url: &str) -> String {
     let u = url.trim();
     let u = u.split('#').next().unwrap_or(u);
-    u.trim_end_matches('/').to_string()
+    let u = url::Url::parse(u).map_or_else(|_| u.to_string(), String::from);
+    let mut out: Vec<u8> = Vec::with_capacity(u.len());
+    let mut rest = u.as_bytes();
+    while let Some((&b, after)) = rest.split_first() {
+        let hex = |i: usize| after.get(i).and_then(|c| char::from(*c).to_digit(16));
+        match (b, hex(0), hex(1)) {
+            (b'%', Some(a), Some(c)) => {
+                let byte = (a * 16 + c) as u8;
+                if byte <= b' ' || byte == 0x7f || b"/?#%&=+;:@".contains(&byte) {
+                    out.extend(format!("%{byte:02X}").bytes());
+                } else {
+                    out.push(byte);
+                }
+                rest = &after[2..];
+            }
+            _ => {
+                out.push(b);
+                rest = after;
+            }
+        }
+    }
+    // 옛 한글 부호(EUC-KR)로 적은 주소는 풀 수 없다. 그대로 견준다
+    let key = String::from_utf8(out).unwrap_or(u);
+    key.trim_end_matches('/').to_string()
 }
 
 /// 그냥 물어보기 + 차단 함수
@@ -800,16 +824,17 @@ fn unchecked_citations(text: &str, kept: &[String], own: &str) -> String {
         regex::Regex::new(r"(\([^()\n]{1,60}?,\s*(?:19|20)\d{2}[a-z]?\))(?:\[확인 필요\])*")
             .expect("정규식")
     });
-    let text = url_re().replace_all(text, |c: &regex::Captures| {
-        let u = c[0].trim_end_matches(['.', ',', ';', ':']);
-        let tail = &c[0][u.len()..];
-        if kept.contains(&seen_key(u)) {
-            c[0].to_string()
-        } else {
-            format!("[확인 필요]{tail}")
+    let mut out = String::with_capacity(text.len());
+    let mut at = 0;
+    for r in yeobaek_core::doc::addresses(text) {
+        if !is_kept(&text[r.clone()], kept) {
+            out.push_str(&text[at..r.start]);
+            out.push_str("[확인 필요]");
+            at = r.end;
         }
-    });
-    cite.replace_all(&text, |c: &regex::Captures| {
+    }
+    out.push_str(&text[at..]);
+    cite.replace_all(&out, |c: &regex::Captures| {
         let marked = format!("{}[확인 필요]", &c[1]);
         if own.contains(&c[1]) && !own.contains(&marked) {
             c[0].to_string()
@@ -820,16 +845,18 @@ fn unchecked_citations(text: &str, kept: &[String], own: &str) -> String {
     .into_owned()
 }
 
-fn url_re() -> &'static regex::Regex {
-    static URL: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-    URL.get_or_init(|| regex::Regex::new(r#"https?://[^\s)\]>"'，。]+"#).expect("정규식"))
+/// 확인한 주소인가. 주소가 한글로 끝나면 조사까지 읽었을 수 있어(`…/wiki/한국은`) 네 글자까지 떼어 본다
+fn is_kept(url: &str, kept: &[String]) -> bool {
+    let korean = |c: &(usize, char)| !c.1.is_ascii() && c.1.is_alphabetic();
+    let cuts = url.char_indices().rev().take_while(korean).take(4);
+    std::iter::once(url.len())
+        .chain(cuts.map(|c| c.0))
+        .any(|n| kept.contains(&seen_key(&url[..n])))
 }
 
 /// 글 속의 주소들. 뒤에 붙은 구두점은 뺀다
 fn links(text: &str) -> impl Iterator<Item = &str> {
-    url_re()
-        .find_iter(text)
-        .map(|m| m.as_str().trim_end_matches(['.', ',', ';', ':']))
+    yeobaek_core::doc::addresses(text).map(|r| &text[r])
 }
 
 /// 본문의 출처 번호를 바꾼다. 버린 번호는 `[확인 필요]`. `around`는 [`doc::marks`]와 같다
@@ -1356,6 +1383,49 @@ mod tests {
         assert_eq!(
             same_page(" https://a.example/x/#top "),
             "https://a.example/x"
+        );
+        assert_eq!(same_page("https://a.example/"), "https://a.example");
+    }
+
+    /// 검색 결과와 두뇌가 같은 주소를 다르게 적어도 같은 쪽이다
+    #[test]
+    fn same_page_reads_korean_and_brackets_either_way() {
+        let page = same_page("https://ko.wikipedia.org/wiki/배_(과일)");
+        for same in [
+            "https://ko.wikipedia.org/wiki/%EB%B0%B0_(%EA%B3%BC%EC%9D%BC)",
+            "https://ko.wikipedia.org/wiki/%eb%b0%b0_%28%ea%b3%bc%ec%9d%bc%29",
+            "https://KO.wikipedia.org/wiki/배_(과일)#역사",
+        ] {
+            assert_eq!(same_page(same), page, "{same}");
+        }
+        for other in [
+            ("https://a.kr/배", "https://a.kr/배_(과일)"),
+            ("https://a.kr/a%2Fb", "https://a.kr/a/b"),
+            ("https://a.kr/?q=a%26b=1", "https://a.kr/?q=a&b=1"),
+            ("https://a.kr/%2541", "https://a.kr/%41"),
+            ("https://a.kr/%B9%E8", "https://a.kr/%B9%E9"),
+        ] {
+            assert_ne!(same_page(other.0), same_page(other.1), "{other:?}");
+        }
+        assert_eq!(same_page("주소 아님/"), "주소 아님");
+    }
+
+    #[test]
+    fn checked_korean_addresses_stay_in_the_text() {
+        let kept = [
+            "https://ko.wikipedia.org/wiki/%EB%B0%B0_(%EA%B3%BC%EC%9D%BC)",
+            "https://a.kr/wiki/한국",
+        ]
+        .map(seen_key);
+        let text = "배(https://ko.wikipedia.org/wiki/배_(과일))와 https://a.kr/wiki/한국은 맞다.";
+        assert_eq!(unchecked_citations(text, &kept, ""), text);
+        assert_eq!(
+            unchecked_citations(
+                "https://ko.wikipedia.org/wiki/배_(탈것)를, https://한글.kr/가. 끝",
+                &kept,
+                ""
+            ),
+            "[확인 필요]를, [확인 필요]. 끝"
         );
     }
 }

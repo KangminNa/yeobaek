@@ -81,7 +81,7 @@ fn arxiv_id(s: &str) -> Option<PaperId> {
 }
 
 fn doi_id(s: &str) -> Option<PaperId> {
-    let s = s.trim().trim_end_matches(['.', ',', ';', ')']);
+    let s = yeobaek_core::doc::trim_address(s.trim());
     if !doi_re().is_match(s) {
         return None;
     }
@@ -750,6 +750,14 @@ pub(crate) mod tests {
             "https://dl.acm.org/doi/full/10.1162/tacl_a_00638",
         ] {
             assert_eq!(paper_id(s), doi, "{s}");
+        }
+        for s in [
+            "https://doi.org/10.1016/S0140-6736(20)30183-5",
+            "https://doi.org/10.1016/s0140-6736%2820%2930183-5",
+            "10.1016/S0140-6736(20)30183-5).",
+        ] {
+            let lancet = Some(PaperId::Doi("10.1016/s0140-6736(20)30183-5".into()));
+            assert_eq!(paper_id(s), lancet, "{s}");
         }
         let arxiv = Some(PaperId::Arxiv("2307.03172".into()));
         for s in [

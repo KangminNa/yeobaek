@@ -475,15 +475,62 @@ fn url_len(s: &str) -> Option<usize> {
         .find(|c: char| !c.is_ascii_graphic() || stop(c))
         .unwrap_or(s.len());
     // 백과의 주소처럼 한글이 든 주소(`…/wiki/한국`). 주소에 바로 붙은 조사(`a.kr/x를`)는 주소가 아니다
+    let whole = address_end(s);
+    let more = &s[end..whole];
+    // `…/wiki/BTS의_역사`: 조사 뒤에는 밑줄이 오지 않는다
+    let goes_on = s[..end].ends_with(['/', '=', '_', '-', '(']) || more.contains(['_', '%']);
     if s[scheme.len()..end].matches('/').count() > 1
-        && s[..end].ends_with(['/', '=', '_', '-'])
         && s[end..].starts_with(|c: char| c.is_alphanumeric())
+        && goes_on
+        && !more.contains("://")
     {
-        end = s
-            .find(|c: char| !(c.is_ascii_graphic() || c.is_alphanumeric()) || stop(c))
-            .unwrap_or(s.len());
+        end = whole;
     }
-    let mut url = &s[..end];
+    let mut url = trim_address(&s[..end]);
+    // `…/배_(과일)를`
+    if let Some(p) = url.rfind(')')
+        && url[p + 1..]
+            .chars()
+            .all(|c| !c.is_ascii() && c.is_alphabetic())
+    {
+        url = trim_address(&url[..=p]);
+    }
+    (url.len() > scheme.len()).then_some(url.len())
+}
+
+/// 한글까지 넣어 주소가 이어질 수 있는 데까지(바이트)
+fn address_end(s: &str) -> usize {
+    s.find(|c: char| !(c.is_ascii_graphic() || c.is_alphanumeric()) || "<>\"'`[]".contains(c))
+        .unwrap_or(s.len())
+}
+
+/// 글 속의 웹 주소들의 자리(바이트). 주소 속의 괄호와 한글은 남기고, 뒤에 붙은 구두점과 조사는 뺀다
+pub fn addresses(text: &str) -> impl Iterator<Item = std::ops::Range<usize>> + '_ {
+    let mut at = 0;
+    std::iter::from_fn(move || {
+        loop {
+            let start = at + text[at..].find("http")?;
+            let rest = &text[start..];
+            let Some(scheme) = ["https://", "http://"]
+                .iter()
+                .find(|p| rest.starts_with(**p))
+            else {
+                at = start + 4;
+                continue;
+            };
+            // `https://한글.kr`처럼 이름부터 한글이면 이어지는 데까지
+            let len =
+                url_len(rest).unwrap_or_else(|| trim_address(&rest[..address_end(rest)]).len());
+            at = start + len.max(scheme.len());
+            if len > scheme.len() {
+                return Some(start..start + len);
+            }
+        }
+    })
+}
+
+/// 주소 뒤에 붙은 구두점과 짝이 맞지 않는 닫는 괄호를 뺀다
+pub fn trim_address(mut url: &str) -> &str {
     loop {
         let cut = url.trim_end_matches(['.', ',', ';', ':', '!', '?']);
         // 괄호로 감싼 주소의 닫는 괄호. 주소 안에서 연 괄호는 남긴다
@@ -493,11 +540,10 @@ fn url_len(s: &str) -> Option<usize> {
             cut
         };
         if cut.len() == url.len() {
-            break;
+            return url;
         }
         url = cut;
     }
-    (url.len() > scheme.len()).then_some(url.len())
 }
 
 /// `s`가 `[글](주소)`로 시작하면 글, 주소, 길이(바이트). 글 안에 대괄호가 있거나 주소가 웹 주소답지 않으면 글자 그대로 둔다
@@ -965,6 +1011,23 @@ mod tests {
         );
         assert_eq!(url("https://a.kr/x를 보라"), "https://a.kr/x");
         assert_eq!(url("https://a.kr/에서"), "https://a.kr/");
+        for whole in [
+            "https://ko.wikipedia.org/wiki/배_(과일)",
+            "https://ko.wikipedia.org/wiki/BTS의_역사",
+            "https://ko.wikipedia.org/wiki/BTS(가수)",
+        ] {
+            for after in ["", ".", "를 보라", ") 끝", ", 그리고"] {
+                if whole.ends_with(')') || !after.starts_with('를') {
+                    assert_eq!(url(&format!("{whole}{after}")), whole, "{after}");
+                }
+            }
+        }
+        let text = "(https://a.kr/x)와 https:// 와 http, https://한글.kr/가. 끝 https://b.kr/y를";
+        let found: Vec<&str> = addresses(text).map(|r| &text[r]).collect();
+        assert_eq!(
+            found,
+            ["https://a.kr/x", "https://한글.kr/가", "https://b.kr/y"]
+        );
     }
 
     #[test]

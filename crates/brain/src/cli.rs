@@ -174,7 +174,7 @@ fn command(program: &Path) -> Command {
     c
 }
 
-/// 글에서 http(s) 주소를 뽑는다
+/// 글에서 http(s) 주소를 뽑는다. 괄호나 한글이 든 주소(`…/wiki/배_(과일)`)는 어디까지인지 글마다 달라 두 꼴로 읽는다
 fn urls(text: &str, out: &mut Vec<String>) {
     let re = regex::Regex::new(r#"https?://[^\s"'<>)\]}`]+"#).unwrap();
     for m in re.find_iter(text) {
@@ -184,17 +184,25 @@ fn urls(text: &str, out: &mut Vec<String>) {
                 .to_string(),
         );
     }
+    for r in yeobaek_core::doc::addresses(text) {
+        if !out.iter().any(|u| *u == text[r.clone()]) {
+            out.push(text[r].to_string());
+        }
+    }
 }
 
 /// Crossref의 답은 주소 없이 DOI만 준다. 논문 주소로 바꿔 본 주소에 넣는다
 fn dois(text: &str, out: &mut Vec<String>) {
-    let re = regex::Regex::new(r#"\b10\.\d{4,9}/[^\s"'<>)\]}`*,]+"#).unwrap();
-    out.extend(re.find_iter(text).map(|m| {
-        format!(
-            "https://doi.org/{}",
-            m.as_str().trim_end_matches(['.', ';', ':'])
-        )
-    }));
+    let re = regex::Regex::new(r#"\b10\.\d{4,9}/[^\s"'<>\]}`*,]+"#).unwrap();
+    for m in re.find_iter(text) {
+        // `10.1016/S0140-6736(20)30183-5`처럼 괄호가 든 번호가 있다. 괄호 앞까지만인 글도 있어 둘 다 넣는다
+        let whole = yeobaek_core::doc::trim_address(m.as_str());
+        let short = whole.split(')').next().unwrap_or(whole);
+        out.push(format!("https://doi.org/{whole}"));
+        if short.len() < whole.len() && !short.contains('(') {
+            out.push(format!("https://doi.org/{short}"));
+        }
+    }
 }
 
 /// WebFetch는 서버의 거절(429, 404)을 도구 오류가 아니라 글로 돌려준다
@@ -714,6 +722,28 @@ mod tests {
         // 작업 폴더는 빈 임시 폴더
         let cwd = std::fs::read_to_string(d.path().join("cwd")).unwrap();
         assert!(!cwd.trim().starts_with(&*d.path().to_string_lossy()));
+    }
+
+    #[test]
+    fn addresses_with_brackets_and_korean_are_seen_whole() {
+        let mut seen = Vec::new();
+        urls(
+            r#"[{"url":"https://ko.wikipedia.org/wiki/배_(과일)"}] [둘](https://a.kr/x) https://a.kr/배,"#,
+            &mut seen,
+        );
+        dois(
+            "DOI: 10.1016/S0140-6736(20)30183-5. (10.5555/x)도",
+            &mut seen,
+        );
+        for want in [
+            "https://ko.wikipedia.org/wiki/배_(과일)",
+            "https://a.kr/x",
+            "https://a.kr/배",
+            "https://doi.org/10.1016/S0140-6736(20)30183-5",
+            "https://doi.org/10.5555/x",
+        ] {
+            assert!(seen.iter().any(|u| u == want), "{want}: {seen:?}");
+        }
     }
 
     #[test]
