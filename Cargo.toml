@@ -57,6 +57,12 @@ zip = { version = "9", default-features = false, features = ["deflate"] }
 # 그림 크기 읽기, WebP를 PNG로(Word)
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
 
+# 디버그 정보가 빌드 폴더의 대부분이다. 오류가 난 줄 번호만 남기고, 남의 크레이트의 것은 뺀다
+[profile.dev]
+debug = "line-tables-only"
+[profile.dev.package."*"]
+debug = false
+
 # 조판은 최적화하지 않으면 개발 판에서 몇십 배 느리다
 [profile.dev.package.typst]
 opt-level = 2
@@ -108,4 +114,13 @@ opt-level = 2
 opt-level = 2
 # 서재 찾기는 글을 모두 훑는다. SQLite를 최적화하지 않으면 개발 판에서 눈에 띄게 느리다
 [profile.dev.package.libsqlite3-sys]
+opt-level = 2
+# 글 계산과 기록은 입력이 멈출 때마다 글 전체를 훑는다
+[profile.dev.package.yeobaek-core]
+opt-level = 2
+[profile.dev.package.yeobaek-store]
+opt-level = 2
+[profile.dev.package.yeobaek-library]
+opt-level = 2
+[profile.dev.package.serde_json]
 opt-level = 2
