@@ -39,6 +39,7 @@
 //! repo = "https://github.com/me/me.github.io"
 //! name = "나무 옆에서"
 //! author = "강"
+//! support = "https://github.com/sponsors/me"   # 글 끝의 후원 링크. 비우면 없다
 //! process = true           # 글마다 붙이는 작성 기록: 쓴 때, 확인한 출처, 든 토큰
 //! sources = true
 //! tokens = true
@@ -78,6 +79,8 @@ pub struct Publish {
     pub name: String,
     /// 쓴 사람(비워도 된다)
     pub author: String,
+    /// 글 끝에 다는 후원 주소(비우면 없다)
+    pub support: String,
     pub process: bool,
     pub sources: bool,
     pub tokens: bool,
@@ -89,6 +92,7 @@ impl Default for Publish {
             repo: String::new(),
             name: String::new(),
             author: String::new(),
+            support: String::new(),
             process: true,
             sources: true,
             tokens: true,
@@ -430,6 +434,7 @@ pub fn apply(raw: &str, changes: &[Change]) -> Result<String, String> {
                 t["repo"] = value(&p.repo);
                 t["name"] = value(&p.name);
                 t["author"] = value(&p.author);
+                t["support"] = value(&p.support);
                 t["process"] = value(p.process);
                 t["sources"] = value(p.sources);
                 t["tokens"] = value(p.tokens);
@@ -827,6 +832,7 @@ mod tests {
         let p = Publish {
             repo: "https://github.com/kim/kim.github.io".into(),
             name: "나무 \"옆\"".into(),
+            support: "https://github.com/sponsors/kim".into(),
             tokens: false,
             ..Default::default()
         };

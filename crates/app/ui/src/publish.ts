@@ -31,6 +31,7 @@ export function createPublish(root: HTMLElement, h: Hooks) {
   const repo = text("저장소 주소", 200, "https://github.com/이름/이름.github.io");
   const name = text("페이지 이름", 60, "예: 나무 옆에서");
   const author = text("쓴 사람", 60, "비워도 됩니다");
+  const support = text("후원 주소", 300, "비워도 됩니다. 예: https://github.com/sponsors/내아이디");
   const keep = button("이 저장소 쓰기", "primary");
   const cancel = button("그만두기");
   const place = el(
@@ -47,7 +48,9 @@ export function createPublish(root: HTMLElement, h: Hooks) {
     el("label", {}, "저장소 주소", repo),
     el("label", {}, "페이지 이름", name),
     el("label", {}, "쓴 사람", author),
-    el("p", { class: "muted" }, "올린 글과 여기 적은 이름, GitHub 아이디는 누구나 볼 수 있습니다. 이메일은 올리지 않습니다. 여백은 GitHub 로그인을 받지 않고, 이 컴퓨터의 git에 되어 있는 로그인을 씁니다."),
+    el("label", {}, "후원 주소", support),
+    el("p", { class: "muted" }, "적으면 글 끝에 \"이 글 후원하기\" 링크가 달리고, 이미 올린 글에도 붙습니다. 돈은 그 서비스에서 바로 받습니다. 여백은 끼지 않아 누가 얼마를 냈는지 모릅니다. 송금 링크는 실명이 보일 수 있으니 먼저 다른 휴대폰으로 열어 보세요."),
+    el("p", { class: "muted" }, "올린 글과 여기 적은 이름과 후원 주소, GitHub 아이디는 누구나 볼 수 있습니다. 이메일은 올리지 않습니다. 여백은 GitHub 로그인을 받지 않고, 이 컴퓨터의 git에 되어 있는 로그인을 씁니다."),
     el("div", { class: "convert-actions" }, keep, cancel),
   );
 
@@ -59,6 +62,9 @@ export function createPublish(root: HTMLElement, h: Hooks) {
     return { key, input, label: el("label", {}, input, ` ${label}`) };
   };
   const picks = [pick("process", "쓴 때"), pick("sources", "출처"), pick("tokens", "AI에 쓴 토큰")];
+  const supportOn = el("input", { type: "checkbox" }) as HTMLInputElement;
+  const supportLine = el("p", { class: "publish-support" });
+  const supportEdit = button("", "link");
   const audit = el("p", { class: "convert-audit", "aria-live": "polite" });
   const lists = el("div", { class: "convert-lists" });
   const frame = el("iframe", { class: "convert-preview", sandbox: "", title: "올라갈 모습" }) as HTMLIFrameElement;
@@ -78,6 +84,7 @@ export function createPublish(root: HTMLElement, h: Hooks) {
     el("label", {}, "소개", about),
     el("fieldset", { class: "publish-picks" }, el("legend", {}, "작성 기록"), ...picks.map((p) => p.label)),
     el("p", { class: "muted small" }, "글 옆 여백에 붙습니다. 타이핑 간격, 지운 글, 사람과 AI가 쓴 몫은 올리지 않습니다."),
+    supportLine,
     audit,
     lists,
     holder,
@@ -116,13 +123,14 @@ export function createPublish(root: HTMLElement, h: Hooks) {
     about: about.value,
     charts,
     pick: Object.fromEntries(picks.map((p) => [p.key, p.input.checked])) as unknown as backend.PublishPick,
+    support: supportOn.checked,
   });
 
   function lock() {
     go.disabled = busy || !ready;
-    keep.disabled = cancel.disabled = change.disabled = close.disabled = busy;
-    for (const i of [title, about, repo, name, author]) i.readOnly = busy || loaded === null;
-    for (const p of picks) p.input.disabled = busy || loaded === null;
+    keep.disabled = cancel.disabled = change.disabled = supportEdit.disabled = close.disabled = busy;
+    for (const i of [title, about, repo, name, author, support]) i.readOnly = busy || loaded === null;
+    for (const i of [supportOn, ...picks.map((p) => p.input)]) i.disabled = busy || loaded === null;
     for (const b of posts.querySelectorAll("button")) b.disabled = busy;
     go.textContent = view?.here ? "고쳐 발행" : "발행";
   }
@@ -136,6 +144,9 @@ export function createPublish(root: HTMLElement, h: Hooks) {
       " ",
       change,
     );
+    // 돈이 갈 곳이라 맞는 주소인지 여기서 열어 볼 수 있게 한다
+    supportEdit.textContent = v.support ? "주소 바꾸기" : "후원 링크 달기";
+    supportLine.replaceChildren(...(v.support ? [el("label", {}, supportOn, " 글 끝에 후원 링크"), opens(v.support.replace(/^https:\/\//, ""), "support")] : []), supportEdit);
     posts.replaceChildren(...v.posts.map(row));
     past.hidden = !v.posts.length;
     lock();
@@ -193,7 +204,8 @@ export function createPublish(root: HTMLElement, h: Hooks) {
     place.hidden = !on;
     doc.hidden = on;
     cancel.hidden = !view?.repo;
-    if (on && view) [repo.value, name.value, author.value] = [view.repo, view.name, view.author];
+    keep.textContent = view?.repo ? "저장" : "이 저장소 쓰기";
+    if (on && view) [repo.value, name.value, author.value, support.value] = [view.repo, view.name, view.author, view.support];
   }
 
   async function refresh() {
@@ -228,7 +240,7 @@ export function createPublish(root: HTMLElement, h: Hooks) {
     timer = setTimeout(() => void refresh(), 300);
   }
   for (const i of [title, about]) i.addEventListener("input", later);
-  for (const p of picks) p.input.addEventListener("change", later);
+  for (const i of [supportOn, ...picks.map((p) => p.input)]) i.addEventListener("change", later);
 
   function stopWatch() {
     clearTimeout(watch);
@@ -281,11 +293,15 @@ export function createPublish(root: HTMLElement, h: Hooks) {
     });
   });
 
-  change.addEventListener("click", () => {
-    askPlace(true);
-    msg.textContent = "";
-    repo.focus();
-  });
+  for (const [b, first] of [
+    [change, repo],
+    [supportEdit, support],
+  ] as const)
+    b.addEventListener("click", () => {
+      askPlace(true);
+      msg.textContent = "";
+      first.focus();
+    });
   cancel.addEventListener("click", () => {
     askPlace(false);
     msg.textContent = "";
@@ -293,7 +309,9 @@ export function createPublish(root: HTMLElement, h: Hooks) {
   });
   keep.addEventListener("click", () =>
     work("저장소를 확인하는 중…", async (path) => {
-      const v = await backend.publishSetup(repo.value, name.value, author.value, path);
+      const old = view;
+      const v = await backend.publishSetup(repo.value, name.value, author.value, support.value, path);
+      const again = v.posts.length > 0 && old?.site === v.site && (old?.name !== v.name || old?.author !== v.author || old?.support !== v.support);
       return () => {
         stopWatch();
         live.replaceChildren();
@@ -301,6 +319,8 @@ export function createPublish(root: HTMLElement, h: Hooks) {
         askPlace(false);
         void refresh();
         title.focus();
+        // 화면 끝의 알림은 미리보기에 밀려 보이지 않는다
+        if (again) supportLine.append(el("span", { class: "muted", role: "status" }, "이미 올린 글에도 반영했습니다. 웹에는 몇 분 뒤에 보입니다."));
       };
     }),
   );
@@ -345,6 +365,7 @@ export function createPublish(root: HTMLElement, h: Hooks) {
         if (mine !== turn) return;
         [title.value, about.value] = [v.title, v.about];
         for (const p of picks) p.input.checked = v.pick[p.key];
+        supportOn.checked = v.support_here;
         charts = made;
         loaded = path;
         draw(v);

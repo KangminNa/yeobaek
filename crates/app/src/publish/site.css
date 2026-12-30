@@ -44,6 +44,11 @@ pre { margin: 1.8em 0; padding: 16px 0; border: solid #000; border-width: 1px 0;
 code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.9em; }
 pre code { font-size: inherit; }
 
+article footer { margin-top: 72px; }
+article footer a { font-size: 22px; font-weight: 700; text-decoration-thickness: 2px; }
+article footer a:hover { text-decoration-thickness: 4px; }
+article footer span { margin-left: 12px; font-size: 14px; color: #666; }
+
 aside { padding-top: 10px; font-size: 14px; line-height: 1.7; }
 aside h2 { margin: 0 0 16px; font-size: 14px; }
 dl { margin: 0; }

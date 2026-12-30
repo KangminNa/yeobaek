@@ -8,6 +8,7 @@
 pub mod git;
 mod record;
 pub mod site;
+mod support;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -59,6 +60,8 @@ pub struct PublishAsk {
     #[serde(default)]
     pub charts: HashMap<i64, String>,
     pub pick: Pick,
+    /// 이 글 끝에 후원 링크를 단다(주소를 정했을 때)
+    pub support: bool,
 }
 
 /// 발행 화면이 처음 보일 것
@@ -69,6 +72,10 @@ pub struct PublishView {
     pub name: String,
     pub author: String,
     pub pick: Pick,
+    /// 후원 주소. 없으면 비어 있다
+    pub support: String,
+    /// 이 글에 다는가. 끄고 올린 글만 거짓
+    pub support_here: bool,
     /// 페이지 주소
     pub site: Option<String>,
     pub posts: Vec<PostView>,
@@ -103,6 +110,7 @@ pub struct Work {
     title: String,
     about: String,
     record: Vec<Line>,
+    support: bool,
     /// 전에 발행을 눌렀을 때의 번호
     id: Option<String>,
 }
@@ -119,6 +127,7 @@ pub struct Draft {
     rich: String,
     pictures: Files,
     record: Vec<Line>,
+    support: bool,
     stamp: String,
     pub id: String,
 }
@@ -149,7 +158,7 @@ fn alone() -> MutexGuard<'static, ()> {
     ONE.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// 이름을 확인한다. 저장소 주소는 [`Repo::parse`]
+/// 이름과 후원 주소를 확인한다. 저장소 주소는 [`Repo::parse`]
 pub fn tidy(p: &Publish) -> Result<Publish, String> {
     let name = cut(&p.name, NAME_CHARS);
     if name.is_empty() {
@@ -165,6 +174,7 @@ pub fn tidy(p: &Publish) -> Result<Publish, String> {
         },
         name,
         author: cut(&p.author, NAME_CHARS),
+        support: support::tidy(&p.support)?,
         ..p.clone()
     })
 }
@@ -207,6 +217,7 @@ impl Session {
             title,
             about: cut(&ask.about, ABOUT_CHARS),
             record: self.writing_record(&ask.pick, &TimeZone::system())?,
+            support: ask.support,
             id: match Repo::parse(&set.repo) {
                 Ok(r) => self.pressed(&r.home())?.map(|p| p.id),
                 Err(_) => None,
@@ -242,6 +253,8 @@ pub fn view(start: Start, set: &Publish, data: &Path) -> Result<PublishView, Str
         name: set.name.clone(),
         author: set.author.clone(),
         pick: Pick::of(set),
+        support: set.support.clone(),
+        support_here: true,
         site: None,
         posts: vec![],
         here: None,
@@ -254,9 +267,12 @@ pub fn view(start: Start, set: &Publish, data: &Path) -> Result<PublishView, Str
     let repo = Repo::parse(&set.repo)?;
     let _one = alone();
     let dir = folder(data, &repo);
-    let site = Site::read(&dir)?.unwrap_or_default();
+    let site = Site::or_new(Site::read(&dir)?, set);
     let at = base(&repo, &dir);
-    v.here = old.and_then(|p| site.post(&p.id).map(|p| p.id.clone()));
+    let here = old.and_then(|p| site.post(&p.id));
+    v.support_here = here.is_none_or(|p| !p.no_support);
+    v.here = here.map(|p| p.id.clone());
+    v.support.clone_from(&site.support);
     v.posts = site.posts.iter().map(|p| shown(p, &at)).collect();
     v.site = Some(at);
     Ok(v)
@@ -308,6 +324,10 @@ impl Work {
             h.update(l.value.as_bytes())
                 .update(l.parts.join("\n").as_bytes());
         }
+        // 끄고 켠 것도 새 판이다: 열리는지 볼 때 옛 판과 헷갈리지 않는다
+        if !self.support {
+            h.update(b"no support");
+        }
         for (_, bytes) in &pictures {
             h.update(bytes);
         }
@@ -321,6 +341,7 @@ impl Work {
             rich: v.rich,
             pictures,
             record: self.record,
+            support: self.support,
             stamp: h.finalize().to_hex()[..16].to_string(),
             id: self.id.unwrap_or_else(|| format!("{now_ms:x}")),
         })
@@ -337,14 +358,23 @@ impl Draft {
         }
     }
 
+    fn put(&self, site: &mut Site, today: &str) -> Post {
+        let mut post = site.put(&self.id, &self.title, &self.about, today);
+        post.no_support = !self.support;
+        for p in site.posts.iter_mut().filter(|p| p.id == post.id) {
+            p.no_support = post.no_support;
+        }
+        post
+    }
+
     pub fn preview(self, set: &Publish, data: &Path, today: &str) -> PublishPreview {
         let old = Repo::parse(&set.repo).ok().and_then(|r| {
             let _one = alone();
             Site::read(&folder(data, &r)).ok()?
         });
-        let mut site = old.unwrap_or_default();
-        (site.name, site.author) = (set.name.clone(), set.author.clone());
-        let post = site.put(&self.id, &self.title, &self.about, today);
+        let mut site = Site::or_new(old, set);
+        site.follow(set);
+        let post = self.put(&mut site, today);
         PublishPreview {
             page: site.page(&post, &self.page(&self.rich), None),
             audit: self.audit,
@@ -377,7 +407,7 @@ impl Draft {
     ) -> Result<bool, String> {
         self.check()?;
         change(set, repo, dir, |site, at| {
-            let post = site.put(&self.id, &self.title, &self.about, today);
+            let post = self.put(site, today);
             site.write_post(dir, &post, &self.page(&self.body), at)?;
             Ok(Some((format!("발행 {}", post.slug), post.slug)))
         })
@@ -393,11 +423,12 @@ fn change(
 ) -> Result<bool, String> {
     let _one = alone();
     let branch = mirror(repo, dir)?;
-    let mut site = check_ours(dir)?.unwrap_or_else(|| Site::new("", ""));
-    (site.name, site.author) = (set.name.clone(), set.author.clone());
+    let mut site = Site::or_new(check_ours(dir)?, set);
+    site.follow(set);
     let at = base(repo, dir);
     let done = (|| {
-        let (what, slug) = edit(&mut site, &at)?.unwrap_or(("이름 고침".into(), String::new()));
+        let (what, slug) =
+            edit(&mut site, &at)?.unwrap_or(("이름과 후원 주소 맞춤".into(), String::new()));
         let mut paths = site.write(dir)?;
         if !slug.is_empty() {
             paths.push(slug);
@@ -410,17 +441,30 @@ fn change(
     done
 }
 
-/// 저장소에 닿는지, 쓸 수 있는 곳인지 보고 이름을 맞춘다. 전에 올린 글이 있을 때만 올린다
-pub fn connect(set: &Publish, repo: &Repo, dir: &Path) -> Result<(), String> {
-    let old = {
+/// 저장소에 닿는지, 쓸 수 있는 곳인지 보고 이름과 후원 주소를 맞춘다. 전에 올린 글이 있을 때만 올린다.
+/// 정해진 후원 주소를 준다: 여기서 고치지 않았으면(사본과 같으면) 다른 컴퓨터가 바꿔 둔 것을 지킨다
+pub fn connect(set: &Publish, repo: &Repo, dir: &Path) -> Result<String, String> {
+    let (before, old) = {
         let _one = alone();
+        let before = Site::read(dir).ok().flatten().unwrap_or_default().support;
         mirror(repo, dir)?;
-        check_ours(dir)?
+        (before, check_ours(dir)?)
     };
-    if old.is_some_and(|s| (s.name, s.author) != (set.name.clone(), set.author.clone())) {
-        change(set, repo, dir, |_, _| Ok(None))?;
+    let Some(mut old) = old else {
+        return Ok(set.support.clone());
+    };
+    let support = if set.support == before {
+        old.support.clone()
+    } else {
+        set.support.clone()
+    };
+    if old.follow(set) || old.support != support {
+        change(set, repo, dir, |site, _| {
+            site.support.clone_from(&support);
+            Ok(None)
+        })?;
     }
-    Ok(())
+    Ok(support)
 }
 
 /// 글을 페이지에서 내린다. 저장소의 지난 기록에는 남는다
@@ -447,6 +491,13 @@ pub fn address(set: &Publish, data: &Path, what: &str) -> Result<String, String>
     let dir = folder(data, &repo);
     match what {
         "site" => Ok(base(&repo, &dir)),
+        "support" => {
+            let site = Site::or_new(Site::read(&dir)?, set);
+            match support::tidy(&site.support)? {
+                a if a.is_empty() => Err("후원 주소를 적지 않았습니다".into()),
+                a => Ok(a),
+            }
+        }
         "pages" => Ok(format!("{}/settings/pages", repo.home())),
         id => {
             let site = Site::read(&dir)?.unwrap_or_default();

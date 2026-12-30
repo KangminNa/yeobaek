@@ -89,6 +89,7 @@ fn ask(title: &str) -> PublishAsk {
         about: "소개".into(),
         charts: HashMap::new(),
         pick: Pick::of(&set()),
+        support: true,
     }
 }
 
@@ -171,6 +172,59 @@ fn a_text_goes_up_changes_in_place_and_comes_down() {
         who.lines().count() >= 4 && who.lines().all(|l| l == ours),
         "{who}"
     );
+}
+
+#[test]
+fn a_support_link_follows_its_address_everywhere() {
+    const ONE: &str = "https://github.com/sponsors/kim";
+    let d = Desk::new("support");
+    let dir = d.dir("a");
+    let with = |a: &str| Publish {
+        support: a.into(),
+        ..set()
+    };
+    let (first, second) = ("2026-12-29/index.html", "2026-12-29-2/index.html");
+    let up = |id: u64, title: &str, on: bool, s: &Publish, pc: &str| {
+        let mut one = draft("글이다.", title, id);
+        one.support = on;
+        one.publish(s, &d.repo, &d.dir(pc), DAY).unwrap()
+    };
+
+    // 주소가 없으면 아무것도 없다: 전의 판이 만든 것과 같다
+    up(1, "하나", true, &set(), "a");
+    assert!(!d.read(first).contains("<footer>") && !d.read("posts.json").contains("support"));
+
+    // 주소를 적으면 이미 올린 글에도 붙는다. 끄고 올린 글에는 없다
+    assert_eq!(connect(&with(ONE), &d.repo, &dir).unwrap(), ONE);
+    up(2, "둘", false, &with(ONE), "a");
+    let link = format!("<footer><a href=\"{ONE}\">");
+    assert!(d.read(first).contains(&link) && !d.read(second).contains("<footer>"));
+    assert!(!d.read("index.html").contains(ONE));
+
+    // 다른 컴퓨터는 주소를 적지 않아도 저장소의 것을 따른다. 올려도 지우지 않는다
+    assert_eq!(connect(&set(), &d.repo, &d.dir("b")).unwrap(), ONE);
+    up(3, "셋", true, &set(), "b");
+    assert!(d.read("2026-12-29-3/index.html").contains(&link));
+
+    // 한쪽에서 바꾸면 모두 바뀌고, 옛 주소를 아는 컴퓨터가 올려도 되살아나지 않는다
+    let new = "https://b.example/me";
+    connect(&with(new), &d.repo, &d.dir("b")).unwrap();
+    up(1, "하나 고침", true, &with(ONE), "a");
+    let posts = [first, "2026-12-29-3/index.html"];
+    for f in posts {
+        let h = d.read(f);
+        assert!(h.contains(new) && !h.contains(ONE), "{f}");
+        assert_eq!(h.matches("<footer>").count(), 1, "{f}");
+    }
+    let a = address(&with(ONE), &d.root.join("a"), "support").unwrap();
+    assert_eq!(a, new);
+
+    // 비우면 모든 글에서 사라진다
+    assert_eq!(connect(&set(), &d.repo, &dir).unwrap(), "");
+    for f in posts {
+        assert!(!d.read(f).contains("<footer>"), "{f}");
+    }
+    assert!(address(&set(), &d.root.join("a"), "support").is_err());
 }
 
 #[test]
@@ -336,6 +390,7 @@ fn the_same_text_keeps_its_page() {
     let v = view(&s);
     assert_eq!((v.here, v.posts.len()), (None, 0));
     assert_eq!(v.site.as_deref(), Some("https://kim.github.io/"));
+    assert!(v.support_here && v.support.is_empty());
 
     let mut press = |now: u64, up: bool| {
         let one = s
@@ -391,6 +446,11 @@ fn names_and_addresses_are_tidied_before_they_are_kept() {
     );
     assert!(p("Kim/garden", " ").is_err());
     assert!(p("https://a.example/x/y", "a").is_err());
+    let bad = Publish {
+        support: "http://a.example".into(),
+        ..ok.clone()
+    };
+    assert!(tidy(&bad).is_err());
     let at = |w: &str| address(&ok, Path::new("/none"), w).unwrap();
     assert_eq!(at("pages"), "https://github.com/Kim/garden/settings/pages");
     assert_eq!(at("site"), "https://kim.github.io/garden/");

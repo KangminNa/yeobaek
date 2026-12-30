@@ -11,13 +11,13 @@ const { start, menu } = require('./lib/app.cjs');
     const { opened } = window.__fake;
     const bad = '<img src=x onerror="window.__xss=1">';
     const post = { id: 'p1', title: `옛 글 ${bad}`, date: '2026-12-20', updated: null, url: 'https://kim.github.io/2026-12-20/' };
-    const view = { repo: '', name: '', author: '', pick: { process: true, sources: true, tokens: true }, site: null, posts: [], here: null, title: '나무 이야기', about: '' };
+    const view = { repo: '', name: '', author: '', pick: { process: true, sources: true, tokens: true }, support: '', support_here: true, site: null, posts: [], here: null, title: '나무 이야기', about: '' };
     Object.assign(window, { __view: view, __live: false, __fail: null, __changed: 0 });
     window.__fake.install(async (cmd, args) => {
       if (cmd === 'publish_view') return { ...view };
       if (cmd === 'publish_setup') {
         if (window.__fail) throw window.__fail;
-        Object.assign(view, { repo: 'https://github.com/kim/kim.github.io', name: args.name, author: args.author, site: 'https://kim.github.io/' });
+        Object.assign(view, { repo: 'https://github.com/kim/kim.github.io', name: args.name, author: args.author, support: args.support, site: 'https://kim.github.io/' });
         return { ...view };
       }
       if (cmd === 'publish_preview')
@@ -103,7 +103,7 @@ const { start, menu } = require('./lib/app.cjs');
   await page.clock.runFor(300);
   await page.waitForSelector('.publish-state');
   const sent = (await calls('publish_doc')).at(-1);
-  assert.deepStrictEqual([sent.path, sent.ask.title, sent.ask.about, sent.ask.pick], ['/서재/글/나무 이야기/본문.txt', '나무 이야기', '골목의 여름', { process: true, sources: true, tokens: false }]);
+  assert.deepStrictEqual([sent.path, sent.ask.title, sent.ask.about, sent.ask.pick, sent.ask.support], ['/서재/글/나무 이야기/본문.txt', '나무 이야기', '골목의 여름', { process: true, sources: true, tokens: false }, true]);
 
   // 처음이면 Pages 켜는 법을 보이고, 열릴 때까지 스스로 다시 본다
   assert.match(await page.textContent('.publish-state'), /열리는지 보는 중/);
@@ -136,6 +136,25 @@ const { start, menu } = require('./lib/app.cjs');
   await down.click();
   await said('내렸습니다');
   assert.deepStrictEqual((await calls('publish_remove')).map((a) => a.id), ['p1']);
+
+  // 후원 링크: 주소를 적기 전에는 고를 것이 없다. 적으면 올린 글에도 붙고, 이 글만 끌 수 있고, 맞는지 열어 볼 수 있다
+  assert.strictEqual(await page.locator('.publish-support input').count(), 0);
+  await button('후원 링크 달기').click();
+  assert.ok(await page.evaluate(() => document.activeElement.getAttribute('aria-label') === '후원 주소'));
+  await page.fill('[aria-label="후원 주소"]', 'https://github.com/sponsors/kim');
+  await shot('support');
+  assert.strictEqual(await main.textContent(), '저장');
+  await main.click();
+  await page.waitForSelector('.publish-support [role="status"]:has-text("이미 올린 글에도 반영했습니다")');
+  assert.strictEqual((await calls('publish_setup')).at(-1).support, 'https://github.com/sponsors/kim');
+  await button('github.com/sponsors/kim').click();
+  assert.deepStrictEqual((await calls('publish_open')).at(-1), { what: 'support' });
+  assert.ok(await page.isChecked('.publish-support input'));
+  await page.uncheck('.publish-support input');
+  await page.clock.runFor(400);
+  await page.waitForFunction(() => !document.querySelector('#publish .convert-actions .primary:not(.publish-place *)').disabled);
+  assert.strictEqual((await calls('publish_preview')).at(-1).ask.support, false);
+  await shot('support-on');
 
   // 문장이 달라졌으면 누를 수 없다
   await page.evaluate(() => (window.__changed = 2));

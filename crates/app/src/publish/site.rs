@@ -8,9 +8,11 @@ use std::path::Path;
 
 use include_dir::{Dir, include_dir};
 use serde::{Deserialize, Serialize};
+use yeobaek_brain::config::Publish;
 
 use super::git::{Repo, git};
 use super::record::Line;
+use super::support;
 use crate::convert::Files;
 use crate::convert::html::esc;
 use crate::session::io_why;
@@ -35,6 +37,9 @@ pub struct Post {
     pub date: String,
     #[serde(default)]
     pub updated: Option<String>,
+    /// 이 글에는 후원 링크를 달지 않는다
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_support: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -43,6 +48,9 @@ pub struct Site {
     pub name: String,
     #[serde(default)]
     pub author: String,
+    /// 후원 주소. 설정이 아니라 이것이 진짜다: 다른 컴퓨터에 남은 옛 주소가 되살아나지 않는다
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub support: String,
     /// 새 글이 앞
     #[serde(default)]
     pub posts: Vec<Post>,
@@ -79,6 +87,7 @@ impl Site {
             version: VERSION,
             name: name.into(),
             author: author.into(),
+            support: String::new(),
             posts: vec![],
         }
     }
@@ -128,9 +137,34 @@ impl Site {
             about: about.into(),
             date: today.into(),
             updated: None,
+            no_support: false,
         };
         self.posts.insert(0, p.clone());
         p
+    }
+
+    /// 설정의 이름을 따른다. 바뀐 것이 있으면 참
+    pub fn follow(&mut self, set: &Publish) -> bool {
+        let changed = (&self.name, &self.author) != (&set.name, &set.author);
+        self.name.clone_from(&set.name);
+        self.author.clone_from(&set.author);
+        changed
+    }
+
+    /// 이 컴퓨터의 사본. 아직 없으면 설정의 후원 주소로 시작한다
+    pub fn or_new(site: Option<Site>, set: &Publish) -> Site {
+        site.unwrap_or_else(|| Site {
+            support: set.support.clone(),
+            ..Site::new("", "")
+        })
+    }
+
+    fn support(&self, post: &Post) -> String {
+        if post.no_support {
+            String::new()
+        } else {
+            support::html(&self.support)
+        }
     }
 
     fn header(&self) -> String {
@@ -181,9 +215,10 @@ impl Site {
             &title,
             &head,
             &format!(
-                "{}\n<main>\n<article>\n<h1>{title}</h1>\n{when}\n{}</article>\n{}</main>",
+                "{}\n<main>\n<article>\n<h1>{title}</h1>\n{when}\n{}{}</article>\n{}</main>",
                 self.header(),
                 p.body,
+                self.support(post),
                 aside(p.record)
             ),
         )
@@ -228,7 +263,7 @@ impl Site {
         )
     }
 
-    /// 목록과 함께 쓰는 것을 쓰고, 이름이 바뀌었으면 전에 올린 글의 머리도 고친다. 담을 경로를 준다
+    /// 목록과 함께 쓰는 것을 쓰고, 이름이나 후원 주소가 바뀌었으면 전에 올린 글의 머리와 끝도 고친다. 담을 경로를 준다
     pub fn write(&self, dir: &Path) -> Result<Vec<String>, String> {
         let mut paths: Vec<String> = COMMON.map(String::from).to_vec();
         put(dir, "index.html", self.index().as_bytes())?;
@@ -248,7 +283,8 @@ impl Site {
                 .split_once("<header>")
                 .and_then(|(a, rest)| Some((a, rest.split_once("</header>")?.1)));
             if let Some((a, b)) = parts {
-                put(dir, &file, format!("{a}{}{b}", self.header()).as_bytes())?;
+                let new = support::put(&format!("{a}{}{b}", self.header()), &self.support(p));
+                put(dir, &file, new.as_bytes())?;
                 paths.push(file);
             }
         }

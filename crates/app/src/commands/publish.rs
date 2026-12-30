@@ -28,24 +28,26 @@ pub(crate) async fn publish_view(path: String, app: AppHandle) -> Result<Publish
     aside(app, move |state| view(&state, &path)).await
 }
 
-/// 저장소와 이름을 정한다. 저장소에 닿는지 보고 나서 적는다
+/// 저장소와 이름, 후원 주소를 정한다. 저장소에 닿는지 보고 나서 적는다
 #[tauri::command]
 pub(crate) async fn publish_setup(
     repo: String,
     name: String,
     author: String,
+    support: String,
     path: String,
     app: AppHandle,
 ) -> Result<PublishView, String> {
     aside(app, move |state| {
-        let set = publish::tidy(&Publish {
+        let mut set = publish::tidy(&Publish {
             repo,
             name,
             author,
+            support,
             ..state.config()?.publish
         })?;
         let repo = Repo::parse(&set.repo)?;
-        connect(&set, &repo, &folder(&config::data_dir()?, &repo))?;
+        set.support = connect(&set, &repo, &folder(&config::data_dir()?, &repo))?;
         keep(&state, set)?;
         view(&state, &path)
     })
@@ -123,7 +125,7 @@ pub(crate) async fn publish_live(path: String, app: AppHandle) -> Result<bool, S
     .await
 }
 
-/// `what`: 내 페이지(`site`), GitHub의 Pages 설정(`pages`), 새 저장소 만들기(`new`), 또는 올린 글의 번호
+/// `what`: 내 페이지(`site`), GitHub의 Pages 설정(`pages`), 새 저장소 만들기(`new`), 후원 주소(`support`), 또는 올린 글의 번호
 #[tauri::command]
 pub(crate) async fn publish_open(what: String, app: AppHandle) -> Result<(), String> {
     aside(app, move |state| {
