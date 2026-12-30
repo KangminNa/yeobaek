@@ -1,7 +1,7 @@
 // 설정의 "AI 연결": 지금 쓰는 모델 하나를 고르고, CLI로 또는 API로 AI를 잇는다.
 //
 // - CLI: 이 컴퓨터에 깔려 로그인된 것(Claude Code, Codex, Gemini CLI)과 사용자가 적은 명령. 키가 필요 없다.
-//   설치와 로그인은 명령을 보여 주고 사용자가 터미널에서 한다. 이 창으로 돌아오면 다시 확인한다.
+//   설치와 로그인은 단추를 누르면 앱이 터미널을 열어 시작하고, 로그인 자체는 그 CLI가 한다. 끝나면 화면이 저절로 바뀐다.
 // - API: 회사 셋의 키와, 사용자가 더한 OpenAI 호환 주소.
 // - 키는 저장을 누를 때 한 번 앱으로 건너가고 입력칸은 곧바로 비운다. 화면으로 돌아오지 않는다.
 // - 사용자가 고른 AI를 몰래 바꾸지 않는다. 첫 실행에서 쓸 수 있는 것이 하나뿐일 때만 골라 주고 그렇게 말한다.
@@ -34,6 +34,23 @@ const PRESETS: { name: string; url: string; hint: string }[] = [
   { name: "LM Studio", url: "http://localhost:1234/v1", hint: "내 컴퓨터에서 실행하는 모델이라 키가 필요 없습니다. LM Studio에서 서버를 켜고 문맥 길이를 넉넉히 잡아 두세요." },
 ];
 
+const STATES: Record<backend.CliView["state"], string> = {
+  missing: "설치되어 있지 않습니다.",
+  logged_out: "설치되어 있지만 로그인하지 않았습니다.",
+  installed: "설치되어 있습니다. 로그인했는지는 \u201c연결 확인\u201d을 눌러야 알 수 있습니다.",
+  ready: "로그인되어 있습니다.",
+};
+const CONNECT: Record<backend.CliView["state"], string> = {
+  missing: "설치하고 로그인하기",
+  logged_out: "로그인하기",
+  installed: "로그인하기",
+  ready: "다시 로그인하기",
+};
+const usableCli = (c: backend.CliView) => c.state === "ready" || c.state === "installed";
+/** 터미널에서 끝났는지 묻는 사이와, 그만 묻는 때 */
+const ASK_EVERY = 2000;
+const ASK_UNTIL = 15 * 60_000;
+
 const provider = (model: string) => model.split("/")[0];
 
 export function createConnect(d: ConnectDeps) {
@@ -41,6 +58,8 @@ export function createConnect(d: ConnectDeps) {
   let loading = false;
   let checkedAt = 0;
   let firstTime = false;
+  /** 터미널을 열어 준 CLI. 끝나기를 기다린다 */
+  let waiting: { id: string; was: backend.CliView["state"] } | null = null;
   let tab: "cli" | "api" = "cli";
   /** 사용자가 고른 탭은 바꾸지 않는다 */
   let tabChosen = false;
@@ -192,7 +211,7 @@ export function createConnect(d: ConnectDeps) {
     need.hidden = !missing.length || !fetched;
     if (!need.hidden) {
       const names = missing.length === WRITING.length ? "고른 모델" : ROLES.filter(([r]) => missing.includes(r)).map(([, n]) => n).join(", ") + "에 고른 모델";
-      needText.textContent = `${names}은 API 키가 없어서 쓸 수 없습니다. ${cli ? `이 컴퓨터에 있는 ${cli.name}로 바꾸면 키 없이 쓸 수 있습니다.` : "아래에서 CLI를 설치하거나 API 키를 넣어 주세요."}`;
+      needText.textContent = `${names}은 API 키가 없어서 쓸 수 없습니다. ${cli ? `이 컴퓨터에 있는 ${cli.name}로 바꾸면 키 없이 쓸 수 있습니다.` : "아래에서 CLI를 연결하거나 API 키를 넣어 주세요."}`;
       needGo.hidden = !cli;
       needGo.textContent = cli ? `${cli.name}로 바꾸기` : "";
       needGo.disabled = d.busy();
@@ -236,6 +255,38 @@ export function createConnect(d: ConnectDeps) {
     return b;
   }
 
+  const tell = (id: string, text: string) => {
+    const at = rows.get(id)?.root.querySelector(".setup-msg");
+    if (at) at.textContent = text;
+  };
+
+  /** 터미널을 열고, 상태가 바뀔 때까지 가볍게 물어본다. 하나만 기다린다 */
+  async function connect(c: backend.CliView) {
+    tell(c.id, "터미널을 여는 중…");
+    try {
+      await backend.connectCli(c.id);
+    } catch (e) {
+      return tell(c.id, String(e));
+    }
+    if (c.state === "ready" || c.id === "gemini-cli")
+      tell(c.id, "터미널을 열었습니다. 로그인을 마치면 위의 \u201c연결 확인\u201d을 눌러 보세요.");
+    else tell(c.id, "터미널을 열었습니다. 브라우저가 열리면 로그인하세요. 끝나면 여기가 저절로 바뀝니다.");
+    if (usableCli(c)) return;
+    const mine = (waiting = { id: c.id, was: c.state });
+    const until = Date.now() + ASK_UNTIL;
+    while (waiting === mine && Date.now() < until && !root.closest("[hidden]")) {
+      await new Promise((r) => setTimeout(r, ASK_EVERY));
+      const now = await backend.cliState(c.id).catch(() => mine.was);
+      if (waiting !== mine || now === mine.was) continue;
+      mine.was = now;
+      const done = now === "ready" || now === "installed";
+      await load(done ? c.id : undefined);
+      if (done) break;
+      tell(c.id, "설치했습니다. 이어서 브라우저가 열리면 로그인하세요.");
+    }
+    if (waiting === mine) waiting = null;
+  }
+
   function command(text: string): HTMLElement {
     const code = el("code", {}, text);
     const copy = el("button", { type: "button" }, "복사") as HTMLButtonElement;
@@ -264,24 +315,27 @@ export function createConnect(d: ConnectDeps) {
       items.push(
         keep(c.id, sign, () => {
           const li = el("li", { "data-cli": c.id }, el("h3", {}, c.name));
-          if (c.state === "ready") li.append(el("p", {}, "로그인되어 있습니다."), useButton(c.id));
-          else if (c.state === "installed")
-            li.append(el("p", {}, "설치되어 있습니다. 로그인했는지는 \u201c연결 확인\u201d을 눌러야 알 수 있습니다."), useButton(c.id));
-          else if (c.state === "logged_out")
-            li.append(el("p", {}, "설치되어 있지만 로그인하지 않았습니다. 터미널에 이 명령을 붙여 넣어 로그인하세요."), command(c.login));
-          else {
-            // 쓸 수 있는 것이 이미 있으면 나머지의 설치 방법은 접어 둔다
-            const how = el(
-              "details",
-              {},
-              el("summary", {}, "설치되어 있지 않습니다"),
-              el("p", {}, "터미널에 차례로 붙여 넣으세요. 앞은 설치, 뒤는 로그인입니다."),
-              command(c.install),
-              command(c.login),
-            ) as HTMLDetailsElement;
-            how.open = none && c.id === "claude-code";
-            li.append(how);
-          }
+          const use = usableCli(c) ? [useButton(c.id)] : [];
+          const go = el("button", { type: "button" }, CONNECT[c.state]) as HTMLButtonElement;
+          // 쓸 수 있는 AI가 아직 없으면 이것이 할 일이다
+          if (none && (c.id === "claude-code" || c.state === "logged_out")) go.className = "primary";
+          go.addEventListener("click", () => void connect(c));
+          li.append(
+            el("p", {}, STATES[c.state]),
+            el("div", { class: "setup-row" }, ...use, go),
+            el("p", { class: "setup-msg", "aria-live": "polite" }),
+          );
+          if (!usableCli(c))
+            li.append(
+              el(
+                "details",
+                {},
+                el("summary", {}, "터미널 명령 보기"),
+                el("p", {}, "터미널에 붙여 넣으세요."),
+                ...(c.state === "missing" ? [command(c.install)] : []),
+                command(c.login),
+              ),
+            );
           return li;
         }),
       );
@@ -544,7 +598,9 @@ export function createConnect(d: ConnectDeps) {
   });
 
   /** 회사와 CLI에 물어본다. 화면을 막지 않는다 */
-  async function load() {
+  async function load(connected?: string) {
+    // 터미널에서 끝난 것은 놓치지 않게 앞의 물음이 끝난 뒤 다시 묻는다
+    while (loading && connected) await new Promise((r) => setTimeout(r, 200));
     if (loading) return;
     loading = true;
     d.draw();
@@ -557,17 +613,22 @@ export function createConnect(d: ConnectDeps) {
     loading = false;
     checkedAt = Date.now();
     d.draw();
-    await pickFirst();
+    await pickFirst(connected);
   }
 
-  /** 첫 실행이고 쓸 수 있는 키가 하나도 없는데 로그인된 CLI가 있으면 그것으로 골라 주고, 그렇게 말한다 */
-  async function pickFirst() {
+  /**
+   * 쓸 수 있는 키가 하나도 없는데 로그인된 CLI가 있으면 그것으로 골라 주고, 그렇게 말한다.
+   * 첫 실행이거나, 방금 이 화면에서 눌러 연결한 것(`connected`)일 때만
+   */
+  async function pickFirst(connected?: string) {
     const v = d.view();
-    const cli = usable();
-    if (!firstTime || !v || v.keychain_error || cli?.state !== "ready" || d.busy()) return;
+    const cli = connected ? fetched?.clis.find((c) => c.id === connected) : usable();
+    if (connected && cli && usableCli(cli) && !using(cli.id)) tell(cli.id, "연결했습니다.");
+    if (!(firstTime || connected) || !v || v.keychain_error || cli?.state !== "ready" || d.busy()) return;
     if (v.keys.some((k) => k.source !== "missing") || lacking().length !== WRITING.length) return;
     const id = fetched!.choices.find((c) => provider(c.id) === cli.id)?.id;
-    if (id) await useAll(id, `이 컴퓨터에 로그인된 ${cli.name}로 골라 두었습니다. 그대로 쓰면 됩니다.`);
+    const done = connected ? `${cli.name}를 연결했습니다. 이제 이 AI를 씁니다.` : `이 컴퓨터에 로그인된 ${cli.name}로 골라 두었습니다. 그대로 쓰면 됩니다.`;
+    if (id) await useAll(id, done);
   }
 
   again.addEventListener("click", () => void load());
@@ -582,6 +643,7 @@ export function createConnect(d: ConnectDeps) {
     root,
     draw,
     show(first: boolean) {
+      waiting = null;
       firstTime = first;
       fetched = null;
       tabChosen = false;

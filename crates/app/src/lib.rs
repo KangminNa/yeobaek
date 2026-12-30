@@ -23,6 +23,7 @@ pub mod spent;
 mod state;
 pub mod suggest;
 pub mod talk;
+mod terminal;
 pub mod write;
 
 use std::path::PathBuf;
@@ -190,6 +191,8 @@ pub fn run() {
             commands::settings::add_ai,
             commands::settings::remove_ai,
             commands::settings::check_ai,
+            commands::settings::connect_cli,
+            commands::settings::cli_state,
             commands::settings::editor_settings,
             commands::asking::read_draft,
             commands::blocks::card_block,

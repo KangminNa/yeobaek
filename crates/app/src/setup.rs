@@ -15,6 +15,8 @@ use yeobaek_brain::tools::{self, State};
 use yeobaek_library::root::Probe;
 use yeobaek_library::{Imported, Index, Library, claude_code};
 
+use crate::terminal::{self, Install, Job};
+
 /// 늘 고를 수 있는 모델. OpenAI·Google은 키가 있을 때 회사에서 받은 목록을, Claude Code는 명령이 있을 때 더한다
 pub const CHOICES: [(&str, &str); 3] = [
     ("anthropic/claude-opus-5-5", "Claude Opus 5.5 (가장 꼼꼼함)"),
@@ -40,6 +42,10 @@ struct KnownCli {
     models: &'static [&'static str],
     install: &'static str,
     login: &'static str,
+    /// 터미널에 치는 이름
+    exe: &'static str,
+    /// 터미널에서 로그인할 때 알아 둘 것
+    note: &'static str,
 }
 
 const CLIS: [KnownCli; 3] = [
@@ -54,6 +60,8 @@ const CLIS: [KnownCli; 3] = [
             "curl -fsSL https://claude.ai/install.sh | bash"
         },
         login: "claude auth login",
+        exe: "claude",
+        note: "브라우저가 열리면 Claude 계정으로 로그인하세요.",
     },
     KnownCli {
         id: tools::CODEX,
@@ -62,6 +70,8 @@ const CLIS: [KnownCli; 3] = [
         models: &["default"],
         install: "npm install -g @openai/codex",
         login: "codex login",
+        exe: "codex",
+        note: "브라우저가 열리면 ChatGPT 계정으로 로그인하세요.",
     },
     KnownCli {
         id: tools::GEMINI,
@@ -70,10 +80,12 @@ const CLIS: [KnownCli; 3] = [
         models: &["default", "pro", "flash", "flash-lite"],
         install: "npm install -g @google/gemini-cli",
         login: "gemini",
+        exe: "gemini",
+        note: "Google 로그인을 고르고, 다 되면 /quit 을 치세요.",
     },
 ];
 
-/// CLI 하나가 이 컴퓨터에서 어떤가. 명령은 사용자가 터미널에 붙여 넣는다(앱이 실행하지 않는다)
+/// CLI 하나가 이 컴퓨터에서 어떤가. 단추를 누르면 앱이 터미널을 열어 돌리고(`connect_cli`), 명령은 직접 하려는 사람에게 보인다
 #[derive(Debug, Clone, Serialize)]
 pub struct CliView {
     pub id: String,
@@ -100,6 +112,37 @@ pub fn cli_states() -> Vec<(&'static str, State)> {
             .map(|(id, h)| (id, h.join().unwrap_or(State::Missing)))
             .collect()
     })
+}
+
+fn known(id: &str) -> Result<&'static KnownCli, String> {
+    CLIS.iter()
+        .find(|c| c.id == id)
+        .ok_or_else(|| "모르는 CLI입니다".into())
+}
+
+/// CLI 하나의 지금 상태. 터미널에서 로그인하는 동안 화면이 되풀이해 묻는다
+pub fn cli_state(id: &str) -> Result<State, String> {
+    Ok((known(id)?.state)())
+}
+
+/// 터미널을 열어 설치(없으면)와 로그인을 시작한다. 사용자가 누를 때만
+pub fn connect_cli(id: &str, data_dir: &Path) -> Result<(), String> {
+    let c = known(id)?;
+    let install =
+        ((c.state)() == State::Missing).then(|| match c.install.strip_prefix("npm install -g ") {
+            Some(package) => Install::Npm(package),
+            None => Install::Line(c.install),
+        });
+    let job = Job {
+        name: c.name,
+        id: c.id,
+        install,
+        exe: c.exe,
+        login: c.login,
+        note: c.note,
+        dir: tools::folder_of(c.id),
+    };
+    terminal::open(&job, data_dir)
 }
 
 /// 회사 하나의 키 상태(키 자체는 없다)

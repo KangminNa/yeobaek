@@ -554,6 +554,9 @@ export const modelChoices = () => invoke<ModelChoices>("model_choices");
 export const addAi = (draft: Omit<Link, "keyed">, key: string) =>
   invoke<{ id: string; note: string | null }>("add_ai", { draft, key });
 export const removeAi = (id: string) => invoke<SetupView>("remove_ai", { id });
+/** 터미널을 열어 그 CLI를 설치하고(없으면) 로그인하게 한다. 무엇을 돌릴지는 앱이 안다 */
+export const connectCli = (id: string) => invoke<void>("connect_cli", { id });
+export const cliState = (id: string) => invoke<CliView["state"]>("cli_state", { id });
 /** 짧은 질문을 하나 보내 정말 되는지 본다. 되면 할 말, 안 되면 까닭을 던진다 */
 export const checkAi = (model: string) => invoke<string>("check_ai", { model });
 export const saveModels = (models: Models) => invoke<SetupView>("save_models", { models });

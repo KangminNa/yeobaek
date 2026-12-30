@@ -324,6 +324,7 @@ ul.spent li { display: flex; justify-content: space-between; gap: 12px; padding:
 .ai-list h3 { margin: 0; font-size: 15px; }
 .ai-list p { margin: 0; }
 .ai-list .setup-row { margin: 0; }
+.ai-list .setup-msg { min-height: 0; }
 .ai-using { font-weight: 700; }
 .ai-command { display: flex; align-items: baseline; gap: 16px; margin: 6px 0; }
 .ai-command code { padding: 4px 0 4px 12px; border-left: 2px solid var(--ink); font-size: 13.5px; user-select: all; }

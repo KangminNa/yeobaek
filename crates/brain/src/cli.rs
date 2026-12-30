@@ -117,7 +117,7 @@ impl Cli {
 
 /// `YEOBAEK_CLAUDE`가 있으면 그것(시험·다른 설치 위치), 없으면 PATH와 흔한 설치 자리에서 찾은 `claude`.
 /// Finder나 Dock에서 띄운 앱은 터미널의 PATH를 받지 못한다
-fn program() -> PathBuf {
+pub(crate) fn program() -> PathBuf {
     if let Some(p) = std::env::var_os("YEOBAEK_CLAUDE") {
         return p.into();
     }
@@ -150,6 +150,7 @@ pub(crate) fn find(
         ".npm-global/bin",
         ".volta/bin",
         ".bun/bin",
+        "AppData/Roaming/npm",
     ];
     dirs.extend(home.into_iter().flat_map(|h| in_home.map(|d| h.join(d))));
     dirs.extend(["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from));
@@ -272,7 +273,7 @@ fn failure(result: &Value, name: &str) -> BrainError {
     let unavailable = |s: &str| BrainError::Unavailable(s.into());
     match (name, status) {
         ("authentication_failed", _) | (_, Some(401)) => blocked(
-            "Claude Code 로그인이 풀렸습니다. 터미널에서 claude를 열어 다시 로그인해 주세요",
+            "Claude Code 로그인이 풀렸습니다. 설정의 \u{201c}AI 연결\u{201d}에서 다시 로그인해 주세요",
         ),
         ("billing_error", _) => blocked(
             "Claude 계정의 잔액이나 결제에 문제가 있습니다. 터미널에서 claude를 열어 확인해 주세요",

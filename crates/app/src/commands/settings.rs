@@ -104,6 +104,23 @@ pub(crate) async fn remove_ai(id: String, app: AppHandle) -> Result<SetupView, S
     .await
 }
 
+/// 터미널을 열어 CLI의 설치와 로그인을 시작한다
+#[tauri::command]
+pub(crate) async fn connect_cli(id: String, app: AppHandle) -> Result<(), String> {
+    aside(app, move |_| {
+        setup::connect_cli(&id, &yeobaek_brain::config::data_dir()?)
+    })
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn cli_state(
+    id: String,
+    app: AppHandle,
+) -> Result<yeobaek_brain::tools::State, String> {
+    aside(app, move |_| setup::cli_state(&id)).await
+}
+
 /// 고른 모델이 정말 답하는지 짧은 부탁을 하나 보내 본다
 #[tauri::command]
 pub(crate) async fn check_ai(model: String, app: AppHandle) -> Result<String, String> {

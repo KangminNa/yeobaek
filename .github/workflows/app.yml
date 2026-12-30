@@ -53,6 +53,10 @@ jobs:
           npm ci
           npm run app:build -- --ci --bundles ${{ matrix.bundles }} -- --locked
 
+      # "설치하고 로그인하기"가 여는 터미널은 운영체제마다 달라 여기서만 볼 수 있다. 화면(ui/dist)이 있어야 해서 만든 뒤에 한다
+      - name: 터미널 창 열어 보기
+        run: cargo test --locked --release -p yeobaek-app --lib terminal -- --include-ignored
+
       - name: 띄워 보기(맥)
         if: runner.os == 'macOS'
         run: |

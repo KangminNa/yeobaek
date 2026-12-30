@@ -1,6 +1,6 @@
 // 첫 실행 시험: 서재가 없으면 첫 실행 화면이 뜨고, 서재를 고르기 전에는 닫을 수 없다.
 // 키는 저장할 때 한 번만 save_key로 건너가고, 입력칸은 곧바로 비며, 화면(DOM)과 다른 명령 어디에도 남지 않는다.
-// 쓸 수 있는 CLI가 없으면 설치·로그인 명령을 보이고, 로그인하고 돌아오면 첫 실행에서만 골라 준다. 다른 CLI와 API를 더하고 지운다.
+// 쓸 수 있는 CLI가 없으면 단추로 터미널을 열어 설치·로그인하고, 끝나면 저절로 바뀐다. 다른 AI를 쓰고 있으면 몰래 바꾸지 않는다. 다른 CLI와 API를 더하고 지운다.
 // 기능별 모델을 바꾸면 바로 저장한다. 동기화 폴더를 고르면 까닭을 보여주고 서재가 정해지지 않는다.
 // 지난 대화 가져오기는 서재를 고른 뒤에만 되고 결과를 한 줄로 알린다. 첫 글을 만들면 화면이 닫히고 그 글이 열린다.
 // "설정"으로 다시 연다. 서재가 있으면 Esc로 닫는다. 글은 HTML이 아니다.
@@ -77,6 +77,11 @@ const OPENAI = 'sk-proj-OPENSECRET0123456789abcdef';
         if (args.model.startsWith('ai-')) throw '“집”에 연결하지 못했습니다. 그 프로그램이 켜져 있는지 봐 주세요';
         return '답이 왔습니다. 쓸 수 있습니다.';
       }
+      if (cmd === 'connect_cli') {
+        if (window.__noTerminal) throw '터미널을 열지 못했습니다. “터미널 명령 보기”의 명령을 직접 붙여 넣어 주세요';
+        return null;
+      }
+      if (cmd === 'cli_state') return window.__cli?.[args.id] ?? 'missing';
       if (cmd === 'add_ai') {
         if (args.draft.command.includes('없는')) throw '없는 명령을 찾지 못했습니다';
         const id = `ai-${v.links.length + 1}`;
@@ -141,12 +146,17 @@ const OPENAI = 'sk-proj-OPENSECRET0123456789abcdef';
   const noKey = () => page.$$eval('.setup-nokey', (e) => e.map((x) => x.textContent));
   const aiSaid = () => page.textContent('.ai > .setup-msg');
   await page.waitForSelector('.setup-need');
-  assert.match(await page.textContent('.setup-need'), /^고른 모델은 API 키가 없어서 쓸 수 없습니다\. 아래에서 CLI를 설치하거나/);
+  assert.match(await page.textContent('.setup-need'), /^고른 모델은 API 키가 없어서 쓸 수 없습니다\. 아래에서 CLI를 연결하거나/);
   assert.strictEqual(await page.isVisible('.setup-need button'), false);
-  assert.strictEqual(await page.isVisible('[data-cli=claude-code] >> text=install claude-code'), true);
-  assert.strictEqual(await page.isVisible('[data-cli=codex] >> text=install codex'), false, '나머지는 접어 둔다');
+  assert.strictEqual(await page.isVisible('[data-cli=claude-code] >> text=설치하고 로그인하기'), true);
+  assert.strictEqual(await page.isVisible('[data-cli=claude-code] >> text=install claude-code'), false, '명령은 접어 둔다');
   if (process.argv[2]) await page.screenshot({ path: process.argv[2].replace(/(\.png)?$/, '-need.png') });
-  // 명령 복사
+  // 터미널을 열지 못하면 까닭과 다른 길을 말한다. 직접 하려면 명령을 복사한다
+  await page.evaluate(() => (window.__noTerminal = true));
+  await page.click('[data-cli=claude-code] >> text=설치하고 로그인하기');
+  await page.waitForFunction(() => document.querySelector('[data-cli=claude-code] .setup-msg').textContent.includes('열지 못했습니다'));
+  await page.evaluate(() => (window.__noTerminal = false));
+  await page.click('[data-cli=claude-code] summary');
   await page.evaluate(() => Object.defineProperty(navigator, 'clipboard', { value: { writeText: async (t) => void (window.__copied = t) } }));
   await page.click('[data-cli=claude-code] .ai-command:nth-of-type(1) button');
   assert.strictEqual(await page.evaluate(() => window.__copied), 'install claude-code');
@@ -165,11 +175,14 @@ const OPENAI = 'sk-proj-OPENSECRET0123456789abcdef';
   assert.strictEqual(await page.textContent('[data-cli=claude-code] code'), 'claude auth login');
   assert.strictEqual((await calls('save_models')).length, 0);
 
-  // 1-3) 로그인하고 돌아왔다: 키가 하나도 없는 첫 실행이니 골라 주고 그렇게 말한다
-  await page.waitForTimeout(100);
-  await back({ 'claude-code': 'ready', codex: 'ready' });
-  await page.waitForFunction(() => document.querySelector('.ai > .setup-msg').textContent.includes('골라 두었습니다'));
-  assert.match(await aiSaid(), /로그인된 Claude Code로/);
+  // 1-3) 단추로 터미널을 연다: 창으로 돌아오지 않아도 끝나면 저절로 바뀌고, 쓸 수 있는 AI가 그것뿐이니 골라 준다
+  await page.click('[data-cli=claude-code] >> role=button[name="로그인하기"]');
+  await page.waitForFunction(() => document.querySelector('[data-cli=claude-code] .setup-msg').textContent.includes('저절로 바뀝니다'));
+  assert.deepStrictEqual((await calls('connect_cli')).map((c) => c.args), [{ id: 'claude-code' }, { id: 'claude-code' }], '화면은 이름표만 보낸다');
+  if (process.argv[2]) await page.screenshot({ path: process.argv[2].replace(/(\.png)?$/, '-login.png') });
+  await page.evaluate(() => (window.__cli = { 'claude-code': 'ready', codex: 'ready' }));
+  await page.waitForFunction(() => document.querySelector('.ai > .setup-msg').textContent.includes('연결했습니다'));
+  assert.match(await aiSaid(), /^Claude Code를 연결했습니다/);
   assert.deepStrictEqual((await calls('save_models'))[0].args.models, { chat: 'claude-code/default', auto: 'claude-code/default', make: 'claude-code/default', photo: '' });
   assert.strictEqual(await page.isVisible('.setup-need'), false);
   assert.strictEqual(await page.inputValue('select[data-role=all]'), 'claude-code/default');
@@ -452,6 +465,15 @@ const OPENAI = 'sk-proj-OPENSECRET0123456789abcdef';
   });
   assert.strictEqual(await page.inputValue('select[data-role=make]'), 'claude-code/default');
   assert.strictEqual(await page.evaluate(() => document.activeElement.dataset.role), 'all', '초점을 잃지 않는다');
+  // 키로 쓰고 있으면 다른 CLI를 연결해도 몰래 바꾸지 않는다
+  await page.click('[role=tab] >> text=CLI로');
+  const count = (await calls('save_models')).length;
+  await page.click('[data-cli=codex] >> text=설치하고 로그인하기');
+  await page.evaluate(() => (window.__cli = { 'claude-code': 'ready', codex: 'ready' }));
+  await page.waitForFunction(() => document.querySelector('[data-cli=codex] .setup-msg').textContent.includes('연결했습니다'));
+  assert.strictEqual(await page.isVisible('[data-cli=codex] >> text=이 AI로 쓰기'), true);
+  assert.strictEqual((await calls('save_models')).length, count);
+  await page.click('[role=tab] >> text=API로');
   // 그림은 CLI로 바꿀 수 없다: 그 줄에만 말하고 단추로 건드리지 않는다
   await page.click(`${O} >> text=키 지우기`);
   await page.waitForFunction(() => /^대화에 고른/.test(document.querySelector('.setup-need').textContent));

@@ -63,6 +63,18 @@ fn gemini() -> Option<PathBuf> {
     })
 }
 
+/// 아는 CLI가 있는 폴더. 찾지 못했으면 `None`
+pub fn folder_of(id: &str) -> Option<PathBuf> {
+    let program = match id {
+        CODEX => codex()?,
+        GEMINI => gemini()?,
+        crate::cli::PROVIDER => crate::cli::program(),
+        _ => return None,
+    };
+    let dir = program.parent()?;
+    dir.is_absolute().then(|| dir.to_path_buf())
+}
+
 /// CLI가 이 컴퓨터에서 어떤가
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -303,7 +315,7 @@ fn why(name: &str, login: &str, text: &str) -> BrainError {
         "log in",
     ]) {
         BrainError::Blocked(format!(
-            "{name}에 로그인해 주세요. 터미널에서 이 명령을 실행하면 됩니다: {login}"
+            "{name}에 로그인해 주세요. 설정의 \u{201c}AI 연결\u{201d}에서 할 수 있습니다(터미널에서는 {login})"
         ))
     } else if has(&["model"]) {
         unavailable(format!(

@@ -48,24 +48,26 @@ fn search_url(words: &str) -> Result<Url, String> {
 }
 
 fn run(opener: &[&str], url: &str) -> Result<(), String> {
-    let failed = || "브라우저를 열지 못했습니다. 주소를 복사해서 열어 주세요".to_string();
-    let mut child = Command::new(opener[0])
-        .args(&opener[1..])
-        .arg(url)
+    launched(Command::new(opener[0]).args(&opener[1..]).arg(url))
+        .map_err(|_| "브라우저를 열지 못했습니다. 주소를 복사해서 열어 주세요".into())
+}
+
+/// 다른 프로그램을 여는 명령을 띄우고, 실패를 알리는지 잠깐 본다
+pub(crate) fn launched(command: &mut Command) -> std::io::Result<()> {
+    let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .spawn()
-        .map_err(|_| failed())?;
+        .spawn()?;
     let start = Instant::now();
     while start.elapsed() < WAIT {
-        match child.try_wait() {
-            Ok(Some(s)) if s.success() => return Ok(()),
-            Ok(Some(_)) | Err(_) => return Err(failed()),
-            Ok(None) => std::thread::sleep(Duration::from_millis(30)),
+        match child.try_wait()? {
+            Some(s) if s.success() => return Ok(()),
+            Some(_) => return Err(std::io::Error::other("여는 명령이 실패했다")),
+            None => std::thread::sleep(Duration::from_millis(30)),
         }
     }
-    // 브라우저가 이 명령에 붙어 도는 경우. 끝나면 거둔다
+    // 연 프로그램이 이 명령에 붙어 도는 경우. 끝나면 거둔다
     std::thread::spawn(move || child.wait());
     Ok(())
 }
