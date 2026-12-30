@@ -7981,7 +7981,7 @@ dependencies = [
 
 [[package]]
 name = "yeobaek-app"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "base64 0.23.1",
  "blake3",
@@ -8011,7 +8011,7 @@ dependencies = [
 
 [[package]]
 name = "yeobaek-brain"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "anthropic",
  "base64 0.23.1",
@@ -8031,7 +8031,7 @@ dependencies = [
 
 [[package]]
 name = "yeobaek-core"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "blake3",
  "serde",
@@ -8040,7 +8040,7 @@ dependencies = [
 
 [[package]]
 name = "yeobaek-daemon"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "clap",
  "serde_json",
@@ -8052,7 +8052,7 @@ dependencies = [
 
 [[package]]
 name = "yeobaek-library"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "blake3",
  "dirs 6.0.0",
@@ -8070,7 +8070,7 @@ dependencies = [
 
 [[package]]
 name = "yeobaek-store"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "rusqlite",
 ]
