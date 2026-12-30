@@ -312,7 +312,11 @@ mod tests {
         } else {
             format!("echo ok > '{}'", mark.display())
         };
-        open(&job(None, &line), &d.join("앱 자료")).unwrap();
+        // 설치 명령이 스스로 끝내도(윈도의 exit) 이어서 로그인까지 간다
+        let install = if cfg!(windows) { "exit 3" } else { "false" };
+        let mut j = job(Some(Install::Line(install)), &line);
+        j.exe = if cfg!(windows) { "cmd" } else { "ls" };
+        open(&j, &d.join("앱 자료")).unwrap();
         for _ in 0..60 {
             if mark.exists() {
                 return;
