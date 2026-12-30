@@ -7,7 +7,7 @@ const { menu } = require('./lib/app.cjs');
 const { openSuggest } = require('./lib/suggest.cjs');
 
 (async () => {
-  const { browser, page, receive, open, calls } = await openSuggest({ width: 1440, height: 900 });
+  const { browser, page, receive, open, calls } = await openSuggest({ width: 1440, height: 900 }, () => localStorage.setItem('yeobaek.suggest', '1'));
   const box = (s) => page.evaluate((s) => { const r = document.querySelector(s).getBoundingClientRect(); return [Math.round(r.left), Math.round(r.right)]; }, s);
   const seen = async () => [await page.isVisible('#suggest-panel'), await page.isVisible('#panel')];
   const pressed = () => page.$$eval('#show-suggest, #show-panel', (l) => l.map((b) => b.ariaPressed === 'true'));
@@ -99,7 +99,7 @@ const { openSuggest } = require('./lib/suggest.cjs');
   await page.keyboard.press('Control+1');
   assert.strictEqual(await focus(), 'editor');
 
-  // 추천 칸을 닫아 둔 동안에는 저절로 추천도 쉰다
+  // 저절로 추천을 켰어도(기본은 꺼짐) 추천 칸을 닫아 둔 동안에는 쉰다
   assert.deepStrictEqual((await calls('set_suggesting')).map((c) => c.on), [true, false]);
 
   // 물음 칸에서 조합 중 Esc는 조합을 그만두는 것이다
