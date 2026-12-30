@@ -11,7 +11,7 @@ const { openSuggest, TEXT, HERE, SHADE, CALL } = require('./lib/suggest.cjs');
     window.__t.short = '목적을 적거나 100자 넘게 쓰면 추천할 수 있습니다.';
   });
   const undo = () => page.keyboard.press('Control+z');
-  assert.deepStrictEqual(await calls('set_suggesting'), [{ on: true }]);
+  assert.deepStrictEqual(await calls('set_suggesting'), [{ on: false }], '켜기 전에는 저절로 추천하지 않는다');
 
   // 짧으면 까닭을 보이고 눌러도 부르지 않는다
   await page.waitForFunction(() => /100자 넘게/.test(document.querySelector('#suggest-status').textContent));
@@ -142,17 +142,22 @@ const { openSuggest, TEXT, HERE, SHADE, CALL } = require('./lib/suggest.cjs');
   await page.click('#suggest-past .suggest-insert');
   await page.waitForFunction(() => window.yeobaek.view.state.doc.toString().includes('새 추천 글이다.'));
 
-  // 저절로 하는 일이 쉬면 까닭을 그 칸 옆에. 끄면 다음에 켤 때도 꺼져 있다
+  // 켜면 저절로 하는 일이 쉬는 까닭을 그 칸 옆에. 켠 것도 끈 것도 앱을 다시 열 때 그대로다
+  const reopened = async () => {
+    await page.reload();
+    await page.waitForFunction(() => window.__calls.some((c) => c.cmd === 'set_suggesting'));
+    return calls('set_suggesting');
+  };
   await page.evaluate(() => { window.__t.resting = '오늘 저절로 쓸 몫을 다 써서 쉽니다.'; });
   await page.click('#auto-section summary');
-  await page.uncheck('#suggest-auto');
   await page.check('#suggest-auto');
   await page.waitForFunction(() => /다 써서 쉽니다/.test(document.querySelector('#suggest-rest').textContent));
   await page.uncheck('#suggest-auto');
   await page.waitForFunction(() => document.querySelector('#suggest-rest').textContent === '');
-  await page.reload();
-  await page.waitForFunction(() => window.__calls.some((c) => c.cmd === 'set_suggesting'));
-  assert.deepStrictEqual(await calls('set_suggesting'), [{ on: false }]);
+  await page.check('#suggest-auto');
+  assert.deepStrictEqual(await reopened(), [{ on: true }]);
+  await page.uncheck('#suggest-auto');
+  assert.deepStrictEqual(await reopened(), [{ on: false }]);
   await browser.close();
   console.log('ALL OK');
 })().catch((e) => { console.error(e); process.exit(1); });

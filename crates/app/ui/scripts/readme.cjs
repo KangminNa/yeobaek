@@ -18,10 +18,6 @@ const TEXT = `느티나무가 베인 것은 유월이었다. 주차할 자리가
 구청에 전화를 걸었더니 담당자는 나무를 '시설'이라고 불렀다. 시설 하나가 낡아서 치웠다는 말투였다.
 
 ${HERE}`;
-const NEXT = `짐작만은 아니었다. 축소 모형 실험에서는 나무 한 그루가 건물 벽을 최대 2.3도 식혔다[1]. [그 나무 아래에서 본 것]이 먼저 떠올랐다.
-
-[1] Assessing the Cooling Benefits of Tree Shade, https://doi.org/10.3390/urbansci2010004`;
-
 const card = (id, kind, about, summary, title, doi, quote) => ({
   id, kind, about, summary, sources: [{ title, locator: `https://doi.org/${doi}`, quote }],
   keywords: [], anchor_text: HERE, status: 'new', trigger_reason: '{}', created_at_ms: 1,
@@ -35,17 +31,8 @@ const CARDS = [
     'providing no evidence of a consistent positive relationship'),
 ];
 
-function fake({ TEXT, HERE, NEXT, CARDS }) {
-  const { opened, suggested } = window.__fake;
-  const at = (t) => [TEXT.indexOf(t), TEXT.indexOf(t) + t.length];
-  const version = (what, why, text, make) => ({
-    what, why, text, make, after: at(HERE), tail: HERE,
-    basis: [
-      { kind: 'here', title: '', text: HERE, card: null, range: at(HERE) },
-      { kind: 'card', title: '그늘이 식히는 정도', text: CARDS[0].sources[0].quote, card: 'c1', range: null },
-    ],
-  });
-  const item = (index, v) => ({ event: 7, index, placed: false, off: false, versions: [v] });
+function fake({ TEXT, CARDS }) {
+  const { opened } = window.__fake;
   const now = {
     focus: ['그늘', '골목', '느티나무'],
     hesitations: [{ at_ms: 1, deleted: '확실히 나무 때문이다', sentence: '나무가 없어서 그랬을 것이다.' }],
@@ -55,14 +42,6 @@ function fake({ TEXT, HERE, NEXT, CARDS }) {
   };
   const names = ['글 종류', '누가 읽나', '한 문장으로'];
   window.__fake.install(async (cmd, args) => {
-    if (cmd === 'suggest_view')
-      return suggested({
-        done: { event: 7, at: Date.now(), model: '보기' },
-        items: [
-          item(0, version('짐작을 확인한 숫자', '더위의 까닭을 짐작으로만 적었습니다', NEXT, 100)),
-          item(1, version('전화를 끊은 뒤', '구청의 말 다음이 비어 있습니다', '전화를 끊고 한참 서 있었다.', 101)),
-        ],
-      });
     if (cmd === 'open_doc')
       return opened(args, {
         title: '베인 나무', text: TEXT, cards: CARDS, now,
@@ -82,17 +61,16 @@ b { font-size: 84px; line-height: 1.2; letter-spacing: -.02em; white-space: nowr
 b i { display: inline-block; width: 5px; height: 84px; margin-left: 14px; background: #000; vertical-align: -14px; }
 p { margin: 24px 0 0; font-size: 22px; line-height: 1.6; }
 strong { display: block; }
-</style><main><b>글은 내가 쓴다.<i></i></b><p><strong>여백</strong>자료와 다음 글은<br>옆에서 찾아 둔다.</p></main>`;
+</style><main><b>글은 내가 쓴다.<i></i></b><p><strong>여백</strong>자료와 반론은<br>옆에 적어 둔다.</p></main>`;
 
 (async () => {
   mkdirSync(out, { recursive: true });
   const { browser, page } = await start({ width: 1440, height: 900, scale: 2 });
   // 글쇠 이름을 맥의 것으로 보인다
   await page.addInitScript(() => Object.defineProperty(navigator, 'platform', { get: () => 'MacIntel' }));
-  await page.addInitScript(fake, { TEXT, HERE, NEXT, CARDS });
+  await page.addInitScript(fake, { TEXT, CARDS });
   await page.goto('/');
   await page.evaluate(() => window.yeobaek.openPath('/서재/글/베인 나무/본문.txt'));
-  await page.waitForSelector('#suggest .suggestion');
   await page.waitForSelector('#cards .card');
   await page.evaluate(() => document.fonts.ready);
   // 흰 바탕의 README에서도 화면의 끝이 보이게 테두리를 두른다

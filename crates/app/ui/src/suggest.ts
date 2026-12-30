@@ -29,8 +29,8 @@ const KIND: Record<SuggestBasis["kind"], string> = {
   library: "서재",
   pin: "결정",
 };
-const ABOUT = "AI가 목적, 쓴 글, 모은 자료를 보고 다음에 이어질 글을 여기에 씁니다. 본문에 넣기를 눌러야 본문이 됩니다.";
-const AUTO = "쓰다가 멈추면 저절로 옵니다. 그때는 가져온 지난 대화를 보내지 않습니다.";
+const ABOUT = "누르면 AI가 목적, 쓴 글, 모은 자료를 보고 이어질 글을 써 봅니다. 본문에 넣기를 눌러야 본문이 됩니다.";
+const AUTO = "쓰다가 멈추면 저절로도 옵니다. 그때는 가져온 지난 대화를 보내지 않습니다.";
 const SENT = "목적, 본문, 모은 자료, 서재에서 찾은 조각(가져온 지난 대화도)을 AI에 보냈습니다. 계속 쓰셔도 됩니다.";
 const RUNNING = "쓰다가 멈춘 사이 AI가 추천 글을 쓰고 있습니다.";
 const KEPT = "새 추천이 왔습니다. 보던 것은 그대로 두었습니다.";
@@ -70,10 +70,10 @@ function marked(text: string): (HTMLElement | string)[] {
 
 /** `reveal`은 정보 칸의 그 카드를 보인다. 없으면 거짓 */
 export function createSuggest(d: Desk, reveal: (card: string) => boolean) {
-  /** 멈추면 저절로 추천. 이 컴퓨터에 남긴다. 끄지 않았으면 켜져 있다 */
+  /** 멈추면 저절로 추천. 이 컴퓨터에 남긴다. 켜지 않았으면 꺼져 있다(글은 쓰는 사람이 이끈다) */
   const AUTO_KEY = "yeobaek.suggest";
   const auto = $("suggest-auto") as HTMLInputElement;
-  auto.checked = localStorage.getItem(AUTO_KEY) !== "0";
+  auto.checked = localStorage.getItem(AUTO_KEY) === "1";
   const panel = $("suggest-panel");
   const go = $("suggest-go");
   const more = $("suggest-new");
