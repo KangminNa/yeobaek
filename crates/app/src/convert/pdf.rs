@@ -223,7 +223,9 @@ fn quick_png(page: &tiny_skia::Pixmap) -> image::ImageResult<Vec<u8>> {
     // 종이가 불투명한 흰색이라 투명도는 버려도 같다
     let rgb: Vec<u8> = page
         .data()
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .flat_map(|p| [p[0], p[1], p[2]])
         .collect();
     let mut out = Vec::new();
