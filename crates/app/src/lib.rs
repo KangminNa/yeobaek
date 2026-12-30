@@ -1,6 +1,7 @@
 //! 여백 데스크톱 앱. 화면(ui/)은 편집기와 패널을 그리고, 파일과 기록은 여기(Rust)가 맡는다.
 //! 화면에 파일 권한을 주지 않는다: 화면은 열기 대화상자로 경로만 고르고, 읽기·쓰기는 명령으로 부탁한다.
 
+pub mod beside;
 pub mod block;
 pub mod cite;
 pub mod collect;
@@ -113,6 +114,7 @@ pub fn run() {
             close_acked: AtomicBool::new(false),
             reviewing: AtomicBool::new(false),
             suggesting: AtomicBool::new(false),
+            beside: AtomicBool::new(false),
         })
         .on_window_event(|window, event| {
             // 저장하지 않은 글을 묻지 않고 버리지 않는다: 닫기 전에 화면에 저장을 부탁한다
@@ -213,6 +215,7 @@ pub fn run() {
             commands::settings::import_sessions,
             commands::settings::forget_sessions,
             commands::library::new_doc,
+            commands::library::list_docs,
             commands::library::add_materials,
             commands::library::search_library,
             commands::close::ask_unsaved,
@@ -234,6 +237,9 @@ pub fn run() {
             commands::auto::suggest_view,
             commands::auto::dismiss_suggestion,
             commands::auto::set_suggesting,
+            commands::auto::beside_view,
+            commands::auto::set_beside,
+            commands::auto::clear_beside,
             commands::auto::set_review,
             commands::auto::review_view,
             commands::auto::predictions_view,

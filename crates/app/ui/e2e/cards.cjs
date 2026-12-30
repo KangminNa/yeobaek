@@ -18,7 +18,7 @@ const CARD = {
 };
 
 (async () => {
-  const { browser, page } = await start({ height: 800 });
+  const { browser, page } = await start({ height: 800, at: { drawer: true } });
   await page.addInitScript((card) => {
     window.__cards = [];
     const { now, opened } = window.__fake;
@@ -134,6 +134,7 @@ const CARD = {
   assert.deepStrictEqual((await past()).slice(0, 2), ['둘째', '첫째 <img src=x>']);
   assert.strictEqual(await page.textContent('#notice'), '둘째');
   assert.doesNotMatch(await page.locator('#past li').first().textContent(), /번/);
+  await page.click('#tab-info');
   await page.click('#past summary');
   await page.click('#past button');
   assert.match(await page.evaluate(() => navigator.clipboard.readText()), /^\d+\/\d+ \d\d:\d\d  .*브라우저를.*\n.*\n.*\n.*첫째 <img src=x>\n.*둘째$/);

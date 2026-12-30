@@ -4,7 +4,7 @@ const assert = require('assert');
 const { start, more } = require('./lib/app.cjs');
 
 (async () => {
-  const { browser, page } = await start({ height: 700 });
+  const { browser, page } = await start({ height: 700, at: { drawer: true } });
   await page.addInitScript(() => {
     const { now, opened } = window.__fake;
     const card = (id, status = 'new') => ({
@@ -66,7 +66,7 @@ const { start, more } = require('./lib/app.cjs');
   await page.$eval(of('a4', '.card-dismiss'), (b) => b.scrollIntoView({ block: 'start' }));
   await page.click(of('a4', '.card-dismiss'));
   await settle();
-  const cut = await page.evaluate(() => document.querySelector('#cards [data-id="a5"]').getBoundingClientRect().top - document.querySelector('#side').getBoundingClientRect().top);
+  const cut = await page.evaluate(() => document.querySelector('#cards [data-id="a5"]').getBoundingClientRect().top - document.querySelector('#panel').getBoundingClientRect().top);
   assert.ok(cut >= -1, `다음 카드의 위가 ${cut}만큼 가려졌다`);
   await page.setViewportSize({ width: 1280, height: 700 });
 

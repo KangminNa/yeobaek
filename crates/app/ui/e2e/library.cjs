@@ -7,7 +7,7 @@ const assert = require('assert');
 const { start, unfold } = require('./lib/app.cjs');
 
 (async () => {
-  const { browser, page } = await start();
+  const { browser, page } = await start({ at: { drawer: true } });
   await page.addInitScript(() => {
     window.__pick = null;
     window.__noLibrary = false;
@@ -90,15 +90,15 @@ const { start, unfold } = require('./lib/app.cjs');
   await page.waitForSelector('#library-hits .warn >> text=서재를 먼저 골라 주세요');
 
   // 6) 접으면 찾기 칸은 숨고, 색인하지 못한 파일은 접은 채로도 알린다. 편 것은 다시 켜도 편 채다
-  await unfold(page, 'library');
+  await page.click('#library .fold > summary');
   assert.strictEqual(await page.isVisible('#library-query'), false);
   await page.evaluate(() => window.__emit('library-indexed', { read: 0, removed: 0, failed: ['깨진.pdf: 읽지 못함'] }));
   await page.waitForSelector('#library-status >> text=읽지 못함 1');
-  await unfold(page, 'library');
-  await page.waitForFunction(() => localStorage.getItem('yeobaek.folds') === '["library"]');
+  await page.click('#library .fold > summary');
+  await page.waitForFunction(() => localStorage.getItem('yeobaek.folds') === '["purpose-section","now-section","library"]');
   await page.reload();
   await page.waitForSelector('#library-query');
-  assert.deepStrictEqual(await page.$$eval('.fold', (fs) => fs.filter((f) => f.open).map((f) => f.closest('section').id)), ['library']);
+  assert.deepStrictEqual(await page.$$eval('.fold', (fs) => fs.filter((f) => f.open).map((f) => f.closest('section').id)), ['purpose-section', 'now-section', 'library']);
 
   // 다시 결과를 띄워 사진을 남긴다
   await page.evaluate(() => (window.__noLibrary = false));

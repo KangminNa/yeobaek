@@ -56,6 +56,13 @@ pub trait Backend: Send {
     fn name(&self) -> &str;
     fn model(&self) -> &str;
     fn run(&mut self, call: &Call) -> Result<Raw, BrainError>;
+    /// 쓰는 대로 지금까지의 글을 통째로 알리며 받는다(스키마와 검색 없는 부름만).
+    /// 흘려 받지 않는 회사는 다 쓴 뒤 한 번 알린다
+    fn stream(&mut self, call: &Call, on_text: &mut dyn FnMut(&str)) -> Result<Raw, BrainError> {
+        let raw = self.run(call)?;
+        on_text(&raw.text);
+        Ok(raw)
+    }
     /// 지난 부름에 든 양을 꺼낸다(실패했어도). 꺼내면 비운다. 답을 버려도 쓴 양은 세려고 둔다
     fn spent(&mut self) -> Usage {
         Usage::default()
@@ -205,6 +212,21 @@ impl<B: Backend> Brain for Engine<B> {
             draft: crate::suggest::parse_suggest(&raw.text)?,
             usage: raw.usage,
         })
+    }
+
+    fn beside(
+        &mut self,
+        req: &crate::beside::BesideRequest,
+        on_text: &mut dyn FnMut(&str),
+    ) -> Result<(String, Usage), BrainError> {
+        let call = Call {
+            system: crate::beside::BESIDE_SYSTEM.into(),
+            user: crate::beside::beside_message(req),
+            schema: None,
+            search: false,
+        };
+        let raw = self.0.stream(&call, on_text)?;
+        Ok((raw.text, raw.usage))
     }
 
     fn manage(

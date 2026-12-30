@@ -2,7 +2,7 @@
 // 읽고 있지 않으면(맨 위이고 마우스도 안 움직였으면) 새 자료가 맨 위에 보인다.
 // Tauri 백엔드는 가짜다. 실행: ui에서 `npm run dev`를 띄운 뒤 `node e2e/hold.cjs [스크린샷 경로]`.
 const assert = require('assert');
-const { start, unfold, more } = require('./lib/app.cjs');
+const { start, side, unfold, more } = require('./lib/app.cjs');
 
 const card = (id) => ({
   id, kind: 'evidence', about: `자료 ${id}`, summary: `${id}의 요약입니다. 두 줄쯤 되는 글이라 카드마다 높이가 있습니다.`,
@@ -37,6 +37,9 @@ const view = (open) => ({ open, hits: 0, missed: 0, recent: [] });
   await page.goto('/');
   await page.mouse.move(5, 5);
   await page.evaluate(() => window.yeobaek.openPath('/서재/글/첫 글/본문.txt'));
+  await side(page, 'panel');
+  await page.mouse.move(5, 5);
+  await page.evaluate(() => window.yeobaek.view.focus());
   const come = async (cards, open) => {
     await page.evaluate(([c, g]) => { window.__cards = c; window.__guesses = g; window.__emit('collected', { added: 1, error: null }); }, [cards.map(card), view(open)]);
     await page.waitForTimeout(150);
@@ -44,7 +47,7 @@ const view = (open) => ({ open, hits: 0, missed: 0, recent: [] });
   const top = (sel) => page.$eval(sel, (e) => (e.querySelector('p') ?? e).getBoundingClientRect().top);
   // 화면은 1px 단위로만 구른다
   const stays = async (sel, was, what) => assert.ok(Math.abs((await top(sel)) - was) <= 1, `${what}: ${was} → ${await top(sel)}`);
-  const scrolled = () => page.$eval('#side', (e) => e.scrollTop);
+  const scrolled = () => page.$eval('#panel', (e) => e.scrollTop);
 
   // 1) 읽고 있지 않으면 새 자료가 보인다
   await come(['a1', 'a2', 'a3', 'a4'], [guess(1, ['p1', 'p2'])]);
@@ -108,10 +111,10 @@ const view = (open) => ({ open, hits: 0, missed: 0, recent: [] });
   const many = ['c1', 'c2', 'c3', 'c4', 'c5', 'c6', 'c7', 'c8'];
   await come(many, [guess(9, ['r1'])]);
   await page.click('.prediction summary');
-  await unfold(page, 'predict-section'); // 다시 누르면 접힌다
+  await page.click('#predict-section .fold > summary'); // 다시 누르면 접힌다
   await unfold(page, 'library');
-  await page.setViewportSize({ width: 1280, height: 230 }); // 카드는 보이지 않고 아래 묶음들만 보인다
-  await page.$eval('#side', (p) => { document.activeElement.blur(); p.scrollTop = p.scrollHeight; });
+  await page.setViewportSize({ width: 1280, height: 420 }); // 카드는 보이지 않고 아래 묶음들만 보인다
+  await page.$eval('#panel', (p) => { document.activeElement.blur(); p.scrollTop = p.scrollHeight; });
   await page.mouse.move(5, 5);
   const title = await top('#library summary');
   await come(['r1', ...many], []);

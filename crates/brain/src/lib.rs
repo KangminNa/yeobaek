@@ -14,6 +14,7 @@ use yeobaek_core::guard::{self, BlockReason, GuardConfig, Item, ItemKind, Verdic
 use own::Cited;
 
 pub mod anthropic;
+pub mod beside;
 pub mod block;
 pub mod by_web;
 pub mod cli;
@@ -351,6 +352,17 @@ pub trait Brain: Send {
     ) -> Result<suggest::SuggestMade, BrainError> {
         Err(BrainError::Unavailable(
             "이 두뇌는 쓸거리를 추천하지 않습니다".into(),
+        ))
+    }
+    /// 같이 쓰기: 옆 칸에 쓸 한 문단. 쓰는 대로 지금까지의 글을 `on_text`로 알린다(흘려 주지 않는 회사면 다 쓴 뒤 한 번).
+    /// 밖에서는 확인까지 하는 [`beside::beside`]로 부른다
+    fn beside(
+        &mut self,
+        _req: &beside::BesideRequest,
+        _on_text: &mut dyn FnMut(&str),
+    ) -> Result<(String, Usage), BrainError> {
+        Err(BrainError::Unavailable(
+            "이 두뇌는 같이 쓰지 않습니다".into(),
         ))
     }
     /// 말로 자료원 관리. 제안만 낸다. 밖에서는 [`manage::manage`]로 부른다

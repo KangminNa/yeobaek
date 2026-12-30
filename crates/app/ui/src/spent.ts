@@ -10,6 +10,7 @@ const JOB: Record<string, string> = {
   collect: "자료 찾기",
   review: "검토",
   suggest: "추천 글",
+  beside: "같이 쓰기",
   chat: "대화",
   make: "AI에게 쓰기",
   block: "블록",

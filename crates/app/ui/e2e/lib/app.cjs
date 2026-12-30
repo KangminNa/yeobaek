@@ -3,7 +3,8 @@
 // 이 폴더의 파일은 시험이 아니다(시험은 e2e/*.cjs).
 const { chromium } = require('playwright');
 
-async function start({ width = 1280, height = 900, scale = 1 } = {}) {
+/** `at`은 처음에 보일 옆 칸: { tab: 'talk' }, { drawer: true }(자료를 편 채) */
+async function start({ width = 1280, height = 900, scale = 1, at = null } = {}) {
   const browser = await chromium.launch();
   // `npm run e2e`는 자기가 띄운 화면의 주소를 준다. 시험 하나만 node로 돌릴 때는 `npm run dev`의 주소
   const baseURL = process.env.YEOBAEK_UI ?? 'http://localhost:1420';
@@ -16,6 +17,7 @@ async function start({ width = 1280, height = 900, scale = 1 } = {}) {
   // 시험을 고치는 동안에는 짧게 기다린다
   if (process.env.YEOBAEK_WAIT) page.setDefaultTimeout(Number(process.env.YEOBAEK_WAIT));
   await page.addInitScript(fake);
+  if (at) await page.addInitScript((at) => localStorage.getItem('yeobaek.side') ?? localStorage.setItem('yeobaek.side', JSON.stringify(at)), at);
   return { browser, page };
 }
 
@@ -70,6 +72,8 @@ function fake() {
           if (cmd === 'predictions_view' && !out?.open) return { open: [], hits: 0, missed: 0, recent: [] };
           // 글을 열면 늘 읽는 두 칸은 시험이 정하지 않으면 빈 답
           if (cmd === 'suggest_view' && !out?.items) return window.__fake.suggested({});
+          if (cmd === 'list_docs' && !Array.isArray(out)) return [];
+          if (cmd === 'beside_view' && !out?.turns) return { on: false, turns: [], short: null, running: false, resting: null };
           if (cmd === 'spent_view' && !out?.rows) return { total: 0, cached: 0, rows: [], before: 0 };
           if (cmd === 'reading_view' && !out?.rows) return { done: null, rows: [], claims: [], unquoted: 0, fit: now.purpose, stale: false, chars: 0, min_chars: 200 };
           return out;
@@ -79,17 +83,26 @@ function fake() {
   };
 }
 
-/** 여백에 접힌 묶음을 편다(now-section, purpose-section, predict-section, library, …) */
-const unfold = (page, id) => page.click(`#${id} .fold > summary`);
+/** 옆 칸의 그 자리를 보이게 한다: along, talk, info는 탭, panel은 자료 */
+async function side(page, id) {
+  if (id !== 'panel') return page.click(`#tab-${id}`);
+  if (await page.isHidden('#panel')) await page.click('#show-panel');
+}
+
+/** 접힌 묶음을 편다(now-section, purpose-section, predict-section, library, …). 있는 탭이나 자료부터 보인다 */
+async function unfold(page, id) {
+  await side(page, await page.$eval(`#${id}`, (e) => e.closest('.page').id));
+  if (!(await page.$eval(`#${id} .fold`, (f) => f.open))) await page.click(`#${id} .fold > summary`);
+}
 
 /** 카드의 접어 둔 출처와 단추를 모두 편다 */
 const more = (page, at = '#cards') => page.$$eval(`${at} .more`, (l) => l.forEach((d) => { d.open = true; }));
 
-/** 메뉴를 열고 그 안의 단추를 누른다. 켜고 끄는 단추는 눌러도 메뉴가 열려 있으므로 닫아 둔다 */
+/** 막대의 메뉴(글 목록이나 메뉴)를 펴고 그 안의 단추를 누른다 */
 async function menu(page, id) {
-  if (await page.isHidden('#menu')) await page.click('#menu-open');
+  const box = await page.$eval(id, (b) => b.closest('.menu').id);
+  if (await page.isHidden(`#${box}`)) await page.click(`#${box}-open`);
   await page.click(id);
-  if (await page.$eval(id, (b) => b.matches('.switch'))) await page.click('#menu-open');
 }
 
-module.exports = { start, unfold, menu, more };
+module.exports = { start, side, unfold, menu, more };

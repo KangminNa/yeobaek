@@ -15,7 +15,9 @@ use yeobaek_library::root::{RealProbe, check_doc};
 use crate::block::BlockView;
 use crate::cite::Cited;
 use crate::collect::Job;
-use crate::commands::auto::{spawn_cards, spawn_collect, spawn_review, spawn_suggest};
+use crate::commands::auto::{
+    spawn_beside, spawn_cards, spawn_collect, spawn_review, spawn_suggest,
+};
 use crate::commands::library::spawn_reindex;
 use crate::convert;
 use crate::doc_place::{Place, copy, place};
@@ -120,6 +122,7 @@ pub(crate) fn open_doc(
     let opened = Session::open_with(&path, |session, text| {
         session.set_reviewing(state.reviewing.load(Ordering::SeqCst));
         session.suggesting = state.suggesting.load(Ordering::SeqCst);
+        session.beside = state.beside.load(Ordering::SeqCst);
         Ok(Opened {
             review: session.review_view()?,
             predictions: session.predictions_view()?,
@@ -190,7 +193,7 @@ fn record_and_start(
     state: &AppState,
 ) -> Result<Status, String> {
     let c = clock();
-    let (status, pending, due, review, suggest) = with_doc(state, path, |s| {
+    let (status, pending, due, review, suggest, beside) = with_doc(state, path, |s| {
         let mut status = s.record(edits, idle.then_some(c))?;
         let mut pending = None;
         if idle {
@@ -214,7 +217,10 @@ fn record_and_start(
         } else {
             None
         };
-        Ok((status, pending, s.take_library_due(), review, suggest))
+        // 멈추기를 기다리지 않는다: 글쓴이가 쓰는 동안 옆에서 같이 쓴다
+        let beside = s.take_beside(c, state.collector.hold(Job::Beside, &today()))?;
+        let due = s.take_library_due();
+        Ok((status, pending, due, review, suggest, beside))
     })?;
     if let Some(ask) = due {
         spawn_cards(app.clone(), path.into(), ask);
@@ -224,6 +230,9 @@ fn record_and_start(
     }
     if let Some(p) = suggest {
         spawn_suggest(app.clone(), p);
+    }
+    if let Some(p) = beside {
+        spawn_beside(app.clone(), p);
     }
     if let Some(r) = review {
         spawn_review(app, r);

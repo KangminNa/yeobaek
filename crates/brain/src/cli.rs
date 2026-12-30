@@ -59,7 +59,8 @@ impl Cli {
         }
     }
 
-    fn args(&self, call: &Call) -> Vec<String> {
+    /// `live`면 쓰는 대로 글 조각을 받는다
+    fn args(&self, call: &Call, live: bool) -> Vec<String> {
         let mut a: Vec<String> = [
             "-p",
             "--output-format",
@@ -82,6 +83,9 @@ impl Cli {
         ]
         .map(String::from)
         .into();
+        if live {
+            a.push("--include-partial-messages".into());
+        }
         // dontAsk는 미리 허락하지 않은 도구를 거절한다. 켠 도구만 허락한다
         if call.search {
             a.push("--allowedTools".into());
@@ -254,6 +258,8 @@ struct Reader {
     message: (String, Usage),
     /// assistant 줄의 실패 종류 이름(`authentication_failed` 등)
     error: String,
+    /// 쓰는 중인 글. 다시 해 보면(새 답이 시작하면) 처음부터다
+    live: String,
     done: Option<Result<Raw, BrainError>>,
 }
 
@@ -402,6 +408,14 @@ impl Reader {
             Some("system") if v["subtype"] == "api_retry" => {
                 self.done = give_up(&v).map(Err);
             }
+            Some("stream_event") => {
+                let e = &v["event"];
+                if e["type"] == "message_start" {
+                    self.live.clear();
+                } else if let Some(t) = e["delta"]["text"].as_str() {
+                    self.live.push_str(t);
+                }
+            }
             Some("assistant") => {
                 if let Some(e) = v["error"].as_str() {
                     self.error = e.into();
@@ -489,10 +503,29 @@ impl Backend for Cli {
     }
 
     fn run(&mut self, call: &Call) -> Result<Raw, BrainError> {
+        self.go(call, None)
+    }
+
+    fn stream(&mut self, call: &Call, on_text: &mut dyn FnMut(&str)) -> Result<Raw, BrainError> {
+        self.go(call, Some(on_text))
+    }
+
+    fn spent(&mut self) -> Usage {
+        std::mem::take(&mut self.spent)
+    }
+}
+
+impl Cli {
+    /// 한 번 부른다. `on_text`가 있으면 쓰는 대로 지금까지의 글을 알린다
+    fn go(
+        &mut self,
+        call: &Call,
+        mut on_text: Option<&mut dyn FnMut(&str)>,
+    ) -> Result<Raw, BrainError> {
         let dir = TempDir::new("cli")
             .map_err(|_| BrainError::Unavailable("임시 폴더를 만들지 못했습니다".into()))?;
         let mut child = command(&self.program)
-            .args(self.args(call))
+            .args(self.args(call, on_text.is_some()))
             .current_dir(dir.path())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -525,11 +558,18 @@ impl Backend for Cli {
         let deadline = Instant::now() + self.timeout;
         let mut reader = Reader::default();
         let structured = call.schema.is_some();
+        let mut told = String::new();
         let out = loop {
             let left = deadline.saturating_duration_since(Instant::now());
             match rx.recv_timeout(left) {
                 Ok(line) => {
                     reader.line(&line, structured);
+                    if let Some(tell) = on_text.as_mut()
+                        && told != reader.live
+                    {
+                        told.clone_from(&reader.live);
+                        tell(&told);
+                    }
                     if let Some(done) = reader.done.take() {
                         break done;
                     }
@@ -555,10 +595,6 @@ impl Backend for Cli {
         }
         let_finish(child, (rx, dir));
         out
-    }
-
-    fn spent(&mut self) -> Usage {
-        std::mem::take(&mut self.spent)
     }
 }
 
@@ -714,6 +750,49 @@ mod tests {
             r[k] = v.clone();
         }
         r
+    }
+
+    /// 같이 쓰기: 쓰는 대로 받는다. 끊겨서 다시 시작하면 처음부터 다시 보인다
+    #[test]
+    fn text_arrives_while_claude_writes() {
+        let d = TempDir::new("cli-live").unwrap();
+        let event = |e: Value| json!({"type": "stream_event", "event": e});
+        let piece = |t: &str| {
+            event(
+                json!({"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": t}}),
+            )
+        };
+        let p = fake(
+            d.path(),
+            &[
+                event(json!({"type": "message_start", "message": {}})),
+                piece("끊긴 글"),
+                event(json!({"type": "message_start", "message": {}})),
+                event(
+                    json!({"type": "content_block_delta", "index": 0, "delta": {"type": "thinking_delta", "thinking": "생각"}}),
+                ),
+                piece("담장 밑은"),
+                piece(" 서늘했다."),
+                result(json!({"result": "담장 밑은 서늘했다."})),
+            ],
+        );
+        let call = |schema| Call {
+            system: "쓴다".into(),
+            user: "재료".into(),
+            schema,
+            search: false,
+        };
+        let mut live: Vec<String> = Vec::new();
+        let mut cli = Cli::with(p, "default", Duration::from_secs(10));
+        let raw = cli
+            .stream(&call(None), &mut |t| live.push(t.into()))
+            .unwrap();
+        assert_eq!(raw.text, "담장 밑은 서늘했다.");
+        assert_eq!(live, ["끊긴 글", "", "담장 밑은", "담장 밑은 서늘했다."]);
+        let args = || std::fs::read_to_string(d.path().join("args")).unwrap();
+        assert!(args().contains("--include-partial-messages"));
+        cli.run(&call(None)).unwrap();
+        assert!(!args().contains("--include-partial-messages"));
     }
 
     #[test]

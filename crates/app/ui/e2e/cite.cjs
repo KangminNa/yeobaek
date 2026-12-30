@@ -5,7 +5,7 @@ const assert = require('assert');
 const { start, more } = require('./lib/app.cjs');
 
 (async () => {
-  const { browser, page } = await start({ height: 700 });
+  const { browser, page } = await start({ height: 700, at: { drawer: true } });
   await page.addInitScript(() => {
     const { now, opened } = window.__fake;
     const src = (n) => ({ title: `자료 ${n} <b>`, locator: `https://a.kr/${n}`, quote: '구절' });

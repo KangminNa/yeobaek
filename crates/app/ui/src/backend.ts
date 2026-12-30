@@ -791,3 +791,44 @@ export const askUnsaved = (closing: boolean) =>
   invoke<"retry" | "leave" | "stay">("ask_unsaved", { closing }).catch(() => "stay" as const);
 export const closeNow = () => invoke<void>("close_now");
 export const closeCancel = () => invoke<void>("close_cancel");
+
+// 같이 쓰기(beside.rs)
+
+/** AI가 옆 칸에 쓴 한 문단 */
+export interface BesideTurn {
+  /** 써줘와 같은 요청 번호. 넣을 때 편집에 단다 */
+  make: number;
+  text: string;
+  /** 넣을 자리: 그때 내가 쓰던 문단 바로 뒤. 모르면 null */
+  after: Range | null;
+  tail: string;
+  /** 지금 본문에 있다 */
+  placed: boolean;
+}
+export interface BesideView {
+  on: boolean;
+  turns: BesideTurn[];
+  /** 아직 쓰지 않는 까닭 */
+  short: string | null;
+  running: boolean;
+  /** 켜 두었는데 쉬는 까닭 */
+  resting: string | null;
+}
+export const besideView = () => invoke<BesideView>("beside_view");
+/** 켜면 바로 쓰기 시작한다 */
+export const setBeside = (on: boolean) => invoke<void>("set_beside", { on });
+/** 새로 쓰기 */
+export const clearBeside = () => invoke<void>("clear_beside");
+/** 쓰는 중인 글이 지금까지의 것 통째로 온다 */
+export const onBesideLive = (f: (note: { path: string; text: string }) => void) =>
+  listen<{ path: string; text: string }>("beside_live", (e) => f(e.payload));
+export const onBeside = (f: (note: CollectedNote) => void) => listen<CollectedNote>("beside", (e) => f(e.payload));
+
+/** 글 목록의 한 줄. `at`은 마지막으로 고친 때 */
+export interface DocRow {
+  path: string;
+  title: string;
+  at: number;
+}
+/** 서재의 글, 최근에 고친 것부터 */
+export const listDocs = () => invoke<DocRow[]>("list_docs");

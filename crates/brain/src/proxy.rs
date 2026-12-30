@@ -238,6 +238,17 @@ impl Proxy {
         counted(brain, sink, |a| a.usage, run)
     }
 
+    /// 같이 쓰기. 저절로 도는 일이라 자동 수집 두뇌로 부른다. `on_text`는 쓰는 중인 글(확인 전)
+    pub fn beside(
+        &mut self,
+        req: &crate::beside::BesideRequest,
+        on_text: &mut dyn FnMut(&str),
+        sink: &mut dyn UsageSink,
+    ) -> Result<Routed<crate::beside::Beside>, BrainError> {
+        let run = |b: &mut dyn Brain| crate::beside::beside(b, req, &self.guard, on_text);
+        counted(self.auto.as_mut(), sink, |a| a.usage, run)
+    }
+
     /// 말로 자료원 관리. 대화 두뇌로 부르고 제안만 돌려준다
     pub fn manage(
         &mut self,

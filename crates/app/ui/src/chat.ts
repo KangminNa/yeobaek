@@ -1,4 +1,4 @@
-// 추천 칸 아래의 "대화": 묻고 답을 그리고, 이번 물음에 함께 갈 맥락을 보여준다(보이는 것이 맥락이다).
+// 옆 칸의 "대화": 묻고 답을 그리고, 이번 물음에 함께 갈 맥락을 보여준다(보이는 것이 맥락이다).
 // 물음 칸은 그 칸 맨 아래에 늘 있다. 칸에 있는 동안 본문에 들어갈 문단을 옅게 표시한다.
 
 import * as backend from "./backend";
@@ -19,10 +19,10 @@ export function createChat(d: Desk, writerMarks: () => [number, number][] | null
   const questionBox = () => $("question") as HTMLTextAreaElement;
   /** 방금 물은 것 */
   const lastTurn = () => $("turns").querySelector(".turn:last-child");
-  /** 그 물음을 보고 있나. 위의 추천을 읽는 중이면 답이 와도 내리지 않는다 */
+  /** 그 물음을 보고 있나. 지난 답을 읽는 중이면 답이 와도 내리지 않는다 */
   function atLastTurn(): boolean {
     const turn = lastTurn()?.getBoundingClientRect();
-    const seen = $("side").getBoundingClientRect();
+    const seen = $("talk").getBoundingClientRect();
     return !!turn && turn.top < seen.bottom && turn.bottom > seen.top;
   }
 

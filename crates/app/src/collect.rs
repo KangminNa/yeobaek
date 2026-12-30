@@ -11,6 +11,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, RwLock};
 use std::time::{Duration, Instant};
 
+use yeobaek_brain::beside::{Beside, BesideRequest};
 use yeobaek_brain::config::Config;
 use yeobaek_brain::proxy::{Models, Proxy, Routed, UsageSink};
 use yeobaek_brain::scholar::Checker;
@@ -38,6 +39,8 @@ pub enum Job {
     Review,
     /// 쓸거리 추천
     Suggest,
+    /// 같이 쓰기
+    Beside,
 }
 
 pub struct Collector {
@@ -47,9 +50,11 @@ pub struct Collector {
     version: AtomicU64,
     /// 연결과 그 연결을 만든 설정의 번호. 두뇌를 부르는 동안 잠겨 있다
     proxy: Mutex<Option<(Proxy, u64)>>,
+    /// 같이 쓰기의 연결. 수집이 몇십 초 걸려도 글이 기다리지 않게 따로 둔다
+    along: Mutex<Option<(Proxy, u64)>>,
     usage: Mutex<Option<Store>>,
     /// 일마다 돌고 있는지([`Job`] 차례). 따로 센다(두뇌 연결은 함께 쓰므로 실제 호출은 하나씩 간다)
-    running: [AtomicBool; 3],
+    running: [AtomicBool; 4],
     /// 자동 수집을 멈춘 이유
     stopped: Mutex<Option<Stopped>>,
 }
@@ -71,6 +76,7 @@ impl Collector {
             config: RwLock::new(config),
             version: AtomicU64::new(0),
             proxy: Mutex::new(None),
+            along: Mutex::new(None),
             usage: Mutex::new(usage),
             running: Default::default(),
             stopped: Mutex::new(stopped),
@@ -137,6 +143,19 @@ impl Collector {
         self.call(day, also, |proxy, sink| proxy.suggest(req, true, sink))
     }
 
+    /// 같이 쓰기. `on_text`는 쓰는 중인 글을 받는다
+    pub fn beside(
+        &self,
+        req: &BesideRequest,
+        day: &str,
+        on_text: &mut dyn FnMut(&str),
+        also: &mut dyn UsageSink,
+    ) -> Result<Routed<Beside>, BrainError> {
+        self.call_on(&self.along, day, also, |proxy, sink| {
+            proxy.beside(req, on_text, sink)
+        })
+    }
+
     /// 자동 수집 두뇌를 부르고 하루 한도에 센다. `also`에도 똑같이 알린다(글마다 든 양). 몇십 초 걸릴 수 있으니 세션 잠금 밖에서 부른다.
     /// 다시 연결해야 하는 오류면 저절로 하는 일을 모두 멈추고, 앱 밖에서 풀릴 오류면 잠시 쉰다
     fn call<T>(
@@ -145,7 +164,17 @@ impl Collector {
         also: &mut dyn UsageSink,
         f: impl FnOnce(&mut Proxy, &mut dyn UsageSink) -> Result<T, BrainError>,
     ) -> Result<T, BrainError> {
-        let mut guard = self.connected()?;
+        self.call_on(&self.proxy, day, also, f)
+    }
+
+    fn call_on<T>(
+        &self,
+        slot: &Mutex<Option<(Proxy, u64)>>,
+        day: &str,
+        also: &mut dyn UsageSink,
+        f: impl FnOnce(&mut Proxy, &mut dyn UsageSink) -> Result<T, BrainError>,
+    ) -> Result<T, BrainError> {
+        let mut guard = self.connected(slot)?;
         let version = guard.as_ref().map(|(_, v)| *v);
         let mut sink = DaySink {
             usage: &self.usage,
@@ -178,9 +207,11 @@ impl Collector {
     }
 
     /// 두뇌 연결(없으면 만든다). 잡고 있는 동안 다른 호출은 기다린다
-    fn connected(&self) -> Result<std::sync::MutexGuard<'_, Option<(Proxy, u64)>>, BrainError> {
-        let mut guard = self
-            .proxy
+    fn connected<'a>(
+        &self,
+        slot: &'a Mutex<Option<(Proxy, u64)>>,
+    ) -> Result<std::sync::MutexGuard<'a, Option<(Proxy, u64)>>, BrainError> {
+        let mut guard = slot
             .lock()
             .map_err(|e| BrainError::Unavailable(e.to_string()))?;
         let version = self.version.load(Ordering::SeqCst);

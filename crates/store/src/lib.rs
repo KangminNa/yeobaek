@@ -78,6 +78,14 @@ pub mod kind {
     pub const SUGGEST_FAILED: &str = "suggest_failed";
     /// 추천을 치움(`suggested` 번호와 차례). `back`이면 치운 것을 되돌림
     pub const SUGGEST_OFF: &str = "suggest_off";
+    /// 같이 쓰기를 부름(재료 수)
+    pub const BESIDE: &str = "beside";
+    /// AI가 옆 칸에 쓴 한 문단(확인을 지난 것). `beside`에 요청 번호
+    pub const BESIDE_TEXT: &str = "beside_text";
+    /// 같이 쓰기의 실패(까닭). `beside`에 요청 번호
+    pub const BESIDE_FAILED: &str = "beside_failed";
+    /// 새로 쓰기: 이 앞의 문단은 보이지도 보내지도 않는다
+    pub const BESIDE_CLEAR: &str = "beside_clear";
     /// 카드를 치웠거나 되돌렸다
     pub const CARD_OFF: &str = "card_off";
     /// 변환해 파일로 저장함(형식, 문장 수, 폴더)

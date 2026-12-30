@@ -109,6 +109,7 @@ const tests = {
     await t.page.waitForFunction(() => window.__app.files['/가.txt'] === '가 글.저장', null, { timeout: 2000 });
     await t.fresh();
     await t.type(' y.');
+    await t.page.click('#tab-talk');
     await t.page.click('#question');
     await t.page.keyboard.press('Control+s');
     await t.page.waitForFunction(() => window.__app.files['/가.txt'] === '가 글. y.', null, { timeout: 2000 });

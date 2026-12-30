@@ -49,6 +49,8 @@ pub(crate) struct AppState {
     pub(crate) reviewing: AtomicBool,
     /// 멈추면 저절로 쓸거리를 추천한다. 화면이 알려 줄 때까지는 꺼져 있다
     pub(crate) suggesting: AtomicBool,
+    /// 같이 쓰기를 켰다. 화면이 알려 줄 때까지는 꺼져 있다
+    pub(crate) beside: AtomicBool,
 }
 
 impl AppState {

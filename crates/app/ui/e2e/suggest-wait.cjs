@@ -73,7 +73,7 @@ const cases = {
     page.on('dialog', (d) => d.accept()); // 저장하지 않은 내용
     await page.evaluate(() => window.yeobaek.openPath('/서재/글/첫 글/본문.txt'));
     await page.waitForFunction(() => document.querySelector('#suggest-go').ariaDisabled === 'true');
-    await page.click('#purpose-section summary');
+    await page.click('#tab-info');
     await page.click('#purpose-edit');
     await page.fill('#purpose textarea', '나무는 시설이다');
     await page.click('#purpose button[type=submit]');
@@ -135,8 +135,8 @@ const cases = {
       await page.keyboard.type(' 쓴다.');
       await page.waitForTimeout(100);
     } while (await page.evaluate(() => window.__t.batches.length < 2));
-    // 쓰는 동안 여백은 비어 있다. 마우스를 움직여야 단추가 보인다
-    assert.strictEqual(await page.isVisible(of(0, '.suggest-insert')), false);
+    // 쓰는 동안에도 단추가 보인다
+    assert.strictEqual(await page.isVisible(of(0, '.suggest-insert')), true);
     await page.mouse.move(at.x + 22, at.y + 9);
     await page.mouse.down();
     await page.waitForTimeout(1300);
@@ -200,7 +200,7 @@ const cases = {
     await page.click(of(1, 'summary'));
     await page.click(of(1, 'summary'));
     await page.$eval(of(1, 'summary'), (e) => e.scrollIntoView());
-    const at = () => page.evaluate(() => [document.querySelector('#side').scrollTop, document.activeElement.closest('.suggestion')?.dataset.key]);
+    const at = () => page.evaluate(() => [document.querySelector('#along').scrollTop, document.activeElement.closest('.suggestion')?.dataset.key]);
     const was = await at();
     assert.ok(was[0] > 0 && was[1], JSON.stringify(was));
     await page.waitForTimeout(5200);

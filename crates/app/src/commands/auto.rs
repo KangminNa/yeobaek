@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -16,7 +16,7 @@ use crate::review::{PendingReview, ReviewView};
 use crate::session::{Pending, now_ms};
 use crate::spent::{Work, tally};
 use crate::state::{AppState, clock, today, with_same, with_session};
-use crate::{library, suggest};
+use crate::{beside, library, suggest};
 
 /// 수집이 끝났다는 알림. 화면은 입력이 멈춰 있을 때만 "모은 것"을 다시 그린다
 #[derive(Clone, Serialize)]
@@ -123,6 +123,89 @@ pub(crate) fn spawn_suggest(app: AppHandle, p: suggest::PendingSuggest) {
     });
 }
 
+/// 같이 쓰는 칸에 보일 것. 지금 쓰는 중인지, 켜 두었는데 쉬면 왜인지도 붙인다
+#[tauri::command]
+pub(crate) fn beside_view(state: State<'_, AppState>) -> Result<beside::BesideView, String> {
+    let mut view = with_session(&state, |s| s.beside_view())?;
+    match state.collector.hold(Job::Beside, &today()) {
+        Some(why) if why == "busy" => view.running = true,
+        Some(why) if why == "over_budget" => {
+            view.resting = Some("오늘 자동으로 쓸 양을 다 썼습니다. 내일 다시 이어 씁니다.".into());
+        }
+        Some(why) => view.resting = Some(why.trim_start_matches("stopped: ").to_string()),
+        None => {}
+    }
+    Ok(view)
+}
+
+/// 같이 쓰기를 켜고 끈다. 켜면 기다리지 않고 바로 쓰기 시작한다
+#[tauri::command]
+pub(crate) fn set_beside(
+    on: bool,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    state.beside.store(on, Ordering::SeqCst);
+    if let Some(s) = state.session.lock().map_err(|e| e.to_string())?.as_mut() {
+        s.beside = on;
+    }
+    start_beside(app, &state)
+}
+
+/// 새로 쓰기: AI가 쓴 것을 치우고 첫머리부터
+#[tauri::command]
+pub(crate) fn clear_beside(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    with_session(&state, |s| s.clear_beside(now_ms()))?;
+    start_beside(app, &state)
+}
+
+/// 때가 되었으면 한 문단을 쓰게 한다. 열린 글이 없으면 하지 않는다
+fn start_beside(app: AppHandle, state: &AppState) -> Result<(), String> {
+    let hold = state.collector.hold(Job::Beside, &today());
+    let mut guard = state.session.lock().map_err(|e| e.to_string())?;
+    let pending = match guard.as_mut() {
+        Some(s) => s.take_beside(clock(), hold)?,
+        None => None,
+    };
+    drop(guard);
+    if let Some(p) = pending {
+        spawn_beside(app, p);
+    }
+    Ok(())
+}
+
+/// 쓰는 중인 글. 확인 전이라 화면에만 보인다
+#[derive(Clone, Serialize)]
+struct LiveNote<'a> {
+    path: &'a Path,
+    text: &'a str,
+}
+
+/// 쓰는 중인 글을 화면에 이보다 자주 보내지 않는다
+const LIVE_GAP: Duration = Duration::from_millis(60);
+
+pub(crate) fn spawn_beside(app: AppHandle, p: beside::PendingBeside) {
+    let caller = app.clone();
+    spawn_job(app, Job::Beside, p.path.clone(), move |state| {
+        let mut told: Option<Instant> = None;
+        let mut tell = |text: &str| {
+            if told.is_none_or(|t| t.elapsed() >= LIVE_GAP) {
+                told = Some(Instant::now());
+                let path = &p.path;
+                let _ = caller.emit("beside_live", LiveNote { path, text });
+            }
+        };
+        let result = tally(&caller, &p.path, Work::Beside, true, |t| {
+            state.collector.beside(&p.req, &today(), &mut tell, t)
+        });
+        let added = with_same(state, &p.path, "같이 쓴 글을", |s| {
+            s.finish_beside(&p, &result, now_ms())
+        })
+        .inspect_err(|e| eprintln!("{e}"));
+        (added.unwrap_or(0), vec![], result.err())
+    });
+}
+
 /// 검토 보기를 켜고 끈다. 켜면 바로 한 번 검토한다(쉬는 시간을 보지 않는다)
 #[tauri::command]
 pub(crate) fn set_review(
@@ -207,6 +290,7 @@ fn spawn_job(
             Job::Collect => ("collected", "자동 수집"),
             Job::Review => ("reviewed", "검토"),
             Job::Suggest => ("suggested", "쓸거리 추천"),
+            Job::Beside => ("beside", "같이 쓰기"),
         };
         let error = error.map(|e| format!("{name}: {e}"));
         let note = CollectedNote {

@@ -14,7 +14,7 @@
 
 use std::sync::Arc;
 
-use anthropic::error::RequestError;
+use anthropic::error::{RequestError, StreamError};
 use anthropic::types::messages::{
     ContentBlock, ContentBlockParam, EffortLevel, JsonOutputFormat, Message, MessageContentParam,
     MessageCreateParams, MessageCreateParamsContainer, MessageParam, OutputConfig, StopReason,
@@ -151,6 +151,40 @@ impl AnthropicBrain {
             .map_err(map_error)?;
         self.spent.add(&usage(&message));
         Ok(message)
+    }
+
+    /// 글을 쓰는 대로 받는다. 지금까지의 글을 통째로 알린다
+    fn along(
+        &mut self,
+        system: &str,
+        user: String,
+        on_text: &mut dyn FnMut(&str),
+    ) -> Result<(String, Usage), BrainError> {
+        let params =
+            MessageCreateParams::new(self.model.clone(), [MessageParam::user(user)], MAX_TOKENS)
+                .system(system)
+                .output_config(OutputConfig::new().effort(self.effort.clone()));
+        let message = self.rt.block_on(async {
+            let mut stream = self
+                .client
+                .messages()
+                .create_stream(params)
+                .accumulate()
+                .await
+                .map_err(map_error)?;
+            let mut text = String::new();
+            while let Some(event) = stream.try_next().await.map_err(cut_off)? {
+                if let Some(t) = event.text_delta() {
+                    text.push_str(t);
+                    on_text(&text);
+                }
+            }
+            stream.final_message().await.map_err(cut_off)
+        })?;
+        let used = usage(&message);
+        self.spent.add(&used);
+        stopped(&message)?;
+        Ok((final_text(&message), used))
     }
 
     fn call(&mut self, user: String) -> Result<Reply, BrainError> {
@@ -600,6 +634,18 @@ impl Brain for AnthropicBrain {
         })
     }
 
+    fn beside(
+        &mut self,
+        req: &crate::beside::BesideRequest,
+        on_text: &mut dyn FnMut(&str),
+    ) -> Result<(String, Usage), BrainError> {
+        self.along(
+            crate::beside::BESIDE_SYSTEM,
+            crate::beside::beside_message(req),
+            on_text,
+        )
+    }
+
     fn manage(
         &mut self,
         req: &crate::manage::ManageRequest,
@@ -698,6 +744,15 @@ fn map_error(e: CallError) -> BrainError {
     }
 }
 
+/// 흘려 받다가 끊겼다
+fn cut_off(e: StreamError) -> BrainError {
+    match e {
+        StreamError::Timeout(_) => BrainError::Unavailable("시간 초과".into()),
+        StreamError::Connection(_) => BrainError::Unavailable("연결 실패".into()),
+        other => BrainError::Unavailable(format!("API 오류 {}", kind_name(&other))),
+    }
+}
+
 /// 오류의 종류 이름만(`Decode(..)` → `Decode`). SDK 오류 글에는 응답 머리 등이 섞일 수 있다
 fn kind_name(e: &impl std::fmt::Debug) -> String {
     format!("{e:?}")
@@ -740,6 +795,10 @@ mod tests {
     }
 
     fn answer(listener: &TcpListener, status: u16, body: Value) -> Value {
+        answer_as(listener, status, "application/json", &body.to_string())
+    }
+
+    fn answer_as(listener: &TcpListener, status: u16, kind: &str, body: &str) -> Value {
         {
             let (stream, _) = listener.accept().unwrap();
             let mut reader = BufReader::new(stream);
@@ -757,9 +816,8 @@ mod tests {
             }
             let mut req = vec![0; len];
             reader.read_exact(&mut req).unwrap();
-            let body = body.to_string();
             let resp = format!(
-                "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                "HTTP/1.1 {status} X\r\ncontent-type: {kind}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
                 body.len()
             );
             reader.get_mut().write_all(resp.as_bytes()).unwrap();
@@ -914,6 +972,52 @@ mod tests {
             !message.contains("https://forest.example"),
             "주소는 보내지 않는다"
         );
+    }
+
+    /// 같이 쓰기: 흘려 받는다. 스키마와 도구는 없다. 쓴 양은 끝에 온 것까지 센다
+    #[test]
+    fn writing_beside_streams_the_text() {
+        use crate::beside::{BesideRequest, beside};
+        let start = {
+            let mut m = message("", "end_turn");
+            m["content"] = json!([]);
+            m["stop_reason"] = Value::Null;
+            m
+        };
+        let text = |t: &str| json!({"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": t}});
+        let events = [
+            json!({"type": "message_start", "message": start}),
+            json!({"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}}),
+            text("담장 밑은 "),
+            text("한낮에도 서늘했다."),
+            json!({"type": "content_block_stop", "index": 0}),
+            json!({"type": "message_delta", "delta": {"stop_reason": "end_turn", "stop_sequence": null}, "usage": {"output_tokens": 33}}),
+            json!({"type": "message_stop"}),
+        ];
+        let body: String = events
+            .iter()
+            .map(|e| format!("event: {}\ndata: {e}\n\n", e["type"].as_str().unwrap()))
+            .collect();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = thread::spawn(move || answer_as(&listener, 200, "text/event-stream", &body));
+        let req = BesideRequest {
+            base: crate::suggest::tests::request(),
+            chars: 150,
+            ..Default::default()
+        };
+        let mut live: Vec<String> = Vec::new();
+        let got = beside(&mut brain(&url), &req, &Default::default(), &mut |t| {
+            live.push(t.into())
+        })
+        .unwrap();
+        let sent = server.join().unwrap();
+        assert_eq!(live, ["담장 밑은 ", "담장 밑은 한낮에도 서늘했다."]);
+        assert_eq!(got.text, "담장 밑은 한낮에도 서늘했다.");
+        assert_eq!(got.usage.output, 33);
+        assert_eq!(sent["stream"], true);
+        assert!(sent.get("tools").is_none());
+        assert!(sent["output_config"].get("format").is_none());
     }
 
     /// 자료원 관리: 도구 없이, 목록과 말만. 답은 제안으로 온다

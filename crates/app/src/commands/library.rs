@@ -167,3 +167,35 @@ pub(crate) fn new_doc(title: String, state: State<'_, AppState>) -> Result<Strin
     let lib = lib.as_ref().ok_or("서재를 먼저 골라 주세요")?;
     lib.new_doc(&title).map(|p| p.display().to_string())
 }
+
+/// 글 목록의 한 줄
+#[derive(Serialize)]
+pub(crate) struct DocRow {
+    path: String,
+    title: String,
+    /// 마지막으로 고친 때
+    at: u64,
+}
+
+/// 서재의 글, 최근에 고친 것부터
+#[tauri::command]
+pub(crate) fn list_docs(state: State<'_, AppState>) -> Vec<DocRow> {
+    let docs = current_library(&state)
+        .map(|l| l.docs())
+        .unwrap_or_default();
+    let row = |p: std::path::PathBuf| {
+        let at = p.metadata().and_then(|m| m.modified()).ok();
+        let at = at.and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok());
+        DocRow {
+            title: p
+                .parent()
+                .and_then(|d| d.file_name())
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned(),
+            path: p.display().to_string(),
+            at: at.map_or(0, |d| d.as_millis() as u64),
+        }
+    };
+    docs.into_iter().map(row).collect()
+}

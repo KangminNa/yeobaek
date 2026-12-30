@@ -6,7 +6,7 @@ const assert = require('assert');
 const { start, unfold } = require('./lib/app.cjs');
 
 (async () => {
-  const { browser, page } = await start();
+  const { browser, page } = await start({ at: { tab: 'talk' } });
   await page.addInitScript(() => {
     window.__release = null;
     window.__fail = false;
@@ -45,6 +45,7 @@ const { start, unfold } = require('./lib/app.cjs');
 
   // 1) 다시 연 글: 지난 대화와 지난번 작업이 이어진다
   assert.match(await page.textContent('#turns'), /지난번 물음[\s\S]*빈틈[\s\S]*지난번 답/);
+  await page.click('#tab-info');
   assert.strictEqual(await page.isVisible('#previous-section'), true);
   assert.strictEqual(await page.isVisible('#previous dl'), false, '접혀 있다');
   await unfold(page, 'previous-section');
@@ -54,6 +55,7 @@ const { start, unfold } = require('./lib/app.cjs');
   assert.match(prev, /인코딩 · 위치/);
   assert.match(prev, /12월 18일/);
 
+  await page.click('#tab-talk');
   // 2) 칸에 들어오면 쓴 것을 먼저 보내고 커서 기준으로 맥락을 다시 받는다
   await page.click('.cm-content');
   await page.keyboard.press('Control+End');

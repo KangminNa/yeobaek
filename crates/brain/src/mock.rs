@@ -37,6 +37,8 @@ pub struct MockBrain {
     pub sources_at: Option<String>,
     /// 설정에 적은 모델 이름(`mock/other`면 other). 없으면 echo. 비교 화면에서 두 모델을 가린다
     pub name: Option<String>,
+    /// 같이 쓰기에서 쓸 글. 없으면 본문의 낱말로 지어낸다
+    pub say: Option<String>,
 }
 
 impl MockBrain {
@@ -47,6 +49,15 @@ impl MockBrain {
             sources_at: (model.starts_with("http://") || model.starts_with("https://"))
                 .then(|| model.trim_end_matches('/').to_string()),
             name: (!model.is_empty() && !model.contains("://")).then(|| model.to_string()),
+            say: None,
+        }
+    }
+
+    /// 같이 쓰기에서 이 글을 쓰는 두뇌
+    pub fn saying(text: &str) -> Self {
+        Self {
+            say: Some(text.into()),
+            ..Self::default()
         }
     }
 }
@@ -321,6 +332,27 @@ impl Brain for MockBrain {
 
     /// 쓸거리 추천: 마지막 재료와 첫 재료에서. 일부러 섞는다: 끝맺은 문장, 없는 번호(→ 버림),
     /// 재료에 없는 숫자와 없는 출처(→ `[확인 필요]`). 다시 쓰기면 부탁한 말을 글에 그대로 드러낸다
+    fn beside(
+        &mut self,
+        req: &crate::beside::BesideRequest,
+        on_text: &mut dyn FnMut(&str),
+    ) -> Result<(String, Usage), BrainError> {
+        self.calls += 1;
+        let text = self.say.clone().unwrap_or_else(|| {
+            let line = req.base.materials.iter().rev().map(|m| &m.text);
+            let word = line
+                .flat_map(|t| yeobaek_core::keyword::keywords(t))
+                .nth(req.mine.len())
+                .unwrap_or_else(|| "이 대목".into());
+            format!("옆에서 {word} 쪽을 먼저 본다. 순서를 바꾸면 {word}에 딸린 물음도 달라진다.")
+        });
+        // 반만 쓴 것, 다 쓴 것 두 번
+        let half = text.chars().count() / 2;
+        on_text(&text.chars().take(half).collect::<String>());
+        on_text(&text);
+        Ok((text, reply(vec![]).usage))
+    }
+
     fn suggest(
         &mut self,
         req: &crate::suggest::SuggestRequest,

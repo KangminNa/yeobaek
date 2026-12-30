@@ -3,7 +3,7 @@ const assert = require('node:assert');
 const { start, unfold } = require('./lib/app.cjs');
 
 (async () => {
-  const { browser, page } = await start();
+  const { browser, page } = await start({ at: { tab: 'info' } });
   await page.addInitScript(() => {
     window.__spent = { total: 0, cached: 0, rows: [], before: 0 };
     window.__fake.install(async (cmd, args) => {
@@ -43,10 +43,10 @@ const { start, unfold } = require('./lib/app.cjs');
     '구분하지 않은 것 이전 버전에서3,400',
   ]);
   assert.match(await page.textContent('#spent'), /캐시 120만\)은 뺐습니다/);
-  if (process.argv[2]) await (await page.$('#panel')).screenshot({ path: process.argv[2] });
+  if (process.argv[2]) await (await page.$('#info')).screenshot({ path: process.argv[2] });
 
   // 접어도 합은 보인다
-  await unfold(page, 'spent-section');
+  await page.click('#spent-section .fold > summary');
   assert.ok(await page.isVisible('#spent-total'));
   assert.ok(!(await page.isVisible('#spent li')));
 

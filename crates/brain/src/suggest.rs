@@ -214,7 +214,7 @@ pub struct Suggestions {
 
 pub fn suggest_message(req: &SuggestRequest) -> String {
     // 자료는 바깥에서 온 글이다. 태그를 닫거나 번호 줄을 흉내 내지 못하게 한 줄로 만들고 꺾쇠를 바꾼다
-    let safe = |s: &str| one_line(s).replace('<', "‹").replace('>', "›");
+    let safe = plain;
     let materials: Vec<String> = req
         .materials
         .iter()
@@ -250,6 +250,16 @@ pub fn suggest_message(req: &SuggestRequest) -> String {
         out.push_str(&format!("\n\n<already>\n{}\n</already>", list.join("\n")));
     }
     out
+}
+
+/// 한 줄로 만들고 꺾쇠를 바꾼 글
+fn plain(s: &str) -> String {
+    one_line(s).replace('<', "‹").replace('>', "›")
+}
+
+/// 두뇌에 보낼 글 한 줄: 꺾쇠를 바꾸고, 재료의 번호로 읽힐 옛 출처 번호도 바꾼다
+pub(crate) fn safe_line(s: &str, draft: &str) -> String {
+    plain(&without_marks(s, draft))
 }
 
 /// 재료 글 속의 출처 번호(`[4]`, `[1, 3]`)를 [`SOURCED`]로 바꾼다. 두면 두뇌가 옮겨 적은 번호를 재료의 번호로 읽게 된다
@@ -450,7 +460,7 @@ fn basis(req: &SuggestRequest, numbers: &[i64]) -> Result<Vec<Material>, &'stati
     Ok(out)
 }
 
-fn echoes(draft: &str, texts: &[&str], cfg: &GuardConfig) -> bool {
+pub(crate) fn echoes(draft: &str, texts: &[&str], cfg: &GuardConfig) -> bool {
     let items = texts
         .iter()
         .map(|text| Item {
@@ -463,7 +473,7 @@ fn echoes(draft: &str, texts: &[&str], cfg: &GuardConfig) -> bool {
 
 /// 추천 글을 본문에 넣어도 되는 꼴로 다듬는다. 쓸 수 없으면 까닭.
 /// 글이 번호로 부른 모은 자료가 근거에 없으면 근거에 더한다(누구 말인지 화면에 보이게)
-fn written(
+pub(crate) fn written(
     req: &SuggestRequest,
     basis: &mut Vec<Material>,
     raw: &str,

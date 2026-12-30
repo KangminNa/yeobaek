@@ -10,7 +10,7 @@ const NUMBERS = '가 도시는 2.1도, 나 도시는 1.4도 낮았다.';
 const WORDS = '나무 그늘은 <b>걷는</b> 사람을 쉬게 한다.';
 
 (async () => {
-  const { browser, page } = await start();
+  const { browser, page } = await start({ at: { drawer: true } });
   await page.addInitScript(({ DOC, NUMBERS, WORDS }) => {
     let nextBlock = 1;
     const { opened } = window.__fake;

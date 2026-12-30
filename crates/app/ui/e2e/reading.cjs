@@ -10,7 +10,7 @@ const TEXT = '긴 문맥을 받는 언어 모델은 앞부분 정보를 덜 쓴�
 const QUOTE = '원인이 위치 인코딩에 있다고';
 
 (async () => {
-  const { browser, page } = await start();
+  const { browser, page } = await start({ at: { tab: 'info' } });
   await page.addInitScript(({ TEXT, QUOTE }) => {
     const { now, opened } = window.__fake;
     const rows = (read) => [

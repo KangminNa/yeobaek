@@ -7,8 +7,11 @@ import { renderCards } from "./panel";
 
 export function createCards(d: Desk, show: (cards: backend.Card[], predictions: backend.PredictView) => void) {
   const panel = $("panel");
-  const side = $("side");
   const jump = $("cards-new");
+  /** 보이는 카드의 이름. 자료 줄에 적는다 */
+  let names: string[] = [];
+  /** 쓰는 동안 와서 아직 그리지 않은 카드의 수 */
+  let waiting = 0;
   /** 이 글에서 그린 적 있는 카드. 글을 막 열었으면 없음 */
   let known: Set<string> | null = null;
   /** "새것"이라고 적은 카드와, 그 가운데 아직 화면에 보이지 않은 카드 */
@@ -21,6 +24,9 @@ export function createCards(d: Desk, show: (cards: backend.Card[], predictions: 
   function count() {
     jump.hidden = unseen.size === 0;
     jump.textContent = `새 자료 ${unseen.size}개 보기`;
+    const fresh = unseen.size + waiting;
+    $("strip-count").textContent = `자료${names.length ? ` ${names.length}` : ""}${fresh ? ` · 새 자료 ${fresh}` : ""}`;
+    $("strip-names").textContent = names.length ? names.join(" · ") : "쓰다가 멈추면 찾아 둡니다";
   }
 
   // 가장자리에 걸친 것은 본 것이 아니다
@@ -29,7 +35,7 @@ export function createCards(d: Desk, show: (cards: backend.Card[], predictions: 
       for (const e of seen) if (e.isIntersecting) unseen.delete((e.target as HTMLElement).dataset.id!);
       count();
     },
-    { root: side, rootMargin: "-40px 0px" },
+    { root: panel, rootMargin: "-40px 0px" },
   );
 
   /** desk.paint 안에서 부른다 */
@@ -46,7 +52,10 @@ export function createCards(d: Desk, show: (cards: backend.Card[], predictions: 
       c.querySelector<HTMLElement>(".fresh")!.hidden = !fresh.has(c.dataset.id!);
       if (unseen.has(c.dataset.id!)) eye.observe(c); // 보이는지는 곧 알려 온다
     }
-    if (!unseen.size) count();
+    const live = cards.filter((c) => $("cards").querySelector(`.card[data-id="${CSS.escape(c.id)}"]`));
+    names = live.map((c) => (c.kind === "counter" ? `반론: ${c.about}` : c.about));
+    waiting = 0;
+    count();
   }
 
   /** 카드를 치우거나 되돌린다. 치운 자리에는 다음 카드가 온다 */
@@ -63,7 +72,7 @@ export function createCards(d: Desk, show: (cards: backend.Card[], predictions: 
       return d.notice(`${off ? "치우지" : "되돌리지"} 못했습니다: ${e}`);
     }
     const next = list.isConnected ? ((list.children[at] ?? list.lastElementChild) as HTMLElement | null) : null;
-    if (off && next && next.getBoundingClientRect().top < side.getBoundingClientRect().top) next.scrollIntoView({ block: "start" });
+    if (off && next && next.getBoundingClientRect().top < panel.getBoundingClientRect().top) next.scrollIntoView({ block: "start" });
     if (!focused || panel.contains(document.activeElement)) return;
     const to = next?.querySelector<HTMLElement>(".more[open] .card-dismiss, .more:not([open]) > summary, .card-back") ?? $("cards-off").querySelector<HTMLElement>("summary");
     (to?.getClientRects().length ? to : panel).focus({ preventScroll: true });
@@ -78,11 +87,18 @@ export function createCards(d: Desk, show: (cards: backend.Card[], predictions: 
 
   return {
     draw,
+    /** 쓰는 중에 새 자료가 왔다. 목록은 멈춘 뒤에 그리고 숫자만 바꾼다 */
+    came(n: number) {
+      waiting += n;
+      count();
+    },
     /** 다른 글을 열었다. 앞 글의 줄과 번호가 같을 수 있어 비운다 */
     clear() {
       known = null;
       fresh = new Set();
       unseen = new Set();
+      names = [];
+      waiting = 0;
       eye.disconnect();
       count();
       $("cards").replaceChildren();

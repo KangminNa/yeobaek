@@ -4,14 +4,14 @@
 // 켠 것은 이 컴퓨터에 남아, 앱을 다시 켜도 그대로 앱에 알린다. 끄면 점과 여백 칸까지 빠진다.
 // Tauri 백엔드는 가짜다. 실행: ui에서 `npm run dev`를 띄운 뒤 `node e2e/review.cjs [스크린샷 경로]`.
 const assert = require('assert');
-const { start, menu } = require('./lib/app.cjs');
+const { start } = require('./lib/app.cjs');
 
 const TEXT = '긴 문맥에서 모델은 가운데 정보를 거의 쓰지 못한다. 그래서 중요한 정보는 늘 앞으로 옮겨야 한다.\n\n다음 문단은 아직 검토하지 않았다.';
 const FIRST = '긴 문맥에서 모델은 가운데 정보를 거의 쓰지 못한다.';
 const SECOND = '그래서 중요한 정보는 늘 앞으로 옮겨야 한다.';
 
 (async () => {
-  const { browser, page } = await start({ height: 800 });
+  const { browser, page } = await start({ height: 800, at: { drawer: true } });
   await page.addInitScript(({ TEXT, FIRST, SECOND }) => {
     const { now, opened } = window.__fake;
     const at = (s) => [TEXT.indexOf(s), TEXT.indexOf(s) + s.length];
@@ -54,7 +54,7 @@ const SECOND = '그래서 중요한 정보는 늘 앞으로 옮겨야 한다.';
   assert.strictEqual((await calls('set_review')).length, 0);
 
   // 2) 켜면: 앱에 알리고 받은 주장을 그린다
-  await menu(page, '#review-toggle');
+  await page.click('#review-toggle');
   await page.waitForSelector('.claim');
   assert.deepStrictEqual((await calls('set_review')).map((c) => c.args.on), [true]);
   assert.strictEqual(await page.getAttribute('#review-toggle', 'aria-pressed'), 'true');
@@ -111,7 +111,7 @@ const SECOND = '그래서 중요한 정보는 늘 앞으로 옮겨야 한다.';
   assert.strictEqual(await page.isVisible('#review-section'), true);
 
   // 6) 끄면: 패널, 점, 밑줄, 여백 칸이 모두 빠진다
-  await menu(page, '#review-toggle');
+  await page.click('#review-toggle');
   await page.waitForSelector('#review-section', { state: 'hidden' });
   assert.deepStrictEqual((await calls('set_review')).map((c) => c.args.on), [true, false]);
   assert.strictEqual(await page.$('.cm-claim'), null);

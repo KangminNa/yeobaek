@@ -104,6 +104,7 @@ const { start, unfold, menu } = require('./lib/app.cjs');
 
   // 3) 늦게 온 답과 Tab이 뒤의 화면으로 초점을 옮기지 않는다
   await hold('ask');
+  await page.click('#tab-talk');
   await page.fill('#question', '물음');
   await page.keyboard.press('Enter');
   await page.waitForFunction(() => window.__app.wait.ask?.length);

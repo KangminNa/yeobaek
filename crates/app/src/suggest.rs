@@ -50,7 +50,7 @@ const ALREADY: usize = 20;
 /// 긴 문단의 끝을 알아보려고 남기는 길이
 const END_CHARS: usize = 40;
 /// 화면과 기록에 남기는 근거의 길이
-const BASIS_CHARS: usize = 160;
+pub(crate) const BASIS_CHARS: usize = 160;
 /// 보여 주는 지난 추천의 수
 const PAST: usize = 9;
 /// "이렇게 고쳐 줘"의 길이
@@ -181,7 +181,7 @@ struct Rewritten {
     item: Kept,
 }
 
-fn cut(s: &str, n: usize) -> String {
+pub(crate) fn cut(s: &str, n: usize) -> String {
     let s = one_line(s);
     if char_len(&s) <= n {
         return s;
@@ -417,7 +417,7 @@ impl Session {
     }
 
     /// `auto`(저절로 부름)면 가져온 지난 대화의 구절과 그것으로 만든 카드를 뺀다
-    fn materials(
+    pub(crate) fn materials(
         &self,
         pieces: &[Piece],
         cursor: Option<usize>,
@@ -602,17 +602,29 @@ impl Session {
             return Ok(Kept { s, make: None });
         }
         let asked = json!({ "instruction": s.what, "suggest": suggest });
+        let who = format!("{}/{}", r.brain, r.model);
+        let id = self.keep_text(&asked, &who, &s.text, at_ms)?;
+        Ok(Kept { s, make: Some(id) })
+    }
+
+    /// 옆 칸의 AI 글을 써줘의 미리보기처럼 남기고 요청 번호를 준다
+    pub(crate) fn keep_text(
+        &mut self,
+        asked: &serde_json::Value,
+        who: &str,
+        text: &str,
+        at_ms: u64,
+    ) -> Result<i64, String> {
         let id = self
             .store
             .append_event(at_ms, kind::MAKE, &asked.to_string())
             .map_err(err)?;
-        let made =
-            json!({ "make": id, "model": format!("{}/{}", r.brain, r.model), "text": s.text });
+        let made = json!({ "make": id, "model": who, "text": text });
         self.store
             .append_event(at_ms, kind::MADE, &made.to_string())
             .map_err(err)?;
-        self.previews.insert(id, s.text.clone());
-        Ok(Kept { s, make: Some(id) })
+        self.previews.insert(id, text.to_string());
+        Ok(id)
     }
 
     /// 추천 하나를 치우거나(`off`) 치운 것을 되돌린다. 치워도 되돌려도 같은 것을 다시 추천하지는 않는다

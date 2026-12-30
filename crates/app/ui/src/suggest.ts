@@ -8,17 +8,13 @@
 // - 자리는 누를 때마다 앱에서 다시 받는다. 그사이 쓴 글만큼 밀렸을 수 있다.
 // - 근거는 모델의 글이 아니라 앱이 보낸 재료다. 바깥 글이 섞이므로 늘 textContent로 넣는다(innerHTML 금지).
 
-import { isolateHistory } from "@codemirror/commands";
-import { EditorSelection } from "@codemirror/state";
-import { EditorView } from "@codemirror/view";
-
 import type { SuggestBasis, SuggestItem, SuggestVersion, SuggestView } from "./backend";
 import * as backend from "./backend";
-import { $, type Desk, MOD, cursor, jump } from "./desk";
-import { hold, reading, sync } from "./hold";
-import { aiMake } from "./input";
+import { $, type Desk, cursor, jump } from "./desk";
+import { hold, sync } from "./hold";
 import { el } from "./panel";
-import { TODO, placeText, splitSources } from "./place";
+import { TODO, splitSources } from "./place";
+import { putText, readFresh } from "./put";
 import { aiName } from "./ai";
 
 const KIND: Record<SuggestBasis["kind"], string> = {
@@ -121,19 +117,8 @@ export function createSuggest(d: Desk, reveal: (card: string) => boolean) {
   /** 글을 막 열었으면 커서는 맨 앞에 있을 뿐이다. 그때는 앱이 머무는 곳을 고른다 */
   const here = () => (d.moved() ? cursor(d) : null);
 
-  /** 앱이 지금 본문을 아는 채로 추천을 읽는다. 그래야 자리가 지금 본문의 자리다. 본문이 계속 바뀌면 null */
-  async function fresh(): Promise<SuggestView | null> {
-    const seq = d.seq();
-    for (let i = 0; i < 20 && seq === d.seq(); i++) {
-      const doc = d.view.state.doc;
-      if (await d.synced()) {
-        const v = await backend.suggestView(shown());
-        if (seq === d.seq() && d.view.state.doc === doc) return v;
-      }
-      await new Promise((r) => setTimeout(r, 50));
-    }
-    return null;
-  }
+  /** 앱이 지금 본문을 아는 채로 추천을 읽는다 */
+  const fresh = () => readFresh(d, () => backend.suggestView(shown()));
 
   /** 고칠 말을 적거나 고친 글을 기다리는 중 */
   const busyWith = (v: SuggestView) => asking() || v.items.some((s) => stateOf(keyOf(s)).making);
@@ -180,17 +165,13 @@ export function createSuggest(d: Desk, reveal: (card: string) => boolean) {
     return v.items.some(seen) ? `AI(${aiName(`${v.done.brain}/${v.done.model}`)})가 썼습니다 · ${time(v.done.at)}` : "남은 추천이 없습니다.";
   }
 
-  /** 위의 추천이 바뀌어도 읽던 것(추천이나 대화)은 제자리에 둔다 */
+  /** 위의 추천이 바뀌어도 읽던 추천은 제자리에 둔다. 맨 위에 있으면 새 추천을 보인다 */
   function draw() {
-    const box = $("side");
+    const box = $("along");
     const edge = box.getBoundingClientRect().top;
-    // 맨 위에 있으면 새 추천을 보인다. 다만 물음 칸에 있으면 읽던 답이 먼저다
-    const keep = box.scrollTop > 0 || $("ask").contains(document.activeElement);
-    const at = keep ? [...box.querySelectorAll(".suggestion, .turn")].find((e) => e.getBoundingClientRect().bottom > edge) : undefined;
+    const at = box.scrollTop > 0 ? [...box.querySelectorAll(".suggestion")].find((e) => e.getBoundingClientRect().bottom > edge) : undefined;
     const key = (at as HTMLElement | undefined)?.dataset.key;
     const list = at?.parentElement;
-    const below = keep && !at ? reading(box) : undefined; // 아래의 자료를 읽는 중이다
-    if (below) return hold(box, below, drawAll, () => null);
     hold(box, at, drawAll, () => {
       // 지난 추천으로 간 것은 따라가지 않는다(새로 받은 것이 칸 밖에 남는다)
       const now = key ? box.querySelector(`[data-key="${key}"]`) : null;
@@ -280,10 +261,9 @@ export function createSuggest(d: Desk, reveal: (card: string) => boolean) {
           sources ? el("p", { class: "suggest-sources" }, sources) : null,
         ),
       );
-      // 이어질 문단이 있으면 여백이 그 높이에서 시작한다. 없으면 어디에 들어가는지 늘 보인다
       const here = button("here", "커서가 있는 문단 뒤에 넣기", () => void insert(key, true), { class: "link" });
-      if (v.tail) more.push(where, here);
-      else body.push(where);
+      body.push(where);
+      if (v.tail) more.push(here);
     }
     const note = u.making ? "다시 쓰는 중… 계속 쓰셔도 됩니다." : u.failed ? `다시 쓰지 못했습니다: ${u.failed}` : "";
     if (!s.placed) body.push(note ? el("p", { class: "suggest-note" }, note) : null, turnsOf(key, s), actionsOf(key, v, id, button));
@@ -362,7 +342,7 @@ export function createSuggest(d: Desk, reveal: (card: string) => boolean) {
       ...v.basis.map((b, i) => {
         const text = el("span", { class: "two-lines" }, el("span", { class: "kind" }, KIND[b.kind]), " ", b.title ? `${b.title}: ` : "", b.text);
         if (!b.range && !b.card) return el("li", { title: b.text }, text);
-        const title = `${b.text}\n\n누르면 ${b.card ? "정보 칸의 이 자료로" : "본문의 이 문단으로"} 갑니다`;
+        const title = `${b.text}\n\n누르면 ${b.card ? "모은 자료의 이것으로" : "본문의 이 문단으로"} 갑니다`;
         const to = el("button", { type: "button", "data-act": `basis${i}`, title }, text);
         to.addEventListener("click", () => (b.card ? showCard(b.card) : void visit(key, (w) => w.basis[i]?.range)));
         return el("li", {}, to);
@@ -403,18 +383,7 @@ export function createSuggest(d: Desk, reveal: (card: string) => boolean) {
         await refresh("stay");
         return d.notice("그 문단이 바뀌어 넣을 자리를 다시 보였습니다. 보고 다시 눌러 주세요");
       }
-      const at = d.moved() ? d.view.state.selection.main.head : d.view.state.doc.length;
-      const p = placeText(d.view.state.doc, atCursor ? null : v.after, at, v.text);
-      d.view.dispatch({
-        changes: { from: p.from, insert: p.insert },
-        selection: { anchor: p.select[0], head: p.select[1] },
-        userEvent: "input.ai",
-        // 바로 이어 친 글과 한 묶음이 되면 ⌘Z 한 번에 둘 다 사라진다
-        annotations: [aiMake.of(v.make), isolateHistory.of("full")],
-        effects: EditorView.scrollIntoView(EditorSelection.range(p.from, p.from + p.insert.length), { y: "nearest", yMargin: 48 }),
-      });
-      d.view.focus();
-      d.notice(`본문에 넣었습니다. ${MOD}Z로 되돌립니다`);
+      putText(d, atCursor ? null : v.after, v.text, v.make);
       await refresh("stay");
     } catch (e) {
       d.notice(`넣지 못했습니다: ${e}`);
@@ -514,11 +483,6 @@ export function createSuggest(d: Desk, reveal: (card: string) => boolean) {
 
   return {
     refresh,
-    /** 보고 있는 첫 추천(`key`)이 이어질 문단의 자리. 여백이 그 높이에서 시작한다 */
-    anchor(): { key: string; at: number | null } | null {
-      const s = view?.items.find((s) => seen(s) && !s.placed);
-      return s ? { key: keyOf(s), at: s.versions[current(s)].after?.[0] ?? null } : null;
-    },
     /** 다른 글을 열었다 */
     clear() {
       view = null;

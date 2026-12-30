@@ -43,7 +43,7 @@ const DOC = '첫 문단.\n\n둘째 문단.';
   await page.goto('/');
   // 부르는 법이 화면에 있다: 글을 열기 전에는 여는 법, 빈 글에는 Space, 쓴 글이 있어도 대화 칸 아래에
   const hint = () => page.textContent('.cm-placeholder');
-  assert.match(await hint(), /메뉴에서 새 글/);
+  assert.match(await hint(), /글 목록에서 새 글/);
   await page.evaluate(() => window.yeobaek.openPath('/서재/글/빈 글/본문.txt'));
   assert.match(await hint(), /빈 줄에서 Space를 누르면 AI/);
   if (process.argv[2]) await page.screenshot({ path: process.argv[2].replace(/(\.png)?$/, '-empty.png') });
