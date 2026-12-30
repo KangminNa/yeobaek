@@ -1,5 +1,5 @@
 # 설치 파일 만들기: 맥(.dmg, 애플 칩)과 윈도(.exe).
-# `v0.1.0` 같은 태그를 올리면 만들어서 Releases에 올린다. Actions 화면에서 손으로 돌리면 만들기만 한다.
+# `v0.1.0` 같은 태그를 올리면(GitHub 화면에서 릴리스를 만들어도 된다) 만들어서 Releases에 올린다. Actions 화면에서 손으로 돌리면 만들기만 한다.
 # 30~40분 걸리므로 push마다 돌리지 않는다.
 name: 설치 파일
 
@@ -113,5 +113,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           (cd out && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt)
-          gh release create "$GITHUB_REF_NAME" out/* --verify-tag --prerelease \
-            --title "여백 $GITHUB_REF_NAME" --notes-file docs/설치.md
+          about=(--prerelease --title "여백 $GITHUB_REF_NAME" --notes-file docs/설치.md)
+          # GitHub 화면에서 릴리스를 만들며 태그를 달았으면 릴리스가 이미 있다. 거기에 파일을 더한다
+          if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" out/* --clobber
+            gh release edit "$GITHUB_REF_NAME" "${about[@]}"
+          else
+            gh release create "$GITHUB_REF_NAME" out/* --verify-tag "${about[@]}"
+          fi
