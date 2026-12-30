@@ -52,7 +52,7 @@ export function blockCommand(s: string): [backend.BlockKind, string] | null {
 }
 
 const QUICK: Record<Mode, string[]> = {
-  write: ["이어쓰기", "앞 문단을 받는 한 문단", "요약 한 문단", "/도표", "/표", "/인용", "/사진"],
+  write: ["이어쓰기", "앞 문단에 이어지는 한 문단", "요약 한 문단", "/도표", "/표", "/인용", "/사진"],
   edit: ["다듬기", "줄이기", "늘리기", "맞춤법", "영어로"],
 };
 
@@ -130,7 +130,7 @@ export function createWriter(root: HTMLElement, d: WriterDeps) {
     webBtn.disabled = waiting;
     shown.hidden = !preview && !waiting;
     if (waiting) shown.textContent = searching() ? "자료를 찾아 쓰는 중…" : "쓰는 중…";
-    else if (folded) shown.textContent = preview?.error ? "만들지 못했습니다" : "써 달라고 한 글이 왔습니다";
+    else if (folded) shown.textContent = preview?.error ? "만들지 못했습니다" : "부탁한 글이 왔습니다";
     else if (preview?.error) shown.textContent = `만들지 못했습니다: ${preview.error}`;
     else shown.textContent = preview?.text ?? "";
     shown.classList.toggle("error", !!preview?.error && !waiting);
@@ -138,7 +138,7 @@ export function createWriter(root: HTMLElement, d: WriterDeps) {
     const lost = preview?.dropped ?? 0;
     cited.hidden = waiting || !preview?.text || (n === 0 && lost === 0);
     cited.textContent =
-      `출처 ${n}개 확인` + (n ? " · 모은 것에 담았습니다" : "") + (lost ? ` · ${lost}개는 확인되지 않아 뺐습니다` : "");
+      `출처 ${n}개 확인` + (n ? " · 자료에 담았습니다" : "") + (lost ? ` · ${lost}개는 확인되지 않아 뺐습니다` : "");
     actions.hidden = !preview && !waiting;
     root.classList.toggle("folded", folded);
     viewBtn.hidden = waiting || !folded;

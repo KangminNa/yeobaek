@@ -681,7 +681,7 @@ mod tests {
     fn dropped_cards_become_blocks_without_interpretation() {
         let dir = temp_dir("block-card");
         let mut s = open(&dir, "비밀 문단 숫자 42.\n\n");
-        s.purpose = yeobaek_core::purpose::Purpose::parse("## 한 문장으로\n비밀 목적\n");
+        s.purpose = yeobaek_core::purpose::Purpose::parse("## 하고 싶은 말\n비밀 목적\n");
         add_card(&s, "c1", "new", Some(NUMBERS));
         add_card(&s, "c2", "new", Some("나무 그늘은 걷는 사람을 쉬게 한다."));
         add_card(&s, "c3", "bad", Some(NUMBERS));

@@ -42,7 +42,7 @@ function fake({ TEXT, HERE, SHADE, CALL }) {
     /** 다음에 누르면 오는 추천 */
     next: [
       { versions: [version(SHADE, 100)] },
-      { versions: [version(CALL, 101, { what: '전화를 끊은 뒤', why: '그다음이 없습니다', after: '구청에 전화를 걸었다.', basis: [{ kind: 'purpose', title: '한 문장으로', text: '나무는 시설이다' }] })] },
+      { versions: [version(CALL, 101, { what: '전화를 끊은 뒤', why: '그다음이 없습니다', after: '구청에 전화를 걸었다.', basis: [{ kind: 'purpose', title: '하고 싶은 말', text: '나무는 시설이다' }] })] },
       { versions: [version('', null, { what: '평상의 이웃들', why: '이웃 이야기가 없습니다', after: null })] },
     ],
   });
@@ -129,7 +129,7 @@ async function openSuggest(size, setup) {
     /** `n`번째 추천(0부터) 안의 것 */
     of: (n, inside = '') => `#suggest > .suggestion:nth-child(${n + 1}) ${inside}`,
     open: (path = '/서재/글/첫 글/본문.txt') => page.evaluate((p) => window.yeobaek.openPath(p), path),
-    /** `n`번째 추천이 접혀 있으면 "근거와 고칠 말"까지 편다 */
+    /** `n`번째 추천이 접혀 있으면 "추천 이유와 고치기"까지 편다 */
     async expand(n) {
       for (const s of ['> details', '.more']) {
         const open = await page.$eval(at.of(n), (li, s) => li.querySelector(`:scope ${s}`)?.open, s);

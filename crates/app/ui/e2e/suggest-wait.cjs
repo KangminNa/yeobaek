@@ -62,7 +62,7 @@ const cases = {
     await page.evaluate((short) => {
       window.__t.short = short;
       const { invoke } = window.__TAURI_INTERNALS__;
-      const purpose = { kind: 'essay', fields: [], version: 0, layouts: { paper: [], essay: ['한 문장으로'] } };
+      const purpose = { kind: 'essay', fields: [], version: 0, layouts: { paper: [], essay: ['하고 싶은 말'] } };
       window.__TAURI_INTERNALS__.invoke = async (cmd, args) => {
         if (cmd === 'save_purpose') window.__t.short = null;
         if (cmd === 'save_purpose') return { purpose, status: { now: null } };

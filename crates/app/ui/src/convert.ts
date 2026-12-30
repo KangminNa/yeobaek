@@ -43,7 +43,7 @@ export function createConvert(root: HTMLElement, h: Hooks) {
   });
   const audit = el("p", { class: "convert-audit", "aria-live": "polite" });
   const lists = el("div", { class: "convert-lists" });
-  const frame = el("iframe", { class: "convert-preview", sandbox: "", title: "변환 미리보기" }) as HTMLIFrameElement;
+  const frame = el("iframe", { class: "convert-preview", sandbox: "", title: "미리보기" }) as HTMLIFrameElement;
   /** 틀은 화면을 연 동안만 있다 */
   const holder = el("div", {});
   const rich = el("button", { type: "button", class: "primary" }, "서식째 복사") as HTMLButtonElement;
@@ -59,8 +59,8 @@ export function createConvert(root: HTMLElement, h: Hooks) {
     el(
       "div",
       { class: "setup-page convert-page" },
-      el("h1", { id: "convert-title" }, "변환"),
-      el("p", { class: "muted" }, "형식만 바꿉니다. 문장은 바꾸지 않고, 모델을 부르거나 밖으로 보내지 않습니다."),
+      el("h1", { id: "convert-title" }, "내보내기"),
+      el("p", { class: "muted" }, "형식만 바꿉니다. 문장은 그대로이고, AI를 쓰거나 글을 밖으로 보내지 않습니다."),
       el("label", {}, "글 제목", title),
       el("div", { class: "convert-formats", role: "radiogroup", "aria-label": "형식" }, ...formats.map((f) => f.label), more),
       paper.root,

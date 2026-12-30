@@ -108,7 +108,7 @@ impl Custom {
             return Err("주소에 아이디나 비밀번호를 적을 수 없습니다".into());
         }
         if c.needs_key() && a.scheme() != "https" {
-            return Err("키가 필요한 자료원은 https 주소만 씁니다".into());
+            return Err("키가 필요한 자료 찾는 곳은 https 주소만 씁니다".into());
         }
         let template = c.url.replace("{key}", "__KEY__");
         let template = Url::parse(&template).map_err(|_| "주소가 올바르지 않습니다")?;
@@ -470,7 +470,7 @@ fn inspect_at(
         name: if named {
             draft.name.clone()
         } else {
-            "새 자료원".into()
+            "새 자료 찾는 곳".into()
         },
         ..draft.clone()
     }

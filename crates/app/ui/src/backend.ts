@@ -123,7 +123,7 @@ export interface ClaimView {
   /** 견딘 주장(결정적인 반박을 찾지 못함) */
   holds: boolean;
   points: { kind: PointKind; text: string }[];
-  /** 당신이 맞으려면 */
+  /** 이 주장이 맞으려면 */
   conditions: string[];
 }
 
@@ -173,7 +173,7 @@ export interface ContextItem {
   ranges?: [number, number][];
 }
 
-/** 지난 세션의 압축 결과 */
+/** 지난번 작업의 압축 결과 */
 export interface Recap {
   started_at: number;
   ended_at: number;
@@ -622,7 +622,7 @@ export const savePurpose = (kind: PurposeKind, fields: [string, string][]) =>
   invoke<{ purpose: PurposeView; status: Status }>("save_purpose", { kind, fields });
 export const initialPath = () => invoke<string | null>("initial_path");
 export const listCards = () => invoke<Card[]>("list_cards");
-/** 카드를 치우거나 되돌린다. 다시 그릴 모은 것과 곧 필요할 것을 준다 */
+/** 카드를 치우거나 되돌린다. 다시 그릴 모은 것과 미리 찾아 둔 자료을 준다 */
 export const setCardOff = (card: string, off: boolean) => invoke<[Card[], PredictView]>("set_card_off", { card, off });
 export const onCollected = (f: (note: CollectedNote) => void) =>
   listen<CollectedNote>("collected", (e) => f(e.payload));
@@ -645,7 +645,7 @@ export const dismissSuggestion = (event: number, index: number, off: boolean) =>
 export const setSuggesting = (on: boolean) => invoke<void>("set_suggesting", { on });
 export const onSuggested = (f: (note: CollectedNote) => void) => listen<CollectedNote>("suggested", (e) => f(e.payload));
 export const predictionsView = () => invoke<PredictView>("predictions_view");
-/** 이 글에 든 토큰(spent.rs) */
+/** 이 글에 쓴 토큰(spent.rs) */
 export interface SpentView {
   /** 입력 + 출력. 다른 모델에게 시킨 것과 `before`까지 */
   total: number;

@@ -172,7 +172,7 @@ const DOC = Array.from({ length: 30 }, (_, i) => `${i + 1}번째 문단이다. �
   await release();
   await bare('답이 온 뒤');
   assert.deepStrictEqual(await seen(), ['보기', '버리기']);
-  assert.strictEqual(await page.textContent('.write-preview'), '써 달라고 한 글이 왔습니다');
+  assert.strictEqual(await page.textContent('.write-preview'), '부탁한 글이 왔습니다');
   await page.keyboard.type('.');
   await bare('답이 온 뒤에 이어 쓴다');
   await page.keyboard.press('Backspace');

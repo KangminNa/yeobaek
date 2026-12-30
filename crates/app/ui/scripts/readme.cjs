@@ -40,12 +40,12 @@ function fake({ TEXT, CARDS }) {
     today: { typed: 214, doc_chars: TEXT.length },
     next: { weight: 2.5, threshold: 5, waiting_on: ['weight'], hold: null },
   };
-  const names = ['글 종류', '누가 읽나', '한 문장으로'];
+  const names = ['글 종류', '읽을 사람', '하고 싶은 말'];
   window.__fake.install(async (cmd, args) => {
     if (cmd === 'open_doc')
       return opened(args, {
         title: '베인 나무', text: TEXT, cards: CARDS, now,
-        purpose: { kind: 'essay', version: 1, layouts: { paper: names, essay: names }, fields: [['글 종류', '에세이'], ['누가 읽나', '같은 동네에 사는 사람'], ['한 문장으로', '나무는 시설이 아니라 이웃이다']] },
+        purpose: { kind: 'essay', version: 1, layouts: { paper: names, essay: names }, fields: [['글 종류', '에세이'], ['읽을 사람', '같은 동네에 사는 사람'], ['하고 싶은 말', '나무는 시설이 아니라 이웃이다']] },
       });
     if (cmd === 'spent_view') return { total: 128_000, cached: 0, before: 0, rows: [] };
     return null;

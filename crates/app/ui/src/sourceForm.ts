@@ -41,7 +41,7 @@ export function createSourceForm(added: (next: backend.SourceView[]) => void) {
       el(
         "p",
         { class: "muted" },
-        "주소에서 키가 들어갈 자리에 {key}라고 적거나, 헤더로 보내는 곳이면 헤더 이름을 적으세요. 키는 이 컴퓨터의 키체인에만 저장하고, 이 자료원에만 보냅니다.",
+        "주소에서 키가 들어갈 자리에 {key}라고 적거나, 헤더로 보내는 곳이면 헤더 이름을 적으세요. 키는 이 컴퓨터의 키체인에만 저장하고, 이곳에만 보냅니다.",
       ),
       line("키", key),
       line("헤더 이름", header),
@@ -147,7 +147,7 @@ export function createSourceForm(added: (next: backend.SourceView[]) => void) {
       const fs = fields();
       title.replaceChildren(...fs.map((f) => option(f.path, label(f))));
       title.value = map.title;
-      link.replaceChildren(option("", "없음(자료원 첫 쪽으로)"), ...fs.filter((f) => /^(https?:|\/)/.test(f.sample)).map((f) => option(f.path, label(f))));
+      link.replaceChildren(option("", "없음(사이트 첫 페이지로)"), ...fs.filter((f) => /^(https?:|\/)/.test(f.sample)).map((f) => option(f.path, label(f))));
       link.value = map.link;
       texts.replaceChildren(
         ...fs.map((f) => {

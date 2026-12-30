@@ -273,7 +273,7 @@ fn one(req: &ManageRequest, c: &RawChange) -> Result<Change, String> {
         .sources
         .iter()
         .find(|s| s.id == c.source)
-        .ok_or("목록에 없는 자료원을 바꾸자는 제안을 버렸습니다")?;
+        .ok_or("목록에 없는 자료 찾는 곳을 바꾸자는 제안을 버렸습니다")?;
     let name = &s.name;
     let within = |lo: u32, hi: u32| {
         u32::try_from(c.value)
@@ -308,7 +308,7 @@ fn one(req: &ManageRequest, c: &RawChange) -> Result<Change, String> {
         }
         Action::Remove if !s.custom => {
             return Err(format!(
-                "{name}: 들어 있는 자료원은 지울 수 없습니다. 끌 수는 있습니다"
+                "{name}: 들어 있는 자료 찾는 곳은 지울 수 없습니다. 끌 수는 있습니다"
             ));
         }
         Action::Remove | Action::Add => {}

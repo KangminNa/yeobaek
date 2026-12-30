@@ -56,7 +56,7 @@ pub struct Status {
     pub cards: Option<Vec<Card>>,
     /// 검토 보기. 켰을 때, 멈췄을 때만 채운다
     pub review: Option<crate::review::ReviewView>,
-    /// 곧 필요할 것(예측과 접어 둔 자료). 멈췄을 때만 채운다
+    /// 미리 찾아 둔 자료(예측과 접어 둔 자료). 멈췄을 때만 채운다
     pub predictions: Option<crate::predict::PredictView>,
 }
 
@@ -129,7 +129,7 @@ pub struct Session {
     pub(crate) library: Vec<yeobaek_library::search::Hit>,
     /// 차면 보내기 때가 되었다: 서재에서 모델 없이 찾을 것. 두뇌 한도에 걸려 보내지 않을 때도 채운다
     pub(crate) library_due: Option<crate::library::LibraryAsk>,
-    /// 썼다 지운 흔적과 그 자리 문장(지난 세션 것 포함). 반박할 주장을 고를 때 망설임으로 센다
+    /// 썼다 지운 흔적과 그 자리 문장(지난번 작업 것 포함). 반박할 주장을 고를 때 망설임으로 센다
     pub(crate) marks: Vec<Mark>,
     /// 검토 보기를 켰다. 켰을 때만 반박을 부르고 보여준다
     pub(crate) reviewing: bool,
@@ -1427,7 +1427,7 @@ pub(crate) mod tests {
         assert_eq!(s.purpose_view().unwrap().kind, PurposeKind::Essay);
 
         let values = vec![(
-            "한 문장으로".to_string(),
+            "하고 싶은 말".to_string(),
             "위치 인코딩이 원인이다".to_string(),
         )];
         let (view, st) = s
@@ -1456,7 +1456,7 @@ pub(crate) mod tests {
         assert!(
             v.fields
                 .iter()
-                .any(|(n, val)| n == "한 문장으로" && val == "위치 인코딩이 원인이다")
+                .any(|(n, val)| n == "하고 싶은 말" && val == "위치 인코딩이 원인이다")
         );
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -1468,7 +1468,7 @@ pub(crate) mod tests {
         let file = dir.join("본문.txt");
         std::fs::write(&file, "").unwrap();
         let (mut s, _) = Session::open(&file).unwrap();
-        let values = vec![("계기".to_string(), "지난여름".to_string())];
+        let values = vec![("쓰게 된 계기".to_string(), "지난여름".to_string())];
         s.save_purpose(PurposeKind::Essay, &values, clock(10))
             .unwrap();
         let at = purpose_path(&file);
@@ -1497,14 +1497,14 @@ pub(crate) mod tests {
         assert_eq!(v["kind"], "essay");
         assert_eq!(v["fields"][0][0], "글 종류");
         assert_eq!(v["fields"][0][1], "");
-        assert_eq!(v["layouts"]["essay"][7], "계기");
+        assert_eq!(v["layouts"]["essay"][7], "쓰게 된 계기");
         assert!(v["version"].is_number());
 
         // 화면이 보내는 목적 저장 인자
         let kind: PurposeKind = serde_json::from_str(r#""essay""#).unwrap();
         assert_eq!(kind, PurposeKind::Essay);
         let fields: Vec<(String, String)> =
-            serde_json::from_str(r#"[["계기","오래된 질문"]]"#).unwrap();
+            serde_json::from_str(r#"[["쓰게 된 계기","오래된 질문"]]"#).unwrap();
         assert_eq!(fields[0].1, "오래된 질문");
     }
 

@@ -348,7 +348,7 @@ fn the_record_says_counts_and_never_the_deleted_words() {
         .collect();
     assert_eq!(
         parts[0],
-        ("쓴 때", vec!["2번에 나누어 썼습니다".to_string()])
+        ("쓴 기간", vec!["2번에 나누어 썼습니다".to_string()])
     );
     assert_eq!(draft.record[1].value, "1개");
     assert!(parts[1].1[0].starts_with("모두 여백이"), "{parts:?}");

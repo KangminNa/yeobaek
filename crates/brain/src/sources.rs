@@ -218,7 +218,7 @@ impl Registry {
             .filter_map(|(id, c)| match c.checked() {
                 Ok(c) => Some((id, c)),
                 Err(e) => {
-                    eprintln!("등록한 자료원 {id}를 쓰지 않습니다: {e}");
+                    eprintln!("등록한 자료 찾는 곳 {id}를 쓰지 않습니다: {e}");
                     None
                 }
             })
@@ -320,7 +320,7 @@ impl Registry {
     pub fn allow(&self, id: &str, call: Call) -> Result<(), String> {
         let c = self.config(id);
         if !c.on {
-            return Err("꺼 둔 자료원입니다".into());
+            return Err("꺼 둔 자료 찾는 곳입니다".into());
         }
         if call == Call::Search && self.today(id)?.searches >= c.per_day {
             return Err(format!("오늘 찾을 횟수({}번)를 다 썼습니다", c.per_day));
@@ -349,7 +349,7 @@ impl Registry {
             .unwrap_or_else(|e| e.into_inner())
             .record(id, call, error);
         if let Err(e) = kept {
-            eprintln!("자료원 장부에 적지 못했습니다: {e}");
+            eprintln!("자료 찾는 곳 장부에 적지 못했습니다: {e}");
         }
     }
 }
@@ -379,7 +379,7 @@ mod tests {
         let r = with(ARXIV, false, 10);
         for call in [Call::Search, Call::Lookup] {
             let e = r
-                .call::<()>(ARXIV, call, || panic!("끈 자료원을 불렀다"))
+                .call::<()>(ARXIV, call, || panic!("끈 자료 찾는 곳을 불렀다"))
                 .unwrap_err();
             assert!(e.contains("꺼 둔"), "{e}");
         }

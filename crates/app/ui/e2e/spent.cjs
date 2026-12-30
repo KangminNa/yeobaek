@@ -1,4 +1,4 @@
-// 이 글에 든 토큰: 접어 두어도 합이 보이고, 쓰임마다 나뉘고, AI를 부르면 바로 는다. 다른 글의 알림과 늦은 답은 섞이지 않는다.
+// 이 글에 쓴 토큰: 접어 두어도 합이 보이고, 쓰임마다 나뉘고, AI를 부르면 바로 는다. 다른 글의 알림과 늦은 답은 섞이지 않는다.
 const assert = require('node:assert');
 const { start, unfold } = require('./lib/app.cjs');
 
@@ -37,10 +37,10 @@ const { start, unfold } = require('./lib/app.cjs');
   await spend(some, '/여백/글/첫째/본문.txt');
   await page.waitForFunction(() => document.querySelector('#spent-total').textContent === ' 82만');
   assert.deepEqual(await page.$$eval('#spent li', (l) => l.map((x) => x.textContent)), [
-    '자료 찾기 저절로 12번(실패 1)70만',
-    '추천 글 눌러서 2번11만',
-    '써줘 눌러서 1번1만',
-    '쓰임을 모르는 것 예전 판3,400',
+    '자료 찾기 자동 12번(실패 1)70만',
+    '추천 글 직접 2번11만',
+    'AI에게 쓰기 직접 1번1만',
+    '구분하지 않은 것 이전 버전에서3,400',
   ]);
   assert.match(await page.textContent('#spent'), /캐시 120만\)은 뺐습니다/);
   if (process.argv[2]) await (await page.$('#panel')).screenshot({ path: process.argv[2] });

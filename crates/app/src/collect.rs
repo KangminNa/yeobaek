@@ -158,7 +158,10 @@ impl Collector {
             match &result {
                 Err(e @ BrainError::Unauthorized) => self.stop(e.to_string(), None),
                 Err(e @ BrainError::Blocked(_)) => self.stop(
-                    format!("{e}. {}분마다 저절로 다시 해 봅니다", PAUSE.as_secs() / 60),
+                    format!(
+                        "{e}. {}분마다 자동으로 다시 시도합니다",
+                        PAUSE.as_secs() / 60
+                    ),
                     Some(Instant::now() + PAUSE),
                 ),
                 _ => {}
@@ -306,7 +309,7 @@ mod tests {
         for job in [Job::Collect, Job::Review, Job::Suggest] {
             assert_eq!(
                 c.hold(job, day).as_deref(),
-                Some("stopped: 한도에 닿았습니다. 15분마다 저절로 다시 해 봅니다")
+                Some("stopped: 한도에 닿았습니다. 15분마다 자동으로 다시 시도합니다")
             );
         }
         // 쉬는 시간이 지났다

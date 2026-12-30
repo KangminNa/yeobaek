@@ -61,11 +61,11 @@ export function createSources(root: HTMLElement, closed: () => void) {
     el(
       "div",
       { class: "setup-page" },
-      el("h1", { id: "sources-title" }, "자료원"),
+      el("h1", { id: "sources-title" }, "자료 찾는 곳"),
       el(
         "p",
         { class: "muted" },
-        "여백이 자료를 찾으러 가는 곳입니다. 보내는 것은 짧은 검색어와 자료의 번호·주소뿐이고, 본문은 보내지 않습니다. Claude Code와 Anthropic API 모델이 자료를 모을 때 이곳들을 먼저 찾고, 다른 회사 모델은 웹 검색으로만 찾습니다. 키가 필요한 등록한 곳은 Claude Code가 찾지 못합니다(키를 AI에게 보여주지 않습니다).",
+        "글에 맞는 자료를 이곳들에서 찾습니다. 짧은 검색어와 자료의 번호·주소만 보내고, 본문은 보내지 않습니다. Claude Code와 Anthropic API 모델이 자료를 모을 때 이곳들을 먼저 찾고, 다른 회사 모델은 웹 검색으로만 찾습니다. 키가 필요한 등록한 곳은 Claude Code가 찾지 못합니다(키를 AI에게 보여주지 않습니다).",
       ),
       el(
         "p",
@@ -234,7 +234,7 @@ export function createSources(root: HTMLElement, closed: () => void) {
         draw(await backend.sourcesView());
         rows.get(list[0]?.id)?.on.focus();
       } catch (err) {
-        fail.textContent = `자료원을 읽지 못했습니다: ${err}`;
+        fail.textContent = `자료 찾는 곳을 읽지 못했습니다: ${err}`;
       }
     },
   };

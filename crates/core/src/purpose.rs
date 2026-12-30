@@ -17,15 +17,27 @@ pub enum PurposeKind {
 pub const GENRE: &str = "글 종류";
 pub const COMMON_FIELDS: &[&str] = &[
     GENRE,
-    "누가 읽나",
-    "읽고 나서 무엇을",
-    "한 문장으로",
-    "다루지 않을 것",
-    "분량·마감·제출처",
-    "아직 확신 없는 것",
+    "하고 싶은 말",
+    "읽을 사람",
+    "독자에게 바라는 것",
+    "다루지 않을 내용",
+    "분량과 마감",
+    "아직 고민 중인 것",
 ];
 pub const PAPER_FIELDS: &[&str] = &["연구 질문", "기여"];
-pub const ESSAY_FIELDS: &[&str] = &["계기", "독자가 느낄 것"];
+pub const ESSAY_FIELDS: &[&str] = &["쓰게 된 계기", "남기고 싶은 느낌"];
+
+/// 예전 칸 이름과 지금 이름. 예전에 쓴 목적 파일은 고치지 않고 지금 이름으로 읽는다(다음에 저장할 때 바뀐다)
+const RENAMED: &[(&str, &str)] = &[
+    ("누가 읽나", "읽을 사람"),
+    ("읽고 나서 무엇을", "독자에게 바라는 것"),
+    ("한 문장으로", "하고 싶은 말"),
+    ("다루지 않을 것", "다루지 않을 내용"),
+    ("분량·마감·제출처", "분량과 마감"),
+    ("아직 확신 없는 것", "아직 고민 중인 것"),
+    ("계기", "쓰게 된 계기"),
+    ("독자가 느낄 것", "남기고 싶은 느낌"),
+];
 
 const HEAD: &str = "# 목적\n\n빈칸은 비워둬도 됩니다. 채운 칸만 씁니다.\n";
 
@@ -163,8 +175,18 @@ impl Purpose {
 
 fn push_field(fields: &mut Vec<(String, String)>, name: String, body: &[&str]) {
     let text = body.join("\n").trim().to_string();
-    if !text.is_empty() {
-        fields.push((name, text));
+    if text.is_empty() {
+        return;
+    }
+    let now = RENAMED.iter().find(|(old, _)| *old == name);
+    let name = now.map_or(name, |(_, new)| new.to_string());
+    // 예전 이름과 지금 이름의 칸이 함께 있으면 이어 붙인다(하나만 남기면 적은 것을 잃는다)
+    match fields.iter_mut().find(|(n, _)| *n == name) {
+        Some((_, have)) => {
+            have.push('\n');
+            have.push_str(&text);
+        }
+        None => fields.push((name, text)),
     }
 }
 
@@ -184,7 +206,7 @@ mod tests {
     fn render_round_trips_and_keeps_fields_of_other_kind() {
         let values = vec![
             (
-                "한 문장으로".to_string(),
+                "하고 싶은 말".to_string(),
                 "긴 문맥의 앞부분 손실은 위치 인코딩 탓이다.".to_string(),
             ),
             ("연구 질문".to_string(), "왜 앞부분을 놓치나?".to_string()),
@@ -201,15 +223,15 @@ mod tests {
             Purpose::parse(&essay).get("연구 질문"),
             Some("왜 앞부분을 놓치나?")
         );
-        assert!(essay.contains("## 계기"));
+        assert!(essay.contains("## 쓰게 된 계기"));
     }
 
     #[test]
     fn words_above_the_first_field_stay() {
-        let values = vec![("한 문장으로".to_string(), "새 문장".to_string())];
+        let values = vec![("하고 싶은 말".to_string(), "새 문장".to_string())];
         let kind = PurposeKind::Essay;
         let old =
-            "# 목적\n\n마감 전에 선생님께 먼저 보인다.\n### 메모\n\n## 한 문장으로\n\n옛 문장\n";
+            "# 목적\n\n마감 전에 선생님께 먼저 보인다.\n### 메모\n\n## 하고 싶은 말\n\n옛 문장\n";
         let new = render(old, kind, &values);
         assert!(
             new.starts_with("# 목적\n\n마감 전에 선생님께 먼저 보인다.\n### 메모\n\n## 글 종류\n")
@@ -221,28 +243,42 @@ mod tests {
         assert!(plain.starts_with("그냥 적은 글\n\n## 글 종류\n"));
     }
 
+    /// 칸 이름을 바꾸기 전에 쓴 파일: 지금 이름으로 읽히고, 저장하면 적은 것을 잃지 않고 옮겨진다
+    #[test]
+    fn files_with_the_old_names_still_read() {
+        let old = "# 목적\n\n## 누가 읽나\n\n심사위원\n\n## 한 문장으로\n\n앞\n\n## 하고 싶은 말\n\n뒤\n\n## 내 칸\n\n메모\n";
+        let p = Purpose::parse(old);
+        assert_eq!(p.raw, old);
+        assert_eq!(p.get("읽을 사람"), Some("심사위원"));
+        assert_eq!(p.get("하고 싶은 말"), Some("앞\n뒤"));
+        let new = render(old, PurposeKind::Essay, &p.fields);
+        assert!(!new.contains("누가 읽나") && !new.contains("한 문장으로"));
+        assert_eq!(Purpose::parse(&new).get("읽을 사람"), Some("심사위원"));
+        assert_eq!(Purpose::parse(&new).get("내 칸"), Some("메모"));
+    }
+
     #[test]
     fn blank_template_parses_as_blank() {
         let p = Purpose::parse(&template(PurposeKind::Paper));
         assert!(p.is_blank() && p.has_no_topic());
         let genre = |more: &str| Purpose::parse(&format!("## 글 종류\n\n소설\n{more}"));
         assert!(!genre("").is_blank() && genre("").has_no_topic());
-        assert!(!genre("## 계기\n\n지난여름\n").has_no_topic());
+        assert!(!genre("## 쓰게 된 계기\n\n지난여름\n").has_no_topic());
         assert!(p.raw.contains("## 연구 질문"));
     }
 
     #[test]
     fn filled_fields_are_read_and_raw_is_untouched() {
         let raw = template(PurposeKind::Essay).replace(
-            "## 한 문장으로\n\n",
-            "## 한 문장으로\n\n글쓰기는 생각하는 일이다.\n  두 번째 줄\n",
+            "## 하고 싶은 말\n\n",
+            "## 하고 싶은 말\n\n글쓰기는 생각하는 일이다.\n  두 번째 줄\n",
         );
         let p = Purpose::parse(&raw);
         assert_eq!(
-            p.get("한 문장으로"),
+            p.get("하고 싶은 말"),
             Some("글쓰기는 생각하는 일이다.\n  두 번째 줄")
         );
-        assert_eq!(p.get("계기"), None);
+        assert_eq!(p.get("쓰게 된 계기"), None);
         assert_eq!(p.raw, raw);
     }
 }

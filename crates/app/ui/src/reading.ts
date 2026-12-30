@@ -30,7 +30,7 @@ export function few(ws: string[], n = 8): string {
 export function renderReading(target: HTMLElement, status: HTMLElement, go: HTMLButtonElement, v: ReadingView, h: ReadingHandlers) {
   const short = v.chars < v.min_chars;
   go.disabled = short;
-  go.textContent = v.done ? "다시 읽혀 보기" : "읽혀 보기";
+  go.textContent = v.done ? "다시 확인하기" : "확인하기";
   status.textContent = v.done
     ? `${v.done.model} · ${time(v.done.at)}${v.stale ? " · 그 뒤로 글이 바뀌었습니다" : ""}`
     : "";
@@ -38,8 +38,8 @@ export function renderReading(target: HTMLElement, status: HTMLElement, go: HTML
 
   if (!v.done) {
     target.replaceChildren(
-      el("p", { class: "muted" }, "목적도 대화도 제목도 모르는 모델이 본문만 읽고, 누구에게 무엇을 말하는 글로 읽히는지 답합니다. 내가 적은 목적과 나란히 놓아 봅니다."),
-      el("p", { class: "muted small" }, short ? `${v.min_chars}자 넘게 쓰면 읽힐 수 있습니다(지금 ${v.chars}자).` : ""),
+      el("p", { class: "muted" }, "이 글을 처음 보는 AI에게 본문만 읽게 하고, 누구에게 무슨 말을 하는 글로 읽히는지 물어봅니다. 내가 적은 목적과 비교해 보세요."),
+      el("p", { class: "muted small" }, short ? `${v.min_chars}자 넘게 쓰면 확인할 수 있습니다(지금 ${v.chars}자).` : ""),
     );
     return;
   }
@@ -47,7 +47,7 @@ export function renderReading(target: HTMLElement, status: HTMLElement, go: HTML
   const rows = el(
     "div",
     { class: "read-rows" },
-    el("div", { class: "read-head" }, el("span", {}, "내가 적은 목적"), el("span", {}, "글만 읽은 모델")),
+    el("div", { class: "read-head" }, el("span", {}, "내가 적은 목적"), el("span", {}, "AI가 읽은 내용")),
     ...v.rows.map((r) =>
       el(
         "div",
@@ -57,7 +57,7 @@ export function renderReading(target: HTMLElement, status: HTMLElement, go: HTML
           "div",
           { class: "read-pair" },
           el("div", { class: "read-purpose" }, r.purpose ? el("span", {}, r.purpose) : el("span", { class: "muted" }, "비어 있음")),
-          el("div", { class: "read-model" }, said(r.read, "읽히지 않음")),
+          el("div", { class: "read-model" }, said(r.read, "드러나지 않음")),
         ),
       ),
     ),
@@ -69,11 +69,11 @@ export function renderReading(target: HTMLElement, status: HTMLElement, go: HTML
     ? el(
         "div",
         { class: "read-fit" },
-        el("p", {}, `목적 낱말 중 읽힌 것 ${f.covered.length}/${total}`, f.covered.length ? el("span", { class: "muted" }, ` · ${f.covered.join(" · ")}`) : null),
-        f.missing.length ? el("p", {}, el("span", { class: "kind" }, "안 읽힘"), " ", few(f.missing)) : null,
-        f.avoided.length ? el("p", { class: "read-avoided" }, el("span", { class: "kind" }, "다루지 않기로 한 것이 읽힘"), " ", f.avoided.join(" · ")) : null,
+        el("p", {}, `목적에 적은 낱말 가운데 드러난 것 ${f.covered.length}/${total}`, f.covered.length ? el("span", { class: "muted" }, ` · ${f.covered.join(" · ")}`) : null),
+        f.missing.length ? el("p", {}, el("span", { class: "kind" }, "드러나지 않은 것"), " ", few(f.missing)) : null,
+        f.avoided.length ? el("p", { class: "read-avoided" }, el("span", { class: "kind" }, "다루지 않기로 했는데 드러난 것"), " ", f.avoided.join(" · ")) : null,
       )
-    : el("p", { class: "muted small" }, "목적의 \u201c한 문장으로\u201d를 채우면 낱말을 견줍니다.");
+    : el("p", { class: "muted small" }, "목적의 \u201c한 문장으로\u201d을 채우면 비교합니다.");
 
   const claims = v.claims.length
     ? el(
@@ -95,7 +95,7 @@ export function renderReading(target: HTMLElement, status: HTMLElement, go: HTML
   target.replaceChildren(
     rows,
     fit,
-    el("h3", {}, "읽힌 주장"),
+    el("h3", {}, "AI가 짚은 주장"),
     claims,
     el("p", { class: "muted small" }, v.unquoted ? `본문에 없는 구절을 단 주장 ${v.unquoted}개는 버렸습니다.` : ""),
   );
@@ -143,7 +143,7 @@ export function createReading(d: Desk) {
       else await refresh(); // 새 글의 단추를 풀어 준다
     } catch (e) {
       busy = false;
-      if (seq === d.seq()) d.notice(`읽히지 못했습니다: ${e}`);
+      if (seq === d.seq()) d.notice(`확인하지 못했습니다: ${e}`);
       await refresh();
     }
   }

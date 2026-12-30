@@ -1,5 +1,5 @@
 // 글만 읽으면(11-2) 시험: 글을 열면 패널에 칸이 생기고, 짧으면 버튼이 잠긴다. 누르면 read_draft를 부르고
-// 목적 칸과 읽힌 것을 나란히, 목적 낱말 비교, 읽힌 주장(누르면 본문의 그 구절을 고른다)을 그린다.
+// 목적 칸과 읽힌 것을 나란히, 목적 낱말 비교, AI가 짚은 주장(누르면 본문의 그 구절을 고른다)을 그린다.
 // 모델 글이 본문을 되풀이했으면 사용자 문장(«», 본문 문장)으로, 찾지 못한 주장은 누를 수 없다. 글은 HTML이 아니다.
 // 읽힌 뒤 글이 바뀌면(멈출 때 reading_view) 알린다. 실패하면 알림을 띄우고 버튼을 되살린다.
 // Tauri 백엔드는 가짜다. 실행: ui에서 `npm run dev`를 띄운 뒤 `node e2e/reading.cjs [스크린샷 경로]`.
@@ -14,9 +14,9 @@ const QUOTE = '원인이 위치 인코딩에 있다고';
   await page.addInitScript(({ TEXT, QUOTE }) => {
     const { now, opened } = window.__fake;
     const rows = (read) => [
-      { field: '누가 읽나', purpose: '심사위원', read: read ? { text: '이 주제를 처음 접하는 독자 <img src=x onerror="window.__xss=1">', own: false } : null },
-      { field: '읽고 나서 무엇을', purpose: null, read: read ? { text: '원인을 알게 된다.', own: false } : null },
-      { field: '한 문장으로', purpose: '앞부분 손실은 위치 인코딩 때문이다', read: read ? { text: '긴 문맥을 받는 언어 모델은 앞부분 정보를 덜 쓴다.', own: true } : null },
+      { field: '읽을 사람', purpose: '심사위원', read: read ? { text: '이 주제를 처음 접하는 독자 <img src=x onerror="window.__xss=1">', own: false } : null },
+      { field: '독자에게 바라는 것', purpose: null, read: read ? { text: '원인을 알게 된다.', own: false } : null },
+      { field: '하고 싶은 말', purpose: '앞부분 손실은 위치 인코딩 때문이다', read: read ? { text: '긴 문맥을 받는 언어 모델은 앞부분 정보를 덜 쓴다.', own: true } : null },
     ];
     const at = TEXT.indexOf(QUOTE);
     window.__state = { chars: 120, done: null, stale: false, fail: false };
@@ -81,22 +81,22 @@ const QUOTE = '원인이 위치 인코딩에 있다고';
   assert.match(await page.textContent('#reading-status'), /목적, 제목, 대화, 모은 자료는 보내지 않습니다/);
   await page.waitForSelector('.read-row');
   assert.strictEqual((await calls('read_draft')).length, 1);
-  assert.strictEqual(await page.textContent('#reading-go'), '다시 읽혀 보기');
+  assert.strictEqual(await page.textContent('#reading-go'), '다시 확인하기');
   assert.match(await page.textContent('#reading-status'), /^echo · /);
 
   // 3) 목적과 나란히: 빈 목적 칸은 "비어 있음", 되풀이는 사용자 문장으로
   const rows = await page.$$eval('.read-row', (rs) =>
     rs.map((r) => [r.querySelector('.read-field').textContent, r.querySelector('.read-purpose').textContent, r.querySelector('.read-model').textContent]),
   );
-  assert.deepStrictEqual(rows[1], ['읽고 나서 무엇을', '비어 있음', '원인을 알게 된다.']);
-  assert.deepStrictEqual(rows[2], ['한 문장으로', '앞부분 손실은 위치 인코딩 때문이다', '«긴 문맥을 받는 언어 모델은 앞부분 정보를 덜 쓴다.» 본문 문장']);
+  assert.deepStrictEqual(rows[1], ['독자에게 바라는 것', '비어 있음', '원인을 알게 된다.']);
+  assert.deepStrictEqual(rows[2], ['하고 싶은 말', '앞부분 손실은 위치 인코딩 때문이다', '«긴 문맥을 받는 언어 모델은 앞부분 정보를 덜 쓴다.» 본문 문장']);
   assert.match(rows[0][2], /<img src=x/, '모델 글은 글자로만');
   assert.strictEqual(await page.evaluate(() => window.__xss), undefined);
   assert.strictEqual(await page.$('#reading img'), null);
   const fit = await page.textContent('.read-fit');
-  assert.match(fit, /목적 낱말 중 읽힌 것 2\/3/);
-  assert.match(fit, /안 읽힘 손실/);
-  assert.match(fit, /다루지 않기로 한 것이 읽힘 학습/);
+  assert.match(fit, /목적에 적은 낱말 가운데 드러난 것 2\/3/);
+  assert.match(fit, /드러나지 않은 것 손실/);
+  assert.match(fit, /다루지 않기로 했는데 드러난 것 학습/);
   assert.match(await page.textContent('#reading'), /본문에 없는 구절을 단 주장 1개는 버렸습니다/);
 
   // 4) 주장을 누르면 본문의 그 구절을 고른다. 찾지 못한 주장은 누를 수 없다
@@ -124,9 +124,9 @@ const QUOTE = '원인이 위치 인코딩에 있다고';
     window.__state.fail = true;
   });
   await page.click('#reading-go');
-  await page.waitForFunction(() => document.querySelector('#reading-go').textContent === '다시 읽혀 보기');
+  await page.waitForFunction(() => document.querySelector('#reading-go').textContent === '다시 확인하기');
   assert.strictEqual(await page.isDisabled('#reading-go'), false);
-  assert.match(await page.textContent('body'), /읽히지 못했습니다: 두뇌를 쓸 수 없습니다/);
+  assert.match(await page.textContent('body'), /확인하지 못했습니다: 두뇌를 쓸 수 없습니다/);
   assert.strictEqual(await page.$$eval('.read-row', (rs) => rs.length), 3);
 
   await browser.close();

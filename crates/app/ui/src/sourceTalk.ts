@@ -35,7 +35,7 @@ export function createSourceTalk(h: Hooks) {
   const input = el("textarea", {
     rows: "2",
     maxlength: "500",
-    "aria-label": "자료원을 어떻게 바꿀지",
+    "aria-label": "자료 찾는 곳을 어떻게 바꿀지",
     placeholder: "예: arXiv는 끄고, 나무 소식은 하루마다 새 글을 가져와 줘",
   }) as HTMLTextAreaElement;
   const send = el("button", { type: "submit" }, "제안 받기") as HTMLButtonElement;
@@ -50,7 +50,7 @@ export function createSourceTalk(h: Hooks) {
     el(
       "p",
       { class: "muted" },
-      "적은 말과 자료원 목록(이름, 호스트, 켜짐, 횟수, 주기)이 모델에 갑니다. 말에 적은 주소는 호스트만 가고, 글과 키는 가지 않습니다.",
+      "적은 말과 자료 찾는 곳의 목록(이름, 호스트, 켜짐, 횟수, 주기)이 모델에 갑니다. 말에 적은 주소는 호스트만 가고, 글과 키는 가지 않습니다.",
     ),
     form,
     plan,
@@ -63,7 +63,7 @@ export function createSourceTalk(h: Hooks) {
     if (c.action === "add") return h.register(c.url, c.name);
     if (c.action === "remove") return h.draw(await backend.removeSource(c.id));
     const s = h.list().find((x) => x.id === c.id);
-    if (!s) throw "목록에 없는 자료원입니다";
+    if (!s) throw "목록에 없는 곳입니다";
     h.draw(
       await backend.saveSource(
         s.id,

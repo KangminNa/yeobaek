@@ -28,7 +28,7 @@ pub(crate) struct CollectedNote {
     error: Option<String>,
     /// 어느 글의 일이었나. 그사이 다른 글을 열었으면 화면은 결과를 말하지 않는다. 새 글(RSS)이나 서재에서 만든 카드면 비어 있다
     path: Option<PathBuf>,
-    /// 자동 수집이 지금 쉬는 까닭("다음 수집" 줄)
+    /// 자동 수집이 지금 쉬는 까닭("자료 찾기" 줄)
     hold: Option<String>,
 }
 
@@ -79,7 +79,8 @@ pub(crate) fn suggest_view(
     match state.collector.hold(Job::Suggest, &today()) {
         Some(why) if why == "busy" => view.running = true,
         Some(why) if on && why == "over_budget" => {
-            view.resting = Some("오늘 저절로 쓸 몫을 다 써서 쉽니다. 누르면 받습니다.".into());
+            view.resting =
+                Some("오늘 자동 추천에 쓸 양을 다 썼습니다. 직접 누르면 받을 수 있습니다.".into());
         }
         Some(why) if on => view.resting = Some(why.trim_start_matches("stopped: ").to_string()),
         _ => {}
@@ -269,7 +270,7 @@ pub(crate) fn add_from_library(
     }
 }
 
-/// 패널 "곧 필요할 것"
+/// 패널 "미리 찾아 둔 자료"
 #[tauri::command]
 pub(crate) fn predictions_view(state: State<'_, AppState>) -> Result<PredictView, String> {
     with_session(&state, |s| s.predictions_view())

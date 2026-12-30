@@ -1,5 +1,5 @@
 // 검토 보기 시험: 켜기 전에는 패널 "반박"도 여백의 점도 없다. 켜면 앱에 알리고(set_review), 받은 주장을
-// 패널(반박 있음/견딘 주장, 반박 종류, 당신이 맞으려면)과 여백의 점(● ○), 문장의 옅은 밑줄로 보인다.
+// 패널(반론 있음/견딘 주장, 반박 종류, 이 주장이 맞으려면)과 여백의 점(● ○), 문장의 옅은 밑줄로 보인다.
 // 점을 누르면 패널의 그 주장으로 간다. 글은 HTML이 아니다. 검토가 쓰는 중에 끝나면 다음 멈춤에 그린다.
 // 켠 것은 이 컴퓨터에 남아, 앱을 다시 켜도 그대로 앱에 알린다. 끄면 점과 여백 칸까지 빠진다.
 // Tauri 백엔드는 가짜다. 실행: ui에서 `npm run dev`를 띄운 뒤 `node e2e/review.cjs [스크린샷 경로]`.
@@ -59,12 +59,12 @@ const SECOND = '그래서 중요한 정보는 늘 앞으로 옮겨야 한다.';
   assert.deepStrictEqual((await calls('set_review')).map((c) => c.args.on), [true]);
   assert.strictEqual(await page.getAttribute('#review-toggle', 'aria-pressed'), 'true');
   const items = await page.$$eval('.claim', (ls) => ls.map((l) => ({ verdict: l.querySelector('.verdict').textContent, quote: l.querySelector('blockquote').textContent, text: l.textContent })));
-  assert.deepStrictEqual(items.map((i) => i.verdict), ['● 반박 있음', '○ 견딘 주장']);
+  assert.deepStrictEqual(items.map((i) => i.verdict), ['● 반론 있음', '○ 반론 없음']);
   assert.deepStrictEqual(items.map((i) => i.quote), [FIRST, SECOND]);
   assert.match(items[0].text, /다른 설명 학습 데이터/);
-  assert.match(items[0].text, /과한 일반화/);
-  assert.match(items[0].text, /당신이 맞으려면 위치만 바꾼/);
-  assert.match(await page.textContent('#review-status'), /반박 있음 1 · 견딘 주장 1 · 검토할 주장 1개/);
+  assert.match(items[0].text, /지나친 일반화/);
+  assert.match(items[0].text, /이 주장이 맞으려면 위치만 바꾼/);
+  assert.match(await page.textContent('#review-status'), /반론 있음 1 · 반론 없음 1 · 검토할 주장 1개/);
   assert.strictEqual(await page.$('#claims img'), null, '반박 글은 HTML이 아니다');
   assert.strictEqual(await page.evaluate(() => window.__xss), undefined);
 
@@ -97,9 +97,9 @@ const SECOND = '그래서 중요한 정보는 늘 앞으로 옮겨야 한다.';
   });
   await page.keyboard.type('.', { delay: 60 });
   assert.strictEqual((await calls('review_view')).length, 0, '쓰는 중에는 읽지 않는다');
-  assert.match(await page.textContent('#review-status'), /반박 있음 1/);
+  assert.match(await page.textContent('#review-status'), /반론 있음 1/);
   await page.waitForTimeout(5200);
-  assert.match(await page.textContent('#review-status'), /반박 있음 0 · 견딘 주장 2/);
+  assert.match(await page.textContent('#review-status'), /반론 있음 0 · 반론 없음 2/);
   assert.deepStrictEqual(await page.$$eval('.claim-dot', (ls) => ls.map((l) => l.textContent)), ['○']);
 
   // 5) 앱을 다시 켜도 켠 그대로: 열 때 앱에 알린다

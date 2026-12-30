@@ -262,7 +262,7 @@ pub struct ReviewRequest {
     pub draft: String,
 }
 
-/// 반박의 종류(기획서: 반례, 숨은 전제, 다른 설명, 과한 일반화, 흐린 정의)
+/// 반박의 종류(기획서: 반례, 숨은 전제, 다른 설명, 지나친 일반화, 모호한 정의)
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PointKind {
@@ -289,7 +289,7 @@ pub struct Critique {
     /// 결정적인 반박을 찾지 못했다(견딘 주장)
     pub holds: bool,
     pub points: Vec<Point>,
-    /// "당신이 맞으려면": 이 주장이 맞으려면 참이어야 하는 조건
+    /// "이 주장이 맞으려면": 이 주장이 맞으려면 참이어야 하는 조건
     pub conditions: Vec<String>,
 }
 
@@ -352,7 +352,7 @@ pub trait Brain: Send {
     /// 말로 자료원 관리. 제안만 낸다. 밖에서는 [`manage::manage`]로 부른다
     fn manage(&mut self, _req: &manage::ManageRequest) -> Result<manage::ManageMade, BrainError> {
         Err(BrainError::Unavailable(
-            "이 두뇌는 자료원을 다루지 않습니다".into(),
+            "이 두뇌는 자료 찾는 곳을 다루지 않습니다".into(),
         ))
     }
     /// 지난 부름에 든 양을 꺼낸다(실패했어도). 꺼내면 비운다. 답을 버려도 쓴 양은 세려고 둔다

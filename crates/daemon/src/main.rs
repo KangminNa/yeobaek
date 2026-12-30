@@ -45,7 +45,7 @@ enum Command {
         #[command(subcommand)]
         command: LibraryCommand,
     },
-    /// 지난 세션(Claude Code, claude.ai 내보내기)을 서재로 가져온다
+    /// 지난번 작업(Claude Code, claude.ai 내보내기)을 서재로 가져온다
     Import { source: PathBuf },
 }
 

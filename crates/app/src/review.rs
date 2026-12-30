@@ -2,7 +2,7 @@
 //!
 //! 검토 보기를 켜면, 입력이 멈출 때 반박할 주장을 고르고(`core::claim`: 망설임 × 중심성, 사람이 쓴 문장만)
 //! 아직 검토하지 않은 위 주장 몇 개를 두뇌에 보낸다. 두뇌는 주장마다 틀렸다고 가정하고 반례, 숨은 전제, 다른 설명,
-//! 과한 일반화, 흐린 정의를 찾고, "당신이 맞으려면" 조건을 단다. 결정적인 반박이 없으면 견딘 주장이다.
+//! 지나친 일반화, 모호한 정의를 찾고, "이 주장이 맞으려면" 조건을 단다. 결정적인 반박이 없으면 견딘 주장이다.
 //!
 //! - 켰을 때만 돈다. 끄면 부르지도 보여주지도 않는다(기획서 "검토 보기(켰을 때만)").
 //! - 자동 수집 두뇌와 그 하루 한도를 쓴다(사용자가 부르지 않았는데 나가는 호출이다). 한 번에 하나, 1분에 한 번까지.
@@ -115,7 +115,7 @@ impl Session {
         self.reviewing = on;
     }
 
-    /// 지금 본문에 있는 검토한 주장(반박 있음, 견딤)과 기다리는 후보 수
+    /// 지금 본문에 있는 검토한 주장(반론 있음, 견딤)과 기다리는 후보 수
     pub fn review_view(&self) -> Result<ReviewView, String> {
         let current = self.claims_now();
         let rows = self.reviewed()?;
@@ -370,7 +370,7 @@ impl Session {
                         s.push_str(&format!("\n- [{}] {}", point_label(p), p.text));
                     }
                     for k in &c.conditions {
-                        s.push_str(&format!("\n- 당신이 맞으려면: {k}"));
+                        s.push_str(&format!("\n- 이 주장이 맞으려면: {k}"));
                     }
                     s
                 })
@@ -379,7 +379,7 @@ impl Session {
             out.push((
                 ContextItem {
                     key: "critiques",
-                    label: format!("반박 {}", open.len()),
+                    label: format!("반론 {}", open.len()),
                     fixed: false,
                     ranges: open.iter().map(|c| c.range).collect(),
                 },
@@ -398,7 +398,7 @@ impl Session {
             out.push((
                 ContextItem {
                     key: "survived",
-                    label: format!("견딘 주장 {}", held.len()),
+                    label: format!("반론 없는 주장 {}", held.len()),
                     fixed: false,
                     ranges: held.iter().map(|c| c.range).collect(),
                 },
@@ -429,8 +429,8 @@ fn point_label(p: &Point) -> &'static str {
         Counterexample => "반례",
         HiddenPremise => "숨은 전제",
         Alternative => "다른 설명",
-        Overgeneralization => "과한 일반화",
-        VagueDefinition => "흐린 정의",
+        Overgeneralization => "지나친 일반화",
+        VagueDefinition => "모호한 정의",
     }
 }
 
@@ -459,7 +459,7 @@ mod tests {
     fn reviewing(text: &str) -> Session {
         let mut s = session("");
         s.purpose = yeobaek_core::purpose::Purpose::parse(
-            "## 한 문장으로\n긴 문맥 모델은 가운데 정보를 위치 인코딩 때문에 놓친다\n",
+            "## 하고 싶은 말\n긴 문맥 모델은 가운데 정보를 위치 인코딩 때문에 놓친다\n",
         );
         type_at_end(&mut s, 1, text);
         s.set_reviewing(true);
@@ -536,8 +536,8 @@ mod tests {
 
         let ctx = s.review_context().unwrap();
         let labels: Vec<_> = ctx.iter().map(|(i, _)| i.label.as_str()).collect();
-        assert_eq!(labels, vec!["반박 1", "견딘 주장 2"]);
-        assert!(ctx[0].1.body.contains("당신이 맞으려면"));
+        assert_eq!(labels, vec!["반론 1", "반론 없는 주장 2"]);
+        assert!(ctx[0].1.body.contains("이 주장이 맞으려면"));
         assert_eq!(ctx[0].0.ranges, vec![objected[0].range]);
 
         let reviewed = s.store.recent_events(&[kind::REVIEWED], 1).unwrap();

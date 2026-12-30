@@ -39,7 +39,7 @@ pub const MAKE_SYSTEM: &str = "\
 - 답은 본문에 그대로 넣을 글뿐이다. 설명, 인사, 따옴표, 머리말, 마크다운 울타리를 붙이지 않는다.
 - target이 있으면 그 글을 instruction대로 고친 글만 낸다. 없으면 near의 흐름에 이어질 글을 쓴다.
 - previous가 있으면 앞 미리보기를 instruction대로 다시 고친다.
-- 목적과 고정한 결정은 사용자가 정한 기준이다. 어긋나는 주장을 쓰지 않는다. '다루지 않을 것'은 다루지 않는다.
+- 목적과 고정한 결정은 사용자가 정한 기준이다. 어긋나는 주장을 쓰지 않는다. '다루지 않을 내용'은 다루지 않는다.
 - 숫자, 인용, 출처는 cards에 있는 것만 쓴다. 없는 자료를 지어내지 않는다. 필요하면 [확인 필요]라고 적는다.
 - target과 previous에 이미 있는 출처 번호([1]), 주소, 출처 목록은 지우거나 바꾸지 않는다.
 - 대괄호 번호가 든 코드를 새로 쓸 때는 역따옴표로 감싼다(`arr[1]`). 감싸지 않은 [1]은 출처 번호로 읽힌다.
@@ -202,9 +202,9 @@ pub const REVIEW_SYSTEM: &str = "\
 규칙:
 - 주장마다 critique 하나를 낸다. claim은 claims의 번호(1부터)다.
 - points는 반박이다. kind는 counterexample(반례), hidden_premise(숨은 전제), alternative(다른 설명), \
-overgeneralization(과한 일반화), vague_definition(흐린 정의) 가운데 하나다. 가장 강한 것부터 많아야 셋.
+overgeneralization(지나친 일반화), vague_definition(모호한 정의) 가운데 하나다. 가장 강한 것부터 많아야 셋.
 - 반박 하나는 두 문장 이하, 200자 이하로 쓴다. 주장 문장을 다시 쓰거나 고쳐 쓰지 않는다(앱이 주장을 따로 보여준다).
-- conditions는 \"당신이 맞으려면\" 참이어야 하는 조건이다. 확인할 수 있게 구체적으로, 많아야 둘.
+- conditions는 \"이 주장이 맞으려면\" 참이어야 하는 조건이다. 확인할 수 있게 구체적으로, 많아야 둘.
 - holds: 결정적인 반박(주장을 무너뜨리는 반례, 받칠 수 없는 숨은 전제)을 찾지 못했으면 true. 약한 지적만 있으면 true다.
 - 사실을 지어내지 않는다. 반례에 실제 사례를 대려면 cards와 library에 있는 것만 쓴다. 없으면 \"~라면 반례가 된다\"처럼 확인할 꼴로 쓴다.
 - 목적과 고정한 결정은 사용자가 정한 기준이다. 주장이 목적에 맞는지가 아니라 주장 자체가 맞는지를 본다.
@@ -427,7 +427,7 @@ mod tests {
     fn make_message_puts_instruction_last_and_skips_empty() {
         let req = MakeRequest {
             instruction: "더 짧게".into(),
-            purpose: "## 한 문장으로\n\n위치 인코딩 탓".into(),
+            purpose: "## 하고 싶은 말\n\n위치 인코딩 탓".into(),
             context: vec![crate::ContextPart {
                 tag: "near".into(),
                 body: "앞 문단".into(),

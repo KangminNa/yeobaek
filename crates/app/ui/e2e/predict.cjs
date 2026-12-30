@@ -1,4 +1,4 @@
-// "곧 필요할 것" 시험: 두뇌가 예측한 다음 주제와 미리 찾은 카드는 접힌 채 보인다("모은 것"에는 없다).
+// "미리 찾아 둔 자료" 시험: 두뇌가 예측한 다음 주제와 미리 찾은 카드는 접힌 채 보인다("모은 것"에는 없다).
 // 그 주제를 쓰기 시작하고 멈추면 앱이 적중으로 판정해 카드가 "모은 것"으로 옮겨 가고, 적중률이 보인다.
 // 멈춰 있을 때 수집이 끝나면 예측도 다시 읽는다. 주제와 카드 글은 HTML이 아니다.
 // 검색 단추는 누를 때만, 보이는 낱말만 앱에 넘긴다.
@@ -91,7 +91,7 @@ const CARD = {
   assert.strictEqual(await page.$('.prediction'), null);
   assert.strictEqual(await page.textContent('#predict-count'), '');
   assert.match(await page.textContent('#predictions'), /미리 찾아 둡니다/);
-  assert.strictEqual(await page.textContent('#predict-status'), '지난 예측 적중 1/2 · 최근: 위치 인코딩 적중');
+  assert.strictEqual(await page.textContent('#predict-status'), '짐작이 맞은 횟수 1/2 · 최근: 위치 인코딩 맞음');
 
   // 3) 멈춰 있을 때 수집이 끝나면 예측도 다시 읽는다
   const before = await calls('predictions_view');
@@ -110,7 +110,7 @@ const CARD = {
     window.__emit('collected', { added: 0, error: null });
   });
   await page.waitForFunction(() => /평가 지표 빗나감/.test(document.getElementById('predict-status').textContent));
-  assert.strictEqual(await page.textContent('#predict-status'), '지난 예측 적중 1/3 · 최근: 평가 지표 빗나감 · 찾아 둔 자료 2개는 "모은 것" 맨 아래로 옮겼습니다');
+  assert.strictEqual(await page.textContent('#predict-status'), '짐작이 맞은 횟수 1/3 · 최근: 평가 지표 빗나감 · 찾아 둔 자료 2개는 자료 맨 아래로 옮겼습니다');
 
   await browser.close();
   console.log('ALL OK');

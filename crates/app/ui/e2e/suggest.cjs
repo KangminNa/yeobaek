@@ -21,7 +21,7 @@ const { openSuggest, TEXT, HERE, SHADE, CALL } = require('./lib/suggest.cjs');
   await page.evaluate(() => { window.__t.short = null; });
   await open();
   await page.waitForFunction(() => document.querySelector('#suggest-go').ariaDisabled === 'false');
-  assert.match(await status(), /본문에 넣기를 눌러야 본문이 됩니다/);
+  assert.match(await status(), /“본문에 넣기”를 누르세요/);
 
   // 누르면 추천 글과 근거. 기다리는 동안 또 눌러도 한 번만 부른다. 글을 막 열어 커서를 모르면 null
   await page.click('#suggest-go');
@@ -68,7 +68,7 @@ const { openSuggest, TEXT, HERE, SHADE, CALL } = require('./lib/suggest.cjs');
   await page.waitForFunction(() => !/본문에 넣음/.test(document.querySelector('#suggest').textContent), null, { timeout: 8000 });
   assert.strictEqual(await page.isVisible(of(0, '.suggest-insert')), true, '되돌리면 전처럼 보인다');
 
-  // 커서 문단 뒤에 넣기. 두 번 빨리 눌러도 한 번만
+  // 커서가 있는 문단 뒤에 넣기. 두 번 빨리 눌러도 한 번만
   await page.click('.cm-content');
   await page.keyboard.press('Control+Home');
   await expand(1);
@@ -142,16 +142,16 @@ const { openSuggest, TEXT, HERE, SHADE, CALL } = require('./lib/suggest.cjs');
   await page.click('#suggest-past .suggest-insert');
   await page.waitForFunction(() => window.yeobaek.view.state.doc.toString().includes('새 추천 글이다.'));
 
-  // 켜면 저절로 하는 일이 쉬는 까닭을 그 칸 옆에. 켠 것도 끈 것도 앱을 다시 열 때 그대로다
+  // 켜면 자동으로 하는 일이 쉬는 까닭을 그 칸 옆에. 켠 것도 끈 것도 앱을 다시 열 때 그대로다
   const reopened = async () => {
     await page.reload();
     await page.waitForFunction(() => window.__calls.some((c) => c.cmd === 'set_suggesting'));
     return calls('set_suggesting');
   };
-  await page.evaluate(() => { window.__t.resting = '오늘 저절로 쓸 몫을 다 써서 쉽니다.'; });
+  await page.evaluate(() => { window.__t.resting = '오늘 자동 추천에 쓸 양을 다 썼습니다.'; });
   await page.click('#auto-section summary');
   await page.check('#suggest-auto');
-  await page.waitForFunction(() => /다 써서 쉽니다/.test(document.querySelector('#suggest-rest').textContent));
+  await page.waitForFunction(() => /양을 다 썼습니다/.test(document.querySelector('#suggest-rest').textContent));
   await page.uncheck('#suggest-auto');
   await page.waitForFunction(() => document.querySelector('#suggest-rest').textContent === '');
   await page.check('#suggest-auto');

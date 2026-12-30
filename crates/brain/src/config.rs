@@ -40,7 +40,7 @@
 //! name = "나무 옆에서"
 //! author = "강"
 //! support = "https://github.com/sponsors/me"   # 글 끝의 후원 링크. 비우면 없다
-//! process = true           # 글마다 붙이는 작성 기록: 쓴 때, 확인한 출처, 든 토큰
+//! process = true           # 글마다 붙이는 작성 기록: 쓴 기간, 확인한 출처, 든 토큰
 //! sources = true
 //! tokens = true
 //!

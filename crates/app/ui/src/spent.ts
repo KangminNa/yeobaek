@@ -1,4 +1,4 @@
-// 이 글에 든 토큰: 두뇌를 부를 때마다 앱이 이 글의 기록에 남긴 것을 쓰임마다 더해 보인다.
+// 이 글에 쓴 토큰: 두뇌를 부를 때마다 앱이 이 글의 기록에 남긴 것을 쓰임마다 더해 보인다.
 // 얼마나 들었는지만 말한다. 사람과 AI의 몫을 견주거나 많고 적음을 판단하지 않는다.
 
 import * as backend from "./backend";
@@ -11,9 +11,9 @@ const JOB: Record<string, string> = {
   review: "검토",
   suggest: "추천 글",
   chat: "대화",
-  make: "써줘",
+  make: "AI에게 쓰기",
   block: "블록",
-  read: "읽혀 보기",
+  read: "독자의 눈으로",
 };
 
 /** 9,870 · 1.2만 · 82만 · 1.3억 */
@@ -31,10 +31,10 @@ export function renderSpent(target: HTMLElement, v: SpentView) {
   const line = (name: string, how: string, n: number) =>
     el("li", {}, el("span", {}, name, el("span", { class: "muted small" }, how && ` ${how}`)), el("span", {}, tokens(n)));
   const rows = v.rows.map((r) => {
-    const how = `${r.auto ? "저절로" : "눌러서"} ${r.calls}번${r.failed ? `(실패 ${r.failed})` : ""}`;
+    const how = `${r.auto ? "자동" : "직접"} ${r.calls}번${r.failed ? `(실패 ${r.failed})` : ""}`;
     return line(JOB[r.job] ?? r.job, how, r.tokens);
   });
-  if (v.before) rows.push(line("쓰임을 모르는 것", "예전 판", v.before));
+  if (v.before) rows.push(line("구분하지 않은 것", "이전 버전에서", v.before));
   const cached = v.cached ? ` 다시 읽은 것(캐시 ${tokens(v.cached)})은 뺐습니다.` : "";
   target.replaceChildren(
     el("ul", { class: "spent" }, ...rows),

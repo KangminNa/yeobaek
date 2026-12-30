@@ -303,7 +303,7 @@ fn json(body: Option<String>) -> Result<Value, String> {
 
 fn wikipedia_entries(v: &Value) -> Result<Vec<Entry>, String> {
     if !v["error"].is_null() {
-        return Err("자료원이 오류를 돌려주었습니다".into());
+        return Err("자료 찾는 곳이 오류를 돌려주었습니다".into());
     }
     let mut pages: Vec<&Value> = v["query"]["pages"]
         .as_array()
@@ -534,7 +534,7 @@ impl References {
             sources::WIKIPEDIA => self.wikipedia(&self.wiki_ko, "서울"),
             sources::OPENLIBRARY => self.openlibrary("walden thoreau"),
             sources::WORLDBANK => self.worldbank("SP.POP.TOTL", "KOR"),
-            _ => Err("모르는 자료원입니다".into()),
+            _ => Err("모르는 자료 찾는 곳입니다".into()),
         })?;
         if found.is_empty() {
             return Err("답은 왔지만 있어야 할 자료가 없습니다".into());

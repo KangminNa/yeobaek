@@ -314,7 +314,7 @@ pub(crate) mod tests {
         SuggestRequest {
             materials: vec![Material {
                 kind: MaterialKind::Purpose,
-                title: "한 문장으로".into(),
+                title: "하고 싶은 말".into(),
                 text: "나무 그늘 이야기".into(),
                 card: None,
                 at: None,

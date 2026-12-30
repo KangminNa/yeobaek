@@ -22,7 +22,7 @@ pub(crate) const MAX_RETRY_WAIT: Duration = Duration::from_secs(5);
 const MAX_HOLD: Duration = Duration::from_secs(3600);
 
 /// 장부에 "마지막 결과"로 남는 글이라 남은 초는 적지 않는다(나중에 보면 틀린 말이 된다)
-const BUSY: &str = "자료원이 바쁩니다(HTTP 429)";
+const BUSY: &str = "자료 찾는 곳이 바쁩니다(HTTP 429)";
 
 /// 공개된 쪽에 이 글이 있나. 없거나(404) 아직 옛 쪽이면 거짓이다
 pub fn page_has(url: &str, text: &str) -> Result<bool, String> {

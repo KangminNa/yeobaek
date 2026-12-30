@@ -7,7 +7,7 @@
 //! - 요청은 `read`, 답은 `read_done` 이벤트에 남는다. 화면은 마지막 답을 보여준다. 그 뒤로 본문이 바뀌었으면 알린다.
 //! - 주장의 자리는 볼 때마다 지금 본문에서 구절을 다시 찾는다(그사이 고쳐 썼으면 "찾지 못함").
 //! - 목적과의 비교는 모델 없이 낱말로 한다(`now::purpose_fit`): 목적 낱말 중 읽힌 것과 안 읽힌 것,
-//!   "다루지 않을 것"인데 읽힌 것.
+//!   "다루지 않을 내용"인데 읽힌 것.
 
 use std::path::PathBuf;
 
@@ -26,15 +26,15 @@ use crate::session::{Session, err};
 
 /// 목적 칸 ↔ 읽기 칸
 const COMMON_ROWS: &[(&str, Field)] = &[
-    ("누가 읽나", Field::Reader),
-    ("읽고 나서 무엇을", Field::After),
-    ("한 문장으로", Field::Gist),
+    ("읽을 사람", Field::Reader),
+    ("독자에게 바라는 것", Field::After),
+    ("하고 싶은 말", Field::Gist),
 ];
 const PAPER_ROWS: &[(&str, Field)] = &[
     ("연구 질문", Field::Question),
     ("기여", Field::Contribution),
 ];
-const ESSAY_ROWS: &[(&str, Field)] = &[("독자가 느낄 것", Field::Feeling)];
+const ESSAY_ROWS: &[(&str, Field)] = &[("남기고 싶은 느낌", Field::Feeling)];
 
 #[derive(Clone, Copy)]
 enum Field {
@@ -62,7 +62,7 @@ impl Field {
 /// 글만 읽기 화면
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct ReadingView {
-    /// 마지막 읽기(없으면 아직 읽히지 않음)
+    /// 마지막 읽기(없으면 아직 드러나지 않음)
     pub done: Option<ReadDone>,
     /// 목적 칸과 읽힌 것, 양식 차례대로
     pub rows: Vec<ReadRow>,
@@ -90,7 +90,7 @@ pub struct ReadRow {
     pub field: String,
     /// 목적에 적은 것(비었으면 없음)
     pub purpose: Option<String>,
-    /// 글만 읽은 모델이 읽은 것
+    /// AI가 읽은 내용이 읽은 것
     pub read: Option<Said>,
 }
 
@@ -128,7 +128,7 @@ impl Session {
         let chars = char_len(body.trim());
         if chars < MIN_DRAFT_CHARS {
             return Err(format!(
-                "읽힐 글이 짧습니다. {MIN_DRAFT_CHARS}자 넘게 쓰면 읽힐 수 있습니다(지금 {chars}자)"
+                "읽힐 글이 짧습니다. {MIN_DRAFT_CHARS}자 넘게 쓰면 확인할 수 있습니다(지금 {chars}자)"
             ));
         }
         let hash = body_hash(&body);
@@ -298,8 +298,8 @@ mod tests {
         실험에서 위치 인코딩을 바꾸면 앞부분 정확도가 크게 올랐다. 같은 실험을 다른 모델에서도 되풀이했고 \
         결과는 비슷했다. 따라서 문맥 길이를 늘리는 것만으로는 부족하고 위치를 다루는 방식을 함께 바꿔야 한다. \
         다음 절에서는 감쇠를 줄이는 세 가지 방법을 비교한다.";
-    const PURPOSE: &str = "# 목적\n\n## 누가 읽나\n\n심사위원\n\n## 한 문장으로\n\n\
-        긴 문맥에서 앞부분 손실은 위치 인코딩 때문이다\n\n## 다루지 않을 것\n\n학습 데이터\n\n## 연구 질문\n\n\n";
+    const PURPOSE: &str = "# 목적\n\n## 읽을 사람\n\n심사위원\n\n## 하고 싶은 말\n\n\
+        긴 문맥에서 앞부분 손실은 위치 인코딩 때문이다\n\n## 다루지 않을 내용\n\n학습 데이터\n\n## 연구 질문\n\n\n";
 
     #[test]
     fn reads_only_the_body_and_sets_it_beside_the_purpose() {
@@ -313,9 +313,9 @@ mod tests {
         assert_eq!(
             names,
             [
-                "누가 읽나",
-                "읽고 나서 무엇을",
-                "한 문장으로",
+                "읽을 사람",
+                "독자에게 바라는 것",
+                "하고 싶은 말",
                 "연구 질문",
                 "기여"
             ]
@@ -388,6 +388,6 @@ mod tests {
             .into_iter()
             .map(|r| r.field)
             .collect();
-        assert_eq!(names.last().unwrap(), "독자가 느낄 것");
+        assert_eq!(names.last().unwrap(), "남기고 싶은 느낌");
     }
 }

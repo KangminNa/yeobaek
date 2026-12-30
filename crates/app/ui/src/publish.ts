@@ -1,5 +1,5 @@
 // 발행 화면: 내 GitHub 저장소에 글을 올려 내 글만 모이는 페이지를 만든다. 앱은 로그인을 받지 않고 컴퓨터의 git을 쓴다.
-// 처음에는 저장소와 이름을 정하고, 다음부터는 올라갈 모습을 보고 누른다. 누를 때만 나간다.
+// 처음에는 저장소와 이름을 정하고, 다음부터는 미리보기을 보고 누른다. 누를 때만 나간다.
 // 미리보기는 스크립트와 이동을 막은 틀(sandbox)에만 넣는다. 이 화면의 글은 늘 textContent다.
 
 import * as backend from "./backend";
@@ -61,13 +61,13 @@ export function createPublish(root: HTMLElement, h: Hooks) {
     const input = el("input", { type: "checkbox" }) as HTMLInputElement;
     return { key, input, label: el("label", {}, input, ` ${label}`) };
   };
-  const picks = [pick("process", "쓴 때"), pick("sources", "출처"), pick("tokens", "AI에 쓴 토큰")];
+  const picks = [pick("process", "쓴 기간"), pick("sources", "출처"), pick("tokens", "AI에 쓴 토큰")];
   const supportOn = el("input", { type: "checkbox" }) as HTMLInputElement;
   const supportLine = el("p", { class: "publish-support" });
   const supportEdit = button("", "link");
   const audit = el("p", { class: "convert-audit", "aria-live": "polite" });
   const lists = el("div", { class: "convert-lists" });
-  const frame = el("iframe", { class: "convert-preview", sandbox: "", title: "올라갈 모습" }) as HTMLIFrameElement;
+  const frame = el("iframe", { class: "convert-preview", sandbox: "", title: "미리보기" }) as HTMLIFrameElement;
   /** 틀은 화면을 연 동안만 있다 */
   const holder = el("div", {});
   const go = button("발행", "primary");

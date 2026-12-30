@@ -1,4 +1,4 @@
-// 패널: 맨 위 "지금", 그 아래 "목적", "모은 것", "반박"(검토 보기를 켰을 때), "지난 세션", "대화".
+// 패널: 맨 위 "지금", 그 아래 "목적", "모은 것", "반박"(검토 보기를 켰을 때), "지난번 작업", "대화".
 // 글 내용(낱말, 지운 표현, 목적)은 사용자가 쓴 것이라 늘 textContent로 넣는다(innerHTML 금지).
 // 이 모듈은 그리기만 한다. 언제 그릴지는 main.ts가 정한다(입력이 멈췄을 때만).
 
@@ -36,16 +36,16 @@ export function el(tag: string, attrs: Record<string, string> = {}, ...children:
 const n = (x: number) => x.toLocaleString("ko-KR");
 
 const GATE_TEXT: Record<Gate, string> = {
-  weight: "신호가 더 쌓이길",
-  idle: "입력이 멈추길",
-  cooldown: "직전 수집 뒤 쉬는 중",
-  text: "새로 쓴 글이 더 모이길",
+  weight: "글을 조금 더 쓰면",
+  idle: "쓰기를 잠깐 멈추면",
+  cooldown: "방금 찾았으니 조금 뒤에",
+  text: "새 글이 조금 더 모이면",
 };
 
 /** 자동 수집이 쉬는 까닭을 사람 말로 */
 function holdText(why: string): string {
   if (why === "busy") return "자료를 찾는 중입니다. 1분 넘게 걸릴 수 있습니다";
-  if (why === "over_budget") return "오늘 저절로 찾을 몫을 다 써서 쉽니다. 대화와 써줘는 됩니다";
+  if (why === "over_budget") return "오늘 자동으로 찾을 양을 다 썼습니다. 대화와 AI에게 쓰기는 계속 됩니다";
   return `멈춤: ${why.replace(/^stopped: /, "")}`;
 }
 
@@ -55,7 +55,7 @@ const DROP_TEXT: Record<DropKind, string> = {
   long: "요약이 너무 김",
   numbers: "출처에 없는 숫자",
   quote: "원문에서 구절을 찾지 못함",
-  closed: "쪽이 열리지 않음",
+  closed: "페이지가 열리지 않음",
   format: "읽을 수 없는 형식(PDF 등)",
   unseen: "찾은 적 없는 주소",
   retracted: "철회된 논문",
@@ -64,13 +64,13 @@ const DROP_TEXT: Record<DropKind, string> = {
 
 /** 지난 자동 수집의 결과 한 줄. 버린 것이 있으면 몇 개를 왜 뺐는지도 말한다 */
 export function collectResult(note: CollectedNote): string {
-  if (note.error) return `지난 수집은 실패했습니다. ${note.error.replace(/^자동 수집: /, "")}`;
+  if (note.error) return `지난번에는 자료를 찾지 못했습니다. ${note.error.replace(/^자동 수집: /, "")}`;
   const dropped = note.dropped ?? [];
   const total = dropped.reduce((sum, [, k]) => sum + k, 0);
   const added = note.added > 0 ? `자료 ${note.added}개를 더했습니다` : "새로 더할 자료가 없었습니다";
-  if (total === 0) return `지난 수집: ${added}`;
+  if (total === 0) return `지난번: ${added}`;
   const why = dropped.map(([kind, k]) => (dropped.length > 1 ? `${DROP_TEXT[kind]} ${k}` : DROP_TEXT[kind])).join(", ");
-  return `지난 수집: ${added}. 찾은 것 가운데 ${total}개는 뺐습니다(${why})`;
+  return `지난번: ${added}. 찾은 것 가운데 ${total}개는 뺐습니다(${why})`;
 }
 
 function row(label: string, ...value: Child[]): HTMLElement[] {
@@ -114,35 +114,34 @@ export function renderNow(target: HTMLElement, now: Now, last = "") {
   const total = p.covered.length + p.missing.length;
   const purpose: Child[] = p.has_topic
     ? [
-        `목적 낱말 ${p.covered.length}/${total} 나옴`,
-        p.missing.length ? el("div", { class: "muted" }, `아직: ${p.missing.slice(0, 6).join(", ")}`) : null,
+        `목적에 적은 낱말 ${total}개 가운데 ${p.covered.length}개를 썼습니다`,
+        p.missing.length ? el("div", { class: "muted" }, `아직 쓰지 않음: ${p.missing.slice(0, 6).join(", ")}`) : null,
         p.avoided.length ? el("div", { class: "warn" }, `다루지 않기로 한 낱말: ${p.avoided.join(", ")}`) : null,
       ]
-    : [el("span", { class: "muted" }, "목적의 \"한 문장으로\"를 채우면 비교합니다")];
+    : [el("span", { class: "muted" }, "목적의 \"하고 싶은 말\"를 채우면 비교합니다")];
 
   const nx = now.next;
-  const waiting = nx.waiting_on.map((g) => GATE_TEXT[g]).join(", ");
+  const waiting = nx.waiting_on.slice(0, 1).map((g) => GATE_TEXT[g]).join();
 
   target.replaceChildren(
     el(
       "dl",
       {},
       ...row(
-        "초점",
+        "지금 쓰는 주제",
         words(now.focus, "아직 없음"),
         now.focus.length ? el("div", {}, searchButton(now.focus.slice(0, SEARCH_WORDS).join(" "))) : null,
       ),
-      ...row("망설인 곳", hes.length ? el("ul", { class: "plain" }, ...hes) : el("span", { class: "muted" }, "없음")),
-      ...row("목적과의 거리", ...purpose),
-      ...row("오늘", `${n(now.today.typed)}자 씀 · 본문 ${n(now.today.doc_chars)}자`),
+      ...row("고민한 곳", hes.length ? el("ul", { class: "plain" }, ...hes) : el("span", { class: "muted" }, "없음")),
+      ...row("목적과 비교", ...purpose),
+      ...row("오늘 쓴 양", `${n(now.today.typed)}자(본문 전체 ${n(now.today.doc_chars)}자)`),
       ...row(
-        "다음 수집",
-        `무게 ${nx.weight.toFixed(1)} / ${nx.threshold}`,
+        "자료 찾기",
         nx.hold
           ? el("div", { class: nx.hold === "busy" ? "muted" : "warn" }, holdText(nx.hold))
           : waiting
-            ? el("div", { class: "muted" }, `기다리는 것: ${waiting}`)
-            : null,
+            ? el("div", { class: "muted" }, `${waiting} 찾습니다`)
+            : el("div", { class: "muted" }, "곧 찾습니다"),
         last && !nx.hold?.startsWith("stopped") && nx.hold !== "busy" ? el("div", { class: "muted" }, last) : null,
       ),
     ),
@@ -153,7 +152,7 @@ export function renderPurpose(target: HTMLElement, view: PurposeView) {
   const filled = view.fields.filter(([, v]) => v.trim() !== "");
   if (filled.length === 0) {
     target.replaceChildren(
-      el("p", { class: "muted" }, "비어 있습니다. 비워둬도 쓸 수 있습니다. 글 종류만 골라도 그에 맞는 자료를 찾습니다."),
+      el("p", { class: "muted" }, "아직 적지 않았습니다. 적어 두면 AI가 여기에 맞춰 자료를 찾고 글을 추천합니다."),
     );
     return;
   }
@@ -174,6 +173,20 @@ const GENRES: [string, PurposeKind][] = [
   ["소설", "essay"],
   ["", "essay"],
 ];
+
+/** 칸마다 무엇을 적을지. 이름은 core/purpose.rs의 칸 이름과 같다 */
+const HINTS: Record<string, string> = {
+  "하고 싶은 말": "이 글에서 꼭 전하고 싶은 것을 한 문장으로",
+  "읽을 사람": "예: 같은 동네에 사는 사람, 심사위원",
+  "독자에게 바라는 것": "읽고 나서 무엇을 알거나 하게 되면 좋을까요?",
+  "다루지 않을 내용": "예: 나무 이름과 품종 이야기",
+  "분량과 마감": "예: A4 두 쪽, 1월 15일까지 학교 신문에",
+  "아직 고민 중인 것": "정하지 못한 것을 적어 두면 관련 자료를 찾습니다",
+  "연구 질문": "이 논문이 답하려는 물음",
+  "기여": "지금까지의 연구에 새로 더하는 것",
+  "쓰게 된 계기": "예: 지난여름 가로수가 잘린 일",
+  "남기고 싶은 느낌": "예: 담담하지만 아쉬운 느낌",
+};
 
 export interface PurposeValue {
   kind: PurposeKind;
@@ -201,7 +214,7 @@ export function purposeForm(
     for (const k of values.keys()) if (k !== GENRE && !names.includes(k) && values.get(k)!.trim()) names.push(k);
     fieldsBox.replaceChildren(
       ...names.map((name) => {
-        const ta = el("textarea", { rows: "2", "data-field": name }) as HTMLTextAreaElement;
+        const ta = el("textarea", { rows: "2", "data-field": name, placeholder: HINTS[name] ?? "" }) as HTMLTextAreaElement;
         ta.value = values.get(name) ?? "";
         ta.addEventListener("input", () => values.set(name, ta.value));
         return el("label", {}, el("span", {}, name), ta);
@@ -213,7 +226,7 @@ export function purposeForm(
   let genre = values.get(GENRE)?.trim() ?? "";
   if (!genre && kind === "paper") genre = "논문"; // 이 칸이 생기기 전의 논문
   const listed = GENRES.some(([g]) => g === genre);
-  const typed = el("input", { type: "text", "data-field": GENRE, placeholder: "예: 여행기, 보고서. 비워둬도 됩니다" }) as HTMLInputElement;
+  const typed = el("input", { type: "text", "data-field": GENRE, placeholder: "예: 여행기, 보고서" }) as HTMLInputElement;
   typed.value = listed ? "" : genre;
   typed.addEventListener("input", () => values.set(GENRE, typed.value));
   const other = el("label", { class: "genre" }, el("span", {}, GENRE), typed);
@@ -271,7 +284,7 @@ export function renderCards(target: HTMLElement, offBox: HTMLDetailsElement, all
   const cards = all.filter((c) => c.status !== "bad");
   if (cards.length === 0) {
     target.replaceChildren(
-      el("p", { class: "muted" }, "신호가 쌓이고 입력이 멈추면 자료를 찾아 여기에 쌓습니다. 출처를 확인한 것만 남깁니다."),
+      el("p", { class: "muted" }, "글을 쓰다가 잠깐 멈추면 관련 자료를 찾아 여기에 모읍니다. 출처를 확인한 것만 남습니다."),
     );
     return;
   }
@@ -382,14 +395,14 @@ function cardEl(c: Card, old?: HTMLElement): HTMLElement {
 export function renderPredictions(target: HTMLElement, status: HTMLElement, v: PredictView) {
   const judged = v.hits + v.missed;
   const parts: string[] = [];
-  if (judged) parts.push(`지난 예측 적중 ${v.hits}/${judged}`);
+  if (judged) parts.push(`짐작이 맞은 횟수 ${v.hits}/${judged}`);
   const last = v.recent[0];
-  if (last) parts.push(`최근: ${last.topic} ${last.hit ? "적중" : "빗나감"}`);
-  if (last && !last.hit && last.cards) parts.push(`찾아 둔 자료 ${last.cards}개는 "모은 것" 맨 아래로 옮겼습니다`);
+  if (last) parts.push(`최근: ${last.topic} ${last.hit ? "맞음" : "빗나감"}`);
+  if (last && !last.hit && last.cards) parts.push(`찾아 둔 자료 ${last.cards}개는 자료 맨 아래로 옮겼습니다`);
   status.textContent = parts.join(" · ");
   if (v.open.length === 0) {
     target.replaceChildren(
-      el("p", { class: "muted" }, "자료를 모을 때 다음에 다룰 주제를 짐작해 미리 찾아 둡니다. 그 주제를 쓰기 시작하면 펼칩니다."),
+      el("p", { class: "muted" }, "다음에 쓸 것 같은 주제의 자료를 미리 찾아 둡니다. 그 주제를 쓰기 시작하면 위의 자료로 올라옵니다."),
     );
     return;
   }
@@ -420,8 +433,8 @@ const POINT_TEXT: Record<PointKind, string> = {
   counterexample: "반례",
   hidden_premise: "숨은 전제",
   alternative: "다른 설명",
-  overgeneralization: "과한 일반화",
-  vague_definition: "흐린 정의",
+  overgeneralization: "지나친 일반화",
+  vague_definition: "모호한 정의",
 };
 
 /** 검토 보기: 반박 있는 주장과 견딘 주장, 본문 차례대로. 주장은 사용자가 쓴 문장이라 textContent로만 넣는다 */
@@ -429,7 +442,7 @@ export function renderReview(target: HTMLElement, status: HTMLElement, v: Review
   const open = v.claims.filter((c) => !c.holds).length;
   const held = v.claims.length - open;
   const parts: string[] = [];
-  if (v.claims.length) parts.push(`반박 있음 ${open} · 견딘 주장 ${held}`);
+  if (v.claims.length) parts.push(`반론 있음 ${open} · 반론 없음 ${held}`);
   if (v.waiting) parts.push(`검토할 주장 ${v.waiting}개는 입력이 멈추면 봅니다`);
   status.textContent = parts.join(" · ");
   if (v.claims.length === 0) {
@@ -438,8 +451,8 @@ export function renderReview(target: HTMLElement, status: HTMLElement, v: Review
         "p",
         { class: "muted" },
         v.waiting
-          ? "중심적이면서 망설인 문장부터 틀렸다고 가정하고 검토합니다."
-          : "아직 검토할 주장이 없습니다. 목적과 이어지는 주장이나 썼다 지운 문장이 생기면 검토합니다.",
+          ? "글의 중심이 되는 주장과 오래 고민한 문장부터 반론을 찾아봅니다."
+          : "아직 검토할 주장이 없습니다. 글을 더 쓰면 중심이 되는 주장을 골라 살펴봅니다.",
       ),
     );
     return;
@@ -451,7 +464,7 @@ function claimEl(c: ClaimView): HTMLElement {
   return el(
     "li",
     { class: "claim", "data-hash": c.hash, "data-holds": String(c.holds) },
-    el("p", { class: "verdict" }, c.holds ? "○ 견딘 주장" : "● 반박 있음"),
+    el("p", { class: "verdict" }, c.holds ? "○ 반론 없음" : "● 반론 있음"),
     el("blockquote", {}, c.sentence),
     c.points.length
       ? el(
@@ -460,7 +473,7 @@ function claimEl(c: ClaimView): HTMLElement {
           ...c.points.map((p) => el("li", {}, el("span", { class: "kind" }, POINT_TEXT[p.kind] ?? p.kind), " ", p.text)),
         )
       : null,
-    ...c.conditions.map((k) => el("p", { class: "condition" }, el("span", { class: "kind" }, "당신이 맞으려면"), " ", k)),
+    ...c.conditions.map((k) => el("p", { class: "condition" }, el("span", { class: "kind" }, "이 주장이 맞으려면"), " ", k)),
   );
 }
 
@@ -557,7 +570,7 @@ export function renderBlock(
 
   // 모델: 블록마다 고른다. 비교는 지금 버전의 요청을 고른 모델로 한 번 더 만든다(지금 버전은 그대로)
   const pick = el("select", { class: "blk-model", "aria-label": "이 블록에 쓸 모델" }) as HTMLSelectElement;
-  const fallback = v.kind === "photo" ? "사진 역할의 모델" : "써줘 역할의 모델";
+  const fallback = v.kind === "photo" ? "설정에서 사진에 고른 모델" : "설정에서 글쓰기에 고른 모델";
   pick.append(el("option", { value: "" }, fallback) as HTMLOptionElement);
   const known = models.choices.some((c) => c.id === models.chosen);
   for (const c of known || !models.chosen ? models.choices : [...models.choices, { id: models.chosen, label: models.chosen }])
@@ -669,7 +682,7 @@ export function renderContext(target: HTMLElement, items: ContextItem[], exclude
 const when = (ms: number) =>
   new Date(ms).toLocaleString("ko-KR", { month: "long", day: "numeric", hour: "2-digit", minute: "2-digit" });
 
-/** 지난 세션. 숫자와 원문만(모델이 쓴 요약이 아니다) */
+/** 지난번 작업. 숫자와 원문만(모델이 쓴 요약이 아니다) */
 export function renderPrevious(section: HTMLElement, target: HTMLElement, r: Recap | null) {
   section.hidden = r === null;
   if (!r) {
@@ -682,9 +695,9 @@ export function renderPrevious(section: HTMLElement, target: HTMLElement, r: Rec
       {},
       ...row("언제", `${when(r.started_at)} ~ ${when(r.ended_at)}`),
       ...row("한 일", r.summary),
-      ...row("초점", words(r.focus, "없음")),
+      ...row("쓰던 주제", words(r.focus, "없음")),
       ...row(
-        "물은 것",
+        "물어본 것",
         r.open_questions.length
           ? el("ul", { class: "plain" }, ...r.open_questions.map((q) => el("li", {}, q)))
           : el("span", { class: "muted" }, "없음"),

@@ -50,7 +50,7 @@ struct Page {
     text: String,
 }
 
-/// 429로 쉬라고 한 서버 → 다시 물어도 되는 때. 앱 안에서 함께 본다(다음 수집도 지킨다)
+/// 429로 쉬라고 한 서버 → 다시 물어도 되는 때. 앱 안에서 함께 본다(자료 찾기도 지킨다)
 fn holds() -> std::sync::MutexGuard<'static, HashMap<String, Instant>> {
     static HOLDS: OnceLock<Mutex<HashMap<String, Instant>>> = OnceLock::new();
     HOLDS
@@ -590,7 +590,7 @@ pub(crate) mod tests {
         (base, asked)
     }
 
-    /// 같은 쪽은 한 번만 받는다. 열리지 않은 쪽도 다시 두드리지 않는다. 새 확인(다음 수집)은 새로 받는다
+    /// 같은 쪽은 한 번만 받는다. 열리지 않은 쪽도 다시 두드리지 않는다. 새 확인(자료 찾기)은 새로 받는다
     #[test]
     fn a_page_is_fetched_once_for_all_its_quotes() {
         let (base, asked) = serve_with(|_, path| match path {
@@ -635,7 +635,7 @@ pub(crate) mod tests {
         assert_eq!(asked.load(Ordering::SeqCst), 2);
     }
 
-    /// 오래 기다리라거나 또 막으면 그만두고, 그때까지는 다른 쪽도 묻지 않는다. 다음 수집에서도 지킨다
+    /// 오래 기다리라거나 또 막으면 그만두고, 그때까지는 다른 쪽도 묻지 않는다. 자료 찾기에서도 지킨다
     #[test]
     fn a_long_or_repeated_429_rests_the_server() {
         for (wait, times) in [("retry-after: 60\r\n", 1), ("retry-after: 2\r\n", 2)] {

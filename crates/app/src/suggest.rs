@@ -774,7 +774,7 @@ mod tests {
     const BODY: &str = "우리 동네 느티나무가 지난봄에 베였다. 그 자리는 이제 주차장이다.\n\n\
         그해 여름 골목은 유난히 더웠다. 나무가 없어서 그랬을 것이다. 저녁이면 할머니들이 앉아 있던 평상도 함께 사라졌다.\n\n\
         구청은 뿌리가 보도블록을 들어 올려서 어쩔 수 없었다고 했다. 다른 방법은 없었을까 오래 생각했다.\n\n[[블록 1]]";
-    const PURPOSE: &str = "# 목적\n\n## 한 문장으로\n\n도시의 큰 나무를 지키는 일은 더위를 견디는 가장 싼 방법이다\n\n## 다루지 않을 것\n\n\n";
+    const PURPOSE: &str = "# 목적\n\n## 하고 싶은 말\n\n도시의 큰 나무를 지키는 일은 더위를 견디는 가장 싼 방법이다\n\n## 다루지 않을 내용\n\n\n";
 
     fn open(text: &str, purpose: &str) -> Session {
         let mut s = Session::with_store(

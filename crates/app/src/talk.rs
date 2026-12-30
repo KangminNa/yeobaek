@@ -8,7 +8,7 @@
 //!
 //! **세션 이어쓰기**: 글을 열면 세션이 열리고, 다른 글을 열거나 앱을 끄면 닫히며 압축된다.
 //! 압축은 모델 없이 센다(쓴 글자, 완성한 문단, 모은 자료, 물은 것, 초점 낱말). 요약은 해석이라 숫자와 원문만 남긴다.
-//! 목적과 고정한 결정은 압축하지 않는다. 다음 세션의 패널과 대화 맥락에 "지난 세션"으로 들어간다.
+//! 목적과 고정한 결정은 압축하지 않는다. 다음 세션의 패널과 대화 맥락에 "지난번 작업"으로 들어간다.
 
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -60,7 +60,7 @@ pub struct ContextItem {
     pub ranges: Vec<[usize; 2]>,
 }
 
-/// 지난 세션의 압축 결과
+/// 지난번 작업의 압축 결과
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Recap {
     pub started_at: u64,
@@ -88,7 +88,7 @@ pub struct Asking {
 }
 
 impl Session {
-    /// 대화창: 지난 대화, 지난 세션, 지금 들어갈 맥락 항목
+    /// 대화창: 지난 대화, 지난번 작업, 지금 들어갈 맥락 항목
     pub fn chat_view(&self, cursor: Option<usize>, clock: Clock) -> Result<ChatView, String> {
         Ok(ChatView {
             turns: self.turns(SHOWN_TURNS)?,
@@ -244,7 +244,7 @@ impl Session {
         }))
     }
 
-    /// 세션 하나를 모델 없이 압축한다. 아무 일도 없던 세션은 요약을 비워 둔다(지난 세션으로 치지 않는다)
+    /// 세션 하나를 모델 없이 압축한다. 아무 일도 없던 세션은 요약을 비워 둔다(지난번 작업으로 치지 않는다)
     pub(crate) fn compact(&mut self, id: i64, started: u64, ended: u64) -> Result<(), String> {
         let count = |k: &str| -> Result<usize, String> {
             Ok(self
@@ -391,7 +391,7 @@ impl Session {
                 })
                 .collect::<Vec<_>>()
                 .join("\n\n");
-            let label = format!("망설인 곳 {}", now.hesitations.len());
+            let label = format!("고민한 곳 {}", now.hesitations.len());
             out.push((item("hesitations", label, false), part("hesitations", body)));
         }
 
@@ -475,7 +475,7 @@ impl Session {
                 body.push_str(&format!("\n그때 물은 것: {}", r.open_questions.join(" / ")));
             }
             out.push((
-                item("previous", "지난 세션".into(), false),
+                item("previous", "지난번 작업".into(), false),
                 part("previous_session", body),
             ));
         }
@@ -586,7 +586,7 @@ mod tests {
     const DOC: &str = "긴 문맥에서 모델은 가운데 정보를 잘 쓰지 못한다는 관찰이 여러 번 보고되었다.\n\n\
                        이 글은 그 원인을 위치 인코딩에서 찾는다.\n\n세 번째 문단이다.";
 
-    const PURPOSE: &str = "## 한 문장으로\n\n앞부분 손실은 위치 인코딩 탓이다\n";
+    const PURPOSE: &str = "## 하고 싶은 말\n\n앞부분 손실은 위치 인코딩 탓이다\n";
 
     fn temp_doc(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("yeobaek-talk-{name}-{}", std::process::id()));
@@ -666,7 +666,7 @@ mod tests {
         assert_eq!(keys[0], ("purpose", true));
         assert!(keys.contains(&("near", false)) && keys.contains(&("hesitations", false)));
 
-        // 망설인 곳을 빼고 묻는다
+        // 고민한 곳을 빼고 묻는다
         let (a, t) = ask(&mut s, "근거가 충분해?", &["hesitations"], t0 + 7_000);
         let sent = yeobaek_brain::wire::ask_message(&a.req);
         assert!(sent.contains("<purpose>") && sent.contains("<near>"));
@@ -682,7 +682,7 @@ mod tests {
         assert_eq!(s.store().event_count(kind::ANSWER).unwrap(), 1);
         assert_eq!(s.store().event_count(kind::BLOCKED).unwrap(), 1);
 
-        // 망설인 곳을 빼지 않으면 지운 표현도 간다(사용자가 칸에서 볼 수 있다)
+        // 고민한 곳을 빼지 않으면 지운 표현도 간다(사용자가 칸에서 볼 수 있다)
         let (a, _) = ask(&mut s, "다시", &[], t0 + 8_000);
         assert!(yeobaek_brain::wire::ask_message(&a.req).contains("아마도 거의 확실히"));
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
@@ -704,7 +704,7 @@ mod tests {
         assert_eq!(v.turns.len(), 1);
         assert_eq!(v.turns[0].question, "가운데 정보 손실의 근거는?");
         assert_eq!(v.turns[0].items.len(), 2);
-        let p = v.previous.expect("지난 세션");
+        let p = v.previous.expect("지난번 작업");
         assert!(
             p.summary.contains("자 씀") && p.summary.contains("질문 1개"),
             "{}",

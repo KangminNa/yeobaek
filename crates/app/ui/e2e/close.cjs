@@ -12,7 +12,7 @@ const { start, unfold } = require('./lib/app.cjs');
     window.__saveFails = false;
     window.__whileSaving = null;
     const { opened } = window.__fake;
-    const names = ['글 종류', '한 문장으로', '계기'];
+    const names = ['글 종류', '하고 싶은 말', '쓰게 된 계기'];
     const purpose = (kind, fields) => ({ kind, fields, version: 1, layouts: { paper: names, essay: names } });
     window.__close = () => window.__emit('close-requested', null);
     const status = { weight: 0, signals: 0, out_of_sync: false, now: null, cards: null };
@@ -101,10 +101,10 @@ const { start, unfold } = require('./lib/app.cjs');
   await reset();
   await page.evaluate(() => window.__close());
   assert.deepStrictEqual(await after('close_now'), ['close_ack', 'close_now'], '열기만 한 양식은 저장하지 않는다');
-  await page.fill(field('한 문장으로'), '그늘은 길을 바꾼다');
+  await page.fill(field('하고 싶은 말'), '그늘은 길을 바꾼다');
   await page.evaluate(() => {
     window.__whilePurpose = () => {
-      const ta = document.querySelector('textarea[data-field="계기"]');
+      const ta = document.querySelector('textarea[data-field="쓰게 된 계기"]');
       ta.value = '지난여름';
       ta.dispatchEvent(new Event('input'));
     };
@@ -112,19 +112,19 @@ const { start, unfold } = require('./lib/app.cjs');
   await reset();
   await page.evaluate(() => window.__close());
   assert.deepStrictEqual(await after('close_now'), ['close_ack', 'save_purpose', 'save_purpose', 'close_now']);
-  assert.strictEqual((await purposes())[1]['한 문장으로'], '그늘은 길을 바꾼다');
-  assert.strictEqual((await purposes())[1]['계기'], '지난여름');
+  assert.strictEqual((await purposes())[1]['하고 싶은 말'], '그늘은 길을 바꾼다');
+  assert.strictEqual((await purposes())[1]['쓰게 된 계기'], '지난여름');
 
   // 7) 양식이 열려 있는 동안 "고치기"는 숨는다. 다시 불려도 적던 것이 남는다. ⌘S로도 저장하고 양식은 열려 있다. 취소하면 버린다
-  await page.fill(field('계기'), '올여름');
+  await page.fill(field('쓰게 된 계기'), '올여름');
   assert.strictEqual(await page.isVisible('#purpose-edit'), false);
   await page.$eval('#purpose-edit', (b) => b.click());
-  assert.strictEqual(await page.inputValue(field('계기')), '올여름');
+  assert.strictEqual(await page.inputValue(field('쓰게 된 계기')), '올여름');
   await reset();
-  await page.press(field('계기'), 'Control+s');
+  await page.press(field('쓰게 된 계기'), 'Control+s');
   await after('save_purpose');
-  assert.strictEqual((await purposes())[0]['계기'], '올여름');
-  await page.fill(field('계기'), '버릴 말');
+  assert.strictEqual((await purposes())[0]['쓰게 된 계기'], '올여름');
+  await page.fill(field('쓰게 된 계기'), '버릴 말');
   await page.click('.purpose-form >> text=취소');
   assert.match(await page.textContent('#purpose'), /올여름/);
   await reset();
@@ -134,20 +134,20 @@ const { start, unfold } = require('./lib/app.cjs');
 
   // 8) 목적을 저장하지 못하면 묻고, 그만두면 다른 글을 열지 않고 적던 것이 그대로 있다. 저장되면 연다
   await page.click('#purpose-edit');
-  await page.fill(field('계기'), '남아야 할 말');
+  await page.fill(field('쓰게 된 계기'), '남아야 할 말');
   await page.evaluate(() => Object.assign(window, { __purposeFails: true, __answer: 'stay' }));
   await reset();
   await page.evaluate(() => window.yeobaek.openPath('/서재/글/둘째 글/본문.txt'));
   assert.ok((await cmds()).includes('ask_unsaved'));
   assert.ok(!(await cmds()).includes('open_doc'));
-  assert.strictEqual(await page.inputValue(field('계기')), '남아야 할 말');
+  assert.strictEqual(await page.inputValue(field('쓰게 된 계기')), '남아야 할 말');
   assert.match(await page.textContent('#notice'), /목적을 저장하지 못했습니다: 권한이 없습니다/);
   await page.evaluate(() => (window.__purposeFails = false));
   await reset();
   await page.evaluate(() => window.yeobaek.openPath('/서재/글/둘째 글/본문.txt'));
   const moved = await cmds();
   assert.ok(moved.indexOf('save_purpose') >= 0 && moved.indexOf('save_purpose') < moved.indexOf('open_doc'), moved.join(','));
-  assert.strictEqual((await purposes())[0]['계기'], '남아야 할 말');
+  assert.strictEqual((await purposes())[0]['쓰게 된 계기'], '남아야 할 말');
   assert.strictEqual(await page.$('.purpose-form'), null, '새 글의 목적을 보인다');
 
   console.log('ALL OK');

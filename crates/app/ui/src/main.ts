@@ -392,7 +392,7 @@ async function openPicked() {
   if (path) await openPath(path);
 }
 
-/** 모은 것과 곧 필요할 것. 읽는 동안에도 오므로 desk.paint로 그려 누르던 단추와 읽던 자리를 지킨다 */
+/** 모은 것과 미리 찾아 둔 자료. 읽는 동안에도 오므로 desk.paint로 그려 누르던 단추와 읽던 자리를 지킨다 */
 function showFound(found: backend.Card[] | null, predictions: backend.PredictView | null) {
   if (found) desk.paint("cards", () => cards.draw(found));
   if (predictions)

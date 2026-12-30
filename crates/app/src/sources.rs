@@ -123,8 +123,8 @@ pub fn start(
     }));
     match db.map(|p| FileLedger::open(p, day)) {
         Some(Ok(l)) => registry.keep_in(Box::new(l)),
-        Some(Err(e)) => eprintln!("자료원 장부를 열지 못했습니다: {e}"),
-        None => eprintln!("자료원 장부를 둘 폴더를 찾지 못했습니다"),
+        Some(Err(e)) => eprintln!("자료 찾는 곳 장부를 열지 못했습니다: {e}"),
+        None => eprintln!("자료 찾는 곳 장부를 둘 폴더를 찾지 못했습니다"),
     }
 }
 
@@ -136,7 +136,7 @@ pub fn save(
     c: SourceConfig,
 ) -> Result<Config, String> {
     if info(id).is_none() && registry.custom(id).is_none() {
-        return Err("모르는 자료원입니다".into());
+        return Err("모르는 자료 찾는 곳입니다".into());
     }
     let mut c = c.checked();
     if !registry.custom(id).is_some_and(|c| c.watchable()) {
@@ -170,7 +170,9 @@ pub fn add(
     }
     let have = registry.customs();
     if have.len() >= MAX_CUSTOM {
-        return Err(format!("자료원은 {MAX_CUSTOM}개까지 등록할 수 있습니다"));
+        return Err(format!(
+            "자료 찾는 곳은 {MAX_CUSTOM}개까지 등록할 수 있습니다"
+        ));
     }
     if have.values().any(|h| h.url == c.url) {
         return Err("이미 등록한 주소입니다".into());
@@ -220,7 +222,7 @@ pub fn remove(
 ) -> Result<Config, String> {
     let c = registry
         .custom(id)
-        .ok_or("직접 등록한 자료원만 지울 수 있습니다")?;
+        .ok_or("직접 등록한 자료 찾는 곳만 지울 수 있습니다")?;
     if c.needs_key() {
         keys.delete(&custom::key_account(id))
             .map_err(|e| e.to_string())?;

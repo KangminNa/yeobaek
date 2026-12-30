@@ -1,11 +1,11 @@
 //! 패널 맨 위 "지금". 모델 없이 이 컴퓨터에서 계산한다(비용 0).
 //!
 //! - 초점 낱말: 최근 문단에서 많이 나온 키워드
-//! - 망설인 곳: 최근 썼다 지운 표현과 그 자리의 문장
-//! - 목적과의 거리: 목적의 낱말 중 글 전체에 나온 것과 아직 안 나온 것.
-//!   "다루지 않을 것"의 낱말은 최근 문단에 나왔을 때만 알린다(이미 지나온 글을 계속 알리지 않는다)
+//! - 고민한 곳: 최근 썼다 지운 표현과 그 자리의 문장
+//! - 목적과 비교: 목적의 낱말 중 글 전체에 나온 것과 아직 안 나온 것.
+//!   "다루지 않을 내용"의 낱말은 최근 문단에 나왔을 때만 알린다(이미 지나온 글을 계속 알리지 않는다)
 //! - 오늘 쓴 양: 오늘 친 글자 수(붙여넣기 제외)와 본문 글자 수
-//! - 다음 수집까지: 쌓인 무게와 기준, 기다리는 조건
+//! - 자료 찾기까지: 쌓인 무게와 기준, 기다리는 조건
 //!
 //! 숫자 하나로 줄이지 않는다. "거리 0.37" 같은 값은 쓰는 사람이 무엇을 할지 알려주지 않는다.
 
@@ -22,19 +22,19 @@ use crate::trigger::{Decision, Gate};
 /// 초점 낱말은 마지막 몇 문단에서 본다
 pub const FOCUS_PARAGRAPHS: usize = 2;
 pub const FOCUS_WORDS: usize = 5;
-/// "다루지 않을 것"은 마지막 몇 문단에서 본다
+/// "다루지 않을 내용"은 마지막 몇 문단에서 본다
 pub const AVOID_PARAGRAPHS: usize = 3;
 
 /// 목적에서 "무엇을 쓰나"를 말하는 칸. 분량·마감은 낱말 비교에 쓰지 않는다
 const PURPOSE_TOPIC_FIELDS: &[&str] = &[
-    "한 문장으로",
-    "읽고 나서 무엇을",
+    "하고 싶은 말",
+    "독자에게 바라는 것",
     "연구 질문",
     "기여",
-    "계기",
-    "독자가 느낄 것",
+    "쓰게 된 계기",
+    "남기고 싶은 느낌",
 ];
-const PURPOSE_AVOID_FIELD: &str = "다루지 않을 것";
+const PURPOSE_AVOID_FIELD: &str = "다루지 않을 내용";
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Now {
@@ -54,7 +54,7 @@ pub struct PurposeFit {
     pub covered: Vec<String>,
     /// 아직 안 나온 것
     pub missing: Vec<String>,
-    /// "다루지 않을 것"에 적었는데 나온 낱말("지금"에서는 최근 문단만)
+    /// "다루지 않을 내용"에 적었는데 나온 낱말("지금"에서는 최근 문단만)
     pub avoided: Vec<String>,
 }
 
@@ -203,10 +203,10 @@ mod tests {
             PurposeKind::Paper,
             &[
                 (
-                    "한 문장으로".into(),
+                    "하고 싶은 말".into(),
                     "긴 문맥에서 앞부분 손실은 위치 인코딩 때문이다".into(),
                 ),
-                ("다루지 않을 것".into(), "학습 데이터".into()),
+                ("다루지 않을 내용".into(), "학습 데이터".into()),
             ],
         ))
     }
@@ -266,7 +266,7 @@ mod tests {
     #[test]
     fn plural_and_spacing_are_the_same_word() {
         let fit = |topic: &str, doc: &str| {
-            let fields = [("한 문장으로".to_string(), topic.to_string())];
+            let fields = [("하고 싶은 말".to_string(), topic.to_string())];
             purpose_fit(
                 &Purpose::parse(&render("", PurposeKind::Essay, &fields)),
                 doc,

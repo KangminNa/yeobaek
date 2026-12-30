@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use crate::signal::{Signal, Weights};
 use crate::text::{char_len, sentence_around};
 
-/// 망설인 곳을 몇 개까지 들고 있나
+/// 고민한 곳을 몇 개까지 들고 있나
 pub const MAX_HESITATIONS: usize = 5;
 
 /// 편집이 어떻게 들어왔나
@@ -93,7 +93,7 @@ pub struct Tracker {
     hesitations: Vec<Hesitation>,
 }
 
-/// 망설인 곳: 썼다 지운 표현과, 지금 그 자리에 있는 문장. 이 컴퓨터 밖으로 나가지 않는다
+/// 고민한 곳: 썼다 지운 표현과, 지금 그 자리에 있는 문장. 이 컴퓨터 밖으로 나가지 않는다
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Hesitation {
     pub at_ms: u64,
@@ -116,7 +116,7 @@ impl Tracker {
         }
     }
 
-    /// 최근 망설인 곳, 오래된 것부터
+    /// 최근 고민한 곳, 오래된 것부터
     pub fn hesitations(&self) -> &[Hesitation] {
         &self.hesitations
     }
@@ -352,7 +352,7 @@ mod tests {
         assert!(t.apply(&typed(0, 1, "z")).is_err(), "이모지 가운데");
     }
 
-    /// 긴 말을 여러 곳에서 바꿔도 망설인 곳이 생기지 않는다(같은 편집을 쳐서 하면 생긴다)
+    /// 긴 말을 여러 곳에서 바꿔도 고민한 곳이 생기지 않는다(같은 편집을 쳐서 하면 생긴다)
     #[test]
     fn find_and_replace_is_not_hesitation() {
         let run = |via| {

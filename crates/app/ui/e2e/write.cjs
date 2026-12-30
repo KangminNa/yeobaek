@@ -199,7 +199,7 @@ const DOC = '첫 문단.\n\n둘째 문단.';
   await release();
   assert.strictEqual((await calls('make')).at(-1).args.research, true);
   assert.match(await page.textContent('.write-preview'), /\[1\] 자료, https:\/\/example.org\/a$/);
-  assert.strictEqual(await page.textContent('.write-sources'), '출처 1개 확인 · 모은 것에 담았습니다 · 1개는 확인되지 않아 뺐습니다');
+  assert.strictEqual(await page.textContent('.write-sources'), '출처 1개 확인 · 자료에 담았습니다 · 1개는 확인되지 않아 뺐습니다');
   assert.strictEqual(await page.evaluate(() => window.__cardsAsked ?? 0), asked + 1, '모은 것을 다시 그린다');
   if (process.argv[3]) await page.screenshot({ path: process.argv[3] });
   await page.click('.write-actions >> text=넣기');

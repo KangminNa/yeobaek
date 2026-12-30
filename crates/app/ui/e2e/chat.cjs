@@ -1,4 +1,4 @@
-// 대화 시험: 다시 열면 지난 대화와 지난 세션이 보인다. 칸 아래 맥락 칩을 눌러 뺄 수 있고(목적은 못 뺀다),
+// 대화 시험: 다시 열면 지난 대화와 지난번 작업이 보인다. 칸 아래 맥락 칩을 눌러 뺄 수 있고(목적은 못 뺀다),
 // 뺀 항목이 ask에 실려 간다. 한글 조합 중 Enter는 보내지 않는다. 답을 기다리는 동안 "…"이 보인다.
 // 물음·답 글은 HTML로 해석되지 않는다. 실패하면 물음을 칸에 남긴다.
 // Tauri 백엔드는 가짜다. 실행: ui에서 `npm run dev`를 띄운 뒤 `node e2e/chat.cjs [스크린샷 경로]`.
@@ -14,9 +14,9 @@ const { start, unfold } = require('./lib/app.cjs');
     const context = [
       { key: 'purpose', label: '목적', fixed: true },
       { key: 'near', label: '쓰는 곳 문단 2', fixed: false, ranges: [[7, 13], [15, 23]] },
-      { key: 'hesitations', label: '망설인 곳 1', fixed: false },
+      { key: 'hesitations', label: '고민한 곳 1', fixed: false },
       { key: 'history', label: '지난 대화 1', fixed: false },
-      { key: 'previous', label: '지난 세션', fixed: false },
+      { key: 'previous', label: '지난번 작업', fixed: false },
     ];
     const old = { id: 3, at: 1, question: '지난번 물음', items: [{ kind: 'gap', text: '지난번 답' }], blocked: 0, error: null, model: 'mock/echo', pending: false };
     const previous = {
@@ -43,7 +43,7 @@ const { start, unfold } = require('./lib/app.cjs');
   await page.evaluate(() => window.yeobaek.openPath('/서재/글/첫 글/본문.txt'));
   const calls = (cmd) => page.evaluate((cmd) => window.__calls.filter((c) => c.cmd === cmd), cmd);
 
-  // 1) 다시 연 글: 지난 대화와 지난 세션이 이어진다
+  // 1) 다시 연 글: 지난 대화와 지난번 작업이 이어진다
   assert.match(await page.textContent('#turns'), /지난번 물음[\s\S]*빈틈[\s\S]*지난번 답/);
   assert.strictEqual(await page.isVisible('#previous-section'), true);
   assert.strictEqual(await page.isVisible('#previous dl'), false, '접혀 있다');
@@ -67,7 +67,7 @@ const { start, unfold } = require('./lib/app.cjs');
   const marked = () => page.$$eval('.cm-context-line', (ls) => ls.map((l) => l.textContent));
   assert.deepStrictEqual(await marked(), ['둘째 문단.', '셋째 문단. 더']);
 
-  // 3) 칩: 목적은 못 빼고, 망설인 곳은 뺄 수 있다
+  // 3) 칩: 목적은 못 빼고, 고민한 곳은 뺄 수 있다
   assert.strictEqual(await page.isDisabled('.chip[data-key="purpose"]'), true);
   await page.click('.chip[data-key="hesitations"]');
   assert.strictEqual(await page.getAttribute('.chip[data-key="hesitations"]', 'aria-pressed'), 'false');

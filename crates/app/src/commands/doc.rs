@@ -176,7 +176,7 @@ pub(crate) fn record_edits(
     done
 }
 
-/// "다음 수집" 줄에 자동 수집이 쉬는 까닭을 싣는다
+/// "자료 찾기" 줄에 자동 수집이 쉬는 까닭을 싣는다
 fn with_hold(mut now: Now, hold: Option<String>) -> Now {
     now.next.hold = hold;
     now
@@ -197,7 +197,7 @@ fn record_and_start(
             let mut hold = state.collector.hold(Job::Collect, &today());
             pending = s.take_collect(c, hold.clone())?;
             if pending.is_some() {
-                // 방금 보냈으니 "다음 수집"은 비운 무게와 대기 시간으로 다시 센다
+                // 방금 보냈으니 "자료 찾기"은 비운 무게와 대기 시간으로 다시 센다
                 status.weight = 0.0;
                 status.now = Some(s.now(c)?);
                 hold = Some("busy".into());
@@ -273,7 +273,7 @@ pub(crate) fn list_cards(state: State<'_, AppState>) -> Result<Vec<Card>, String
     with_session(&state, |s| s.cards())
 }
 
-/// 카드를 치우거나 되돌리고, 다시 그릴 "모은 것"과 "곧 필요할 것"을 준다
+/// 카드를 치우거나 되돌리고, 다시 그릴 "모은 것"과 "미리 찾아 둔 자료"을 준다
 #[tauri::command]
 pub(crate) fn set_card_off(
     card: String,

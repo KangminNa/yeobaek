@@ -287,7 +287,7 @@ pub fn probe(id: &str) -> Result<(), String> {
     let paper = match id {
         sources::CROSSREF => PaperId::Doi("10.1038/nature14539".into()),
         sources::ARXIV => PaperId::Arxiv("1706.03762".into()),
-        _ => return Err("모르는 자료원입니다".into()),
+        _ => return Err("모르는 자료 찾는 곳입니다".into()),
     };
     let found = Indexes::new().map_err(|e| e.to_string())?.lookup(&paper)?;
     found

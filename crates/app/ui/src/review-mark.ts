@@ -1,5 +1,5 @@
 // 검토 보기: 검토한 주장을 본문 여백에 점으로 표시한다(켰을 때만).
-// ● 반박 있음, ○ 견딘 주장. 한 줄(문단)에 둘 다 있으면 ●. 점을 누르면 패널의 그 주장으로 간다.
+// ● 반론 있음, ○ 반론 없음. 한 줄(문단)에 둘 다 있으면 ●. 점을 누르면 패널의 그 주장으로 간다.
 // 주장 문장에는 옅은 밑줄만 붙는다(본문 글은 바꾸지 않는다). 편집하면 자리를 따라가고, 멈추면 앱이 다시 준다.
 
 import { Compartment, type Extension, RangeSetBuilder, StateEffect, StateField } from "@codemirror/state";
@@ -57,7 +57,7 @@ class Dot extends GutterMarker {
     const s = document.createElement("span");
     s.className = this.holds ? "claim-dot held" : "claim-dot objection";
     s.textContent = this.holds ? "○" : "●";
-    s.title = this.holds ? "견딘 주장" : "반박 있음";
+    s.title = this.holds ? "반론 없음" : "반론 있음";
     return s;
   }
 }

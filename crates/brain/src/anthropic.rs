@@ -402,7 +402,10 @@ impl AnthropicBrain {
     }
 
     fn find_entries(&self, tool: &str, input: &serde_json::Value) -> Result<Vec<Entry>, String> {
-        let finder = self.finder.as_ref().ok_or("자료원을 쓸 수 없습니다")?;
+        let finder = self
+            .finder
+            .as_ref()
+            .ok_or("자료 찾는 곳을 쓸 수 없습니다")?;
         let get = |k: &str| input[k].as_str().unwrap_or("");
         if tool == STATISTICS_TOOL {
             return finder.statistics(get("indicator"), get("country"));
@@ -852,7 +855,7 @@ mod tests {
         let (url, server) = serve_once(200, message(text, "end_turn"));
         let req = AskRequest {
             question: "반론이 있을까?".into(),
-            purpose: "누가 읽나: 심사위원".into(),
+            purpose: "읽을 사람: 심사위원".into(),
             ..Default::default()
         };
         let reply = brain(&url).ask(&req).unwrap();
@@ -1230,7 +1233,7 @@ mod tests {
             true
         }
         fn search(&self, _: &str, _: &str) -> Result<Vec<Entry>, String> {
-            Err("꺼 둔 자료원입니다".into())
+            Err("꺼 둔 자료 찾는 곳입니다".into())
         }
         fn statistics(&self, indicator: &str, country: &str) -> Result<Vec<Entry>, String> {
             assert_eq!((indicator, country), ("SP.POP.TOTL", "KOR"));

@@ -437,7 +437,7 @@ impl Brain for MockBrain {
             changes.push(raw(Action::Add, "", 0, n as i64));
         }
         let note = if changes.is_empty() {
-            "어느 자료원을 어떻게 바꿀지 알려 주세요."
+            "어느 자료 찾는 곳을 어떻게 바꿀지 알려 주세요."
         } else {
             ""
         };

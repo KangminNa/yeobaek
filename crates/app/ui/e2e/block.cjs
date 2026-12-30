@@ -224,7 +224,7 @@ const DOC = '서론. 처음 75.8%, 가운데 53.8%.\n\n[[블록 1]]\n\n끝.';
   if (process.argv[3]) await page.screenshot({ path: process.argv[3] });
   await page.click('.cm-block[data-id="3"]');
   await page.waitForSelector('#block-section:not([hidden])');
-  assert.match(await page.$eval('#block .blk-model option', (o) => o.textContent), /사진 역할의 모델/);
+  assert.match(await page.$eval('#block .blk-model option', (o) => o.textContent), /사진에 고른 모델/);
   await page.waitForSelector('#block .blk-model option[value="openai/gpt-image-x"]', { state: 'attached' });
   assert.strictEqual(await page.$('#block .blk-model option[value="openai/gpt-x"]'), null, '사진 블록에는 그림 모델만');
   await page.fill('#block textarea', 'svg로');

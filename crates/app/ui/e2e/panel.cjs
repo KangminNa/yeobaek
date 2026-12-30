@@ -5,8 +5,8 @@ const assert = require('assert');
 const { start, unfold } = require('./lib/app.cjs');
 
 const LAYOUTS = {
-  paper: ['글 종류', '누가 읽나', '읽고 나서 무엇을', '한 문장으로', '다루지 않을 것', '분량·마감·제출처', '아직 확신 없는 것', '연구 질문', '기여'],
-  essay: ['글 종류', '누가 읽나', '읽고 나서 무엇을', '한 문장으로', '다루지 않을 것', '분량·마감·제출처', '아직 확신 없는 것', '계기', '독자가 느낄 것'],
+  paper: ['글 종류', '하고 싶은 말', '읽을 사람', '독자에게 바라는 것', '다루지 않을 내용', '분량과 마감', '아직 고민 중인 것', '연구 질문', '기여'],
+  essay: ['글 종류', '하고 싶은 말', '읽을 사람', '독자에게 바라는 것', '다루지 않을 내용', '분량과 마감', '아직 고민 중인 것', '쓰게 된 계기', '남기고 싶은 느낌'],
 };
 
 (async () => {
@@ -38,7 +38,7 @@ const LAYOUTS = {
   await page.goto('/');
   await page.evaluate(() => window.yeobaek.openPath('/서재/글/첫 글/본문.txt'));
   assert.match(await page.textContent('#now'), /아직 없음/);
-  assert.strictEqual(await page.$('#now .web-search'), null, '초점이 없으면 검색 단추도 없다');
+  assert.strictEqual(await page.$('#now .web-search'), null, '주제가 없으면 검색 단추도 없다');
 
   // 1) 타이핑 중에는 패널이 한 번도 바뀌지 않는다(1초마다 편집은 앱으로 간다)
   await page.evaluate(() => {
@@ -64,8 +64,8 @@ const LAYOUTS = {
   const nowText = await page.textContent('#now');
   assert.match(nowText, /모델 · 인코딩 · 위치 · 아래/);
   assert.match(nowText, /아마도 거의 확실히/);
-  assert.match(nowText, /32자 씀/);
-  assert.match(nowText, /목적 낱말 1\/3 나옴/);
+  assert.match(nowText, /32자\(본문 전체/);
+  assert.match(nowText, /낱말 3개 가운데 1개를 썼습니다/);
 
   // 2-1) 초점의 앞 낱말 셋으로 브라우저에서 검색한다. 누를 때만 간다
   const asked = () => page.evaluate(() => window.__calls.filter((c) => c.cmd === 'search_web').map((c) => c.args.words));
@@ -81,13 +81,13 @@ const LAYOUTS = {
   assert.deepStrictEqual(await page.$$eval('[data-genre]', (bs) => bs.map((b) => b.textContent)), ['논문', '블로그', '소설', '그 밖의 글']);
   assert.deepStrictEqual(await on(), ['논문']);
   assert.strictEqual(await page.isVisible('[data-field="글 종류"]'), false, '종류는 단추로만 고른다');
-  await page.fill('textarea[data-field="한 문장으로"]', '앞부분 손실은 위치 인코딩 탓이다');
+  await page.fill('textarea[data-field="하고 싶은 말"]', '앞부분 손실은 위치 인코딩 탓이다');
   await page.fill('textarea[data-field="연구 질문"]', '왜 앞부분을 놓치나?');
   await page.click('[data-genre="소설"]');
-  assert.ok(await page.$('textarea[data-field="계기"]'), '글 양식 칸');
+  assert.ok(await page.$('textarea[data-field="쓰게 된 계기"]'), '글 양식 칸');
   assert.strictEqual(await page.inputValue('textarea[data-field="연구 질문"]'), '왜 앞부분을 놓치나?', '글로 바꿔도 연구 질문 유지');
   await page.click('[data-genre="논문"]');
-  assert.strictEqual(await page.inputValue('textarea[data-field="한 문장으로"]'), '앞부분 손실은 위치 인코딩 탓이다');
+  assert.strictEqual(await page.inputValue('textarea[data-field="하고 싶은 말"]'), '앞부분 손실은 위치 인코딩 탓이다');
   await page.click('.purpose-form button[type="submit"]');
   await page.waitForTimeout(200);
   const saved = await page.evaluate(() => window.__calls.find((c) => c.cmd === 'save_purpose').args);
@@ -117,14 +117,14 @@ const LAYOUTS = {
 
   // 4) 글 내용은 HTML로 해석되지 않는다
   await page.click('#purpose-edit');
-  await page.fill('textarea[data-field="누가 읽나"]', '<img src=x onerror="window.__xss=1">');
+  await page.fill('textarea[data-field="읽을 사람"]', '<img src=x onerror="window.__xss=1">');
   await page.click('.purpose-form button[type="submit"]');
   await page.waitForTimeout(200);
   assert.strictEqual(await page.evaluate(() => window.__xss), undefined);
 
-  // 5) "다음 수집": 찾는 중, 쉬는 까닭, 지난 결과를 말한다
+  // 5) "자료 찾기": 찾는 중, 쉬는 까닭, 지난 결과를 말한다
   const DOC = '/서재/글/첫 글/본문.txt';
-  const next = () => page.evaluate(() => [...document.querySelectorAll('#now dt')].find((d) => d.textContent === '다음 수집').nextElementSibling.textContent);
+  const next = () => page.evaluate(() => [...document.querySelectorAll('#now dt')].find((d) => d.textContent === '자료 찾기').nextElementSibling.textContent);
   const pause = async (hold, during) => {
     await page.evaluate(([hold, during]) => Object.assign(window, { __hold: hold, __during: during }), [hold, during]);
     await page.click('.cm-content');
@@ -132,7 +132,7 @@ const LAYOUTS = {
     await page.waitForTimeout(5300);
   };
   const emit = (note) => page.evaluate((n) => window.__emit('collected', n), { added: 0, error: null, hold: null, path: DOC, ...note });
-  assert.match(await next(), /기다리는 것: 신호가 더 쌓이길, 새로 쓴 글이 더 모이길/);
+  assert.match(await next(), /^글을 조금 더 쓰면 찾습니다$/);
   await pause('busy');
   assert.match(await next(), /자료를 찾는 중입니다/);
   await emit({ added: 2 });
@@ -154,14 +154,14 @@ const LAYOUTS = {
   await emit({ added: 3, path: null });
   await emit({ added: 3, path: '/서재/글/다른 글/본문.txt', hold: 'over_budget' });
   await page.waitForTimeout(100);
-  assert.match(await next(), /오늘 저절로 찾을 몫을 다 써서/);
+  assert.match(await next(), /오늘 자동으로 찾을 양을 다 썼습니다/);
   assert.match(await next(), /새로 더할 자료가 없었습니다/, '다른 글과 새 글의 결과는 말하지 않는다');
   await emit({ error: '자동 수집: 로그인이 풀렸습니다', hold: 'stopped: 로그인이 풀렸습니다' });
   await page.waitForTimeout(100);
   assert.match(await next(), /멈춤: 로그인이 풀렸습니다$/);
   // 바로 실패하면 알림이 기록의 답보다 먼저 온다. "찾는 중"에 머물지 않는다
   await pause('busy', { added: 0, error: '자동 수집: 연결 실패', hold: null, path: DOC });
-  assert.match(await next(), /지난 수집은 실패했습니다. 연결 실패/);
+  assert.match(await next(), /지난번에는 자료를 찾지 못했습니다. 연결 실패/);
   assert.doesNotMatch(await next(), /찾는 중/);
 
   if (process.argv[2]) await page.screenshot({ path: process.argv[2] });

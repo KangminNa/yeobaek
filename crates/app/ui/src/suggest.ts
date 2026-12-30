@@ -22,15 +22,15 @@ import { TODO, placeText, splitSources } from "./place";
 
 const KIND: Record<SuggestBasis["kind"], string> = {
   purpose: "목적",
-  missing: "목적에만 있는 낱말",
+  missing: "목적에 적고 아직 안 쓴 낱말",
   paragraph: "내 문단",
   here: "지금 문단",
   card: "모은 자료",
   library: "서재",
   pin: "결정",
 };
-const ABOUT = "누르면 AI가 목적, 쓴 글, 모은 자료를 보고 이어질 글을 써 봅니다. 본문에 넣기를 눌러야 본문이 됩니다.";
-const AUTO = "쓰다가 멈추면 저절로도 옵니다. 그때는 가져온 지난 대화를 보내지 않습니다.";
+const ABOUT = "누르면 AI가 지금까지 쓴 글과 자료를 보고 다음 문단을 써 봅니다. 마음에 들면 \u201c본문에 넣기\u201d를 누르세요.";
+const AUTO = "쓰다가 멈출 때도 자동으로 추천합니다. 이때 가져온 지난 대화는 보내지 않습니다.";
 const SENT = "목적, 본문, 모은 자료, 서재에서 찾은 조각(가져온 지난 대화도)을 AI에 보냈습니다. 계속 쓰셔도 됩니다.";
 const RUNNING = "쓰다가 멈춘 사이 AI가 추천 글을 쓰고 있습니다.";
 const KEPT = "새 추천이 왔습니다. 보던 것은 그대로 두었습니다.";
@@ -40,7 +40,7 @@ interface Ui {
   /** 사용자가 펴거나 접었다. 본문에 넣은 뒤에는 따로 센다(넣으면 접히고, 되돌리면 전처럼 보인다) */
   open?: boolean;
   openPlaced?: boolean;
-  /** "근거와 고칠 말"을 폈다 */
+  /** "추천 이유와 고치기"을 폈다 */
   more?: boolean;
   /** 보고 있는 글(versions의 차례). 없으면 마지막 것 */
   at?: number;
@@ -280,7 +280,7 @@ export function createSuggest(d: Desk, reveal: (card: string) => boolean) {
         ),
       );
       // 이어질 문단이 있으면 여백이 그 높이에서 시작한다. 없으면 어디에 들어가는지 늘 보인다
-      const here = button("here", "커서 문단 뒤에 넣기", () => void insert(key, true), { class: "link" });
+      const here = button("here", "커서가 있는 문단 뒤에 넣기", () => void insert(key, true), { class: "link" });
       if (v.tail) more.push(where, here);
       else body.push(where);
     }
@@ -289,7 +289,7 @@ export function createSuggest(d: Desk, reveal: (card: string) => boolean) {
     if (v.text) more.unshift(why, basisOf(key, v), s.placed ? null : askOf(key, v));
     else body.push(why, basisOf(key, v));
     if (more.length) {
-      const fold = el("details", { class: "more" }, el("summary", { "data-act": "more" }, s.placed ? "근거" : "근거와 고칠 말"), ...more) as HTMLDetailsElement;
+      const fold = el("details", { class: "more" }, el("summary", { "data-act": "more" }, s.placed ? "추천 이유" : "추천 이유와 고치기"), ...more) as HTMLDetailsElement;
       fold.open = !!u.more;
       fold.addEventListener("toggle", () => (u.more = fold.open));
       body.push(fold);
@@ -380,7 +380,7 @@ export function createSuggest(d: Desk, reveal: (card: string) => boolean) {
   /** 정보 칸의 그 카드로 간다 */
   function showCard(id: string) {
     d.show("panel");
-    if (!reveal(id)) d.notice("그 자료는 모은 것에 더 보이지 않습니다");
+    if (!reveal(id)) d.notice("그 자료는 목록에 더는 없습니다");
   }
 
   async function insert(key: string, atCursor: boolean) {
@@ -501,7 +501,7 @@ export function createSuggest(d: Desk, reveal: (card: string) => boolean) {
       await backend.setSuggesting(on);
     } catch (e) {
       sent = null;
-      d.notice(`저절로 추천을 바꾸지 못했습니다: ${e}`);
+      d.notice(`자동 추천을 바꾸지 못했습니다: ${e}`);
     }
   }
   new MutationObserver(() => void sendAuto()).observe(panel, { attributeFilter: ["hidden"] });

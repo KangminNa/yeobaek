@@ -1,4 +1,4 @@
-// 말로 자료원 바꾸기 시험: 제안을 받기만 해서는 아무것도 바뀌지 않고, 누른 것만 바뀐다. 지우기와 등록은 "모두 적용"에 들지 않는다.
+// 말로 곳 바꾸기 시험: 제안을 받기만 해서는 아무것도 바뀌지 않고, 누른 것만 바뀐다. 지우기와 등록은 "모두 적용"에 들지 않는다.
 // 등록 제안은 직접 등록 칸을 채울 뿐이다. 닫은 뒤 늦게 온 답은 보이지 않는다. 모델의 글은 HTML이 아니다.
 // Tauri 백엔드는 가짜다. 실행: ui에서 `npm run dev`를 띄운 뒤 `node e2e/talk.cjs [스크린샷 경로]`.
 const assert = require('assert');
@@ -18,7 +18,7 @@ const { start, menu } = require('./lib/app.cjs');
         if (args.ask.includes('키')) throw '키처럼 보이는 글이 있어 보내지 않았습니다';
         return {
           changes: [ch('off', 'arxiv', 'arXiv'), ch('every', 'my-1', '나무 소식', 24), ch('per_day', 'my-1', '나무 소식', 20), ch('remove', 'my-2', '옛 블로그'), ch('add', '', '도시숲', 0, 'https://b.kr/rss')],
-          dropped: ['목록에 없는 자료원을 바꾸자는 제안을 버렸습니다'],
+          dropped: ['목록에 없는 곳을 바꾸자는 제안을 버렸습니다'],
           note: '<img src=x onerror="window.__xss=1">', model: 'echo', usage: { input: 10, output: 5 },
         };
       }
@@ -53,7 +53,7 @@ const { start, menu } = require('./lib/app.cjs');
   assert.strictEqual(await page.$(`${T} img`), null);
   if (process.argv[2]) await page.screenshot({ path: process.argv[2] });
 
-  // 모두 적용: 켜기·횟수·주기만. 같은 자료원의 두 제안이 서로를 지우지 않는다
+  // 모두 적용: 켜기·횟수·주기만. 같은 곳의 두 제안이 서로를 지우지 않는다
   await page.click(`${T} button:has-text("3개 모두 적용")`);
   await page.waitForFunction(() => document.querySelector('[data-source=arxiv] input[type=checkbox]').checked === false && document.querySelector('[data-source=my-1] input[type=number]').value === '20');
   assert.deepStrictEqual(await wrote(), [['save_source', 'arxiv'], ['save_source', 'my-1'], ['save_source', 'my-1']]);

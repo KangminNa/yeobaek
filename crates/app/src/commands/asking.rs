@@ -12,7 +12,7 @@ use crate::suggest::PendingSuggest;
 use crate::talk::{ChatView, ContextItem, Turn};
 use crate::write::{MakeAsk, Preview};
 
-/// 대화창: 지난 대화, 지난 세션, 지금 들어갈 맥락 항목. `cursor`는 편집기 위치(UTF-16)
+/// 대화창: 지난 대화, 지난번 작업, 지금 들어갈 맥락 항목. `cursor`는 편집기 위치(UTF-16)
 #[tauri::command]
 pub(crate) async fn chat_view(cursor: Option<usize>, app: AppHandle) -> Result<ChatView, String> {
     aside(app, move |state| {
@@ -174,7 +174,7 @@ async fn suggest_with(
     .await
 }
 
-/// 정보 칸 "이 글에 든 토큰"
+/// 정보 칸 "이 글에 쓴 토큰"
 #[tauri::command]
 pub(crate) fn spent_view(state: State<'_, AppState>) -> Result<SpentView, String> {
     with_session(&state, |s| s.spent_view())
