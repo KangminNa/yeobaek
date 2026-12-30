@@ -5,6 +5,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
 
+import { rememberAi } from "./ai";
 import type { Edit } from "./input";
 
 export type Gate = "weight" | "idle" | "cooldown" | "text";
@@ -307,6 +308,31 @@ export interface Models {
   photo: string;
 }
 
+/** 사용자가 더한 AI 연결(links.rs). 키는 없다 */
+export interface Link {
+  name: string;
+  kind: "api" | "cli";
+  url: string;
+  keyed: boolean;
+  model: string;
+  command: string;
+}
+export type LinkView = Link & { id: string };
+/** CLI 하나가 이 컴퓨터에서 어떤가. installed는 로그인했는지 물어볼 길이 없다 */
+export interface CliView {
+  id: string;
+  name: string;
+  state: "missing" | "logged_out" | "installed" | "ready";
+  install: string;
+  login: string;
+}
+export interface ModelChoices {
+  choices: Choice[];
+  images: Choice[];
+  notes: string[];
+  clis: CliView[];
+}
+
 /** 쓰는 화면의 글씨(설정 [editor]) */
 export interface Editor {
   /** sans, serif, mono, 또는 글꼴 이름 */
@@ -462,7 +488,7 @@ export interface SuggestItem {
 }
 export interface SuggestView {
   /** 보여 주는 묶음. `event`로 같은 묶음을 다시 부른다 */
-  done: { event: number; at: number; model: string } | null;
+  done: { event: number; at: number; brain: string; model: string } | null;
   /** 그 묶음 뒤에 새 추천이 온 때 */
   newer: number | null;
   items: SuggestItem[];
@@ -495,6 +521,7 @@ export interface SetupView {
   keys: ProviderKey[];
   keychain_error: string | null;
   models: Models;
+  links: LinkView[];
   choices: Choice[];
   images: Choice[];
   library: string | null;
@@ -512,13 +539,23 @@ export interface Imported {
   failed: string[];
 }
 
-export const setupView = () => invoke<SetupView>("setup_view");
+export async function setupView(): Promise<SetupView> {
+  const v = await invoke<SetupView>("setup_view");
+  rememberAi(v.links);
+  return v;
+}
 /** 키는 이 호출로 한 번 건너가 키체인에만 들어간다 */
 export const saveKey = (provider: string, key: string) =>
   invoke<{ key: KeySource; note: string | null }>("save_key", { provider, key });
 export const deleteKey = (provider: string) => invoke<SetupView>("delete_key", { provider });
 /** 키가 있는 회사의 모델 목록과 Claude Code. 회사에 물으므로 늦게 온다 */
-export const modelChoices = () => invoke<{ choices: Choice[]; images: Choice[]; notes: string[] }>("model_choices");
+export const modelChoices = () => invoke<ModelChoices>("model_choices");
+/** AI 연결을 더한다(setup.rs add_link). 키는 이 호출로 한 번 건너가 키체인에만 들어간다 */
+export const addAi = (draft: Omit<Link, "keyed">, key: string) =>
+  invoke<{ id: string; note: string | null }>("add_ai", { draft, key });
+export const removeAi = (id: string) => invoke<SetupView>("remove_ai", { id });
+/** 짧은 질문을 하나 보내 정말 되는지 본다. 되면 할 말, 안 되면 까닭을 던진다 */
+export const checkAi = (model: string) => invoke<string>("check_ai", { model });
 export const saveModels = (models: Models) => invoke<SetupView>("save_models", { models });
 export const editorSettings = () => invoke<Editor>("editor_settings");
 /** 저장한 값(앱이 범위 안으로 맞춘 값)을 돌려준다 */

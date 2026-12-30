@@ -5,6 +5,7 @@ import type { ReadingView, Said } from "./backend";
 import { el } from "./panel";
 import { $, type Desk, jump } from "./desk";
 import * as backend from "./backend";
+import { aiName } from "./ai";
 
 export interface ReadingHandlers {
   /** 본문의 그 구절로 간다(UTF-16 범위) */
@@ -32,7 +33,7 @@ export function renderReading(target: HTMLElement, status: HTMLElement, go: HTML
   go.disabled = short;
   go.textContent = v.done ? "다시 확인하기" : "확인하기";
   status.textContent = v.done
-    ? `${v.done.model} · ${time(v.done.at)}${v.stale ? " · 그 뒤로 글이 바뀌었습니다" : ""}`
+    ? `${aiName(`${v.done.brain}/${v.done.model}`)} · ${time(v.done.at)}${v.stale ? " · 그 뒤로 글이 바뀌었습니다" : ""}`
     : "";
   status.classList.toggle("stale", v.stale);
 

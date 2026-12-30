@@ -35,13 +35,16 @@ fn look(state: &AppState) -> Result<SetupView, String> {
 #[tauri::command]
 pub(crate) async fn model_choices(app: AppHandle) -> Result<setup::ChoicesView, String> {
     aside(app, move |state| {
-        let models = state.config()?.models;
+        let config = state.config()?;
         let store = state.keys.as_ref();
+        let clis = setup::cli_states();
         Ok(setup::choices(
-            &models,
+            &config.models,
             store,
+            &config.ai,
             |p| setup::list_models(p, store),
-            yeobaek_brain::cli::available(),
+            |id, l| setup::link_models(id, l, store),
+            &clis,
         ))
     })
     .await
@@ -65,6 +68,46 @@ pub(crate) async fn save_key(
         Ok(saved)
     })
     .await
+}
+
+/// AI 연결(OpenAI 호환 API, CLI 명령)을 더한다. 키는 여기서 키체인으로만 간다
+#[tauri::command]
+pub(crate) async fn add_ai(
+    draft: yeobaek_brain::links::Link,
+    key: String,
+    app: AppHandle,
+) -> Result<setup::Linked, String> {
+    aside(app, move |state| {
+        let have = state.config()?.ai;
+        let (added, config) = setup::add_link(
+            &config_path()?,
+            &have,
+            state.keys.as_ref(),
+            &draft,
+            &key,
+            now_ms(),
+        )?;
+        state.set_config(config);
+        Ok(added)
+    })
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn remove_ai(id: String, app: AppHandle) -> Result<SetupView, String> {
+    aside(app, move |state| {
+        let now = state.config()?;
+        let config = setup::remove_link(&config_path()?, &now, state.keys.as_ref(), &id)?;
+        state.set_config(config);
+        look(&state)
+    })
+    .await
+}
+
+/// 고른 모델이 정말 답하는지 짧은 부탁을 하나 보내 본다
+#[tauri::command]
+pub(crate) async fn check_ai(model: String, app: AppHandle) -> Result<String, String> {
+    aside(app, move |_| setup::check_model(&model)).await
 }
 
 /// 키체인에서 키를 지운다

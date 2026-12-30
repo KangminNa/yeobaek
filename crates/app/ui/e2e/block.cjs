@@ -192,7 +192,7 @@ const DOC = '서론. 처음 75.8%, 가운데 53.8%.\n\n[[블록 1]]\n\n끝.';
   assert.deepStrictEqual(cmp.exclude, ['near'], '비교도 처음 뺀 항목을 뺀다');
   assert.deepStrictEqual(
     await page.$$eval('#block .blk-side > p', (ps) => ps.map((p) => p.textContent)),
-    ['지금 v1 · mock/m', '비교 v2 · openai/gpt-x'],
+    ['지금 v1 · m', '비교 v2 · gpt-x'],
   );
   assert.strictEqual(await page.$$eval('#block .blk-side table', (t) => t.length), 2);
   assert.match(await page.textContent('.cm-block[data-id="2"] .blk-head'), /v1/, '고르기 전에는 지금 버전 그대로');
@@ -219,7 +219,7 @@ const DOC = '서론. 처음 75.8%, 가운데 53.8%.\n\n[[블록 1]]\n\n끝.';
   await release();
   await page.waitForSelector('.cm-block[data-id="3"] img');
   assert.match(await page.getAttribute('.cm-block[data-id="3"] img', 'src'), /^data:image\/png;base64,/);
-  assert.strictEqual(await page.textContent('.cm-block[data-id="3"] figcaption'), 'AI가 만든 그림 · openai/gpt-image-x');
+  assert.strictEqual(await page.textContent('.cm-block[data-id="3"] figcaption'), 'AI가 만든 그림 · gpt-image-x');
   assert.strictEqual((await calls('make_block')).at(-1).args.model, null, '사진은 사진 역할의 모델');
   if (process.argv[3]) await page.screenshot({ path: process.argv[3] });
   await page.click('.cm-block[data-id="3"]');

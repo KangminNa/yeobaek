@@ -19,6 +19,7 @@ import { hold, reading, sync } from "./hold";
 import { aiMake } from "./input";
 import { el } from "./panel";
 import { TODO, placeText, splitSources } from "./place";
+import { aiName } from "./ai";
 
 const KIND: Record<SuggestBasis["kind"], string> = {
   purpose: "목적",
@@ -176,7 +177,7 @@ export function createSuggest(d: Desk, reveal: (card: string) => boolean) {
     if (v.short) return v.short;
     if (!v.done) return auto.checked ? `${ABOUT} ${AUTO}` : ABOUT;
     if (v.newer !== null) return KEPT;
-    return v.items.some(seen) ? `AI(${v.done.model})가 썼습니다 · ${time(v.done.at)}` : "남은 추천이 없습니다.";
+    return v.items.some(seen) ? `AI(${aiName(`${v.done.brain}/${v.done.model}`)})가 썼습니다 · ${time(v.done.at)}` : "남은 추천이 없습니다.";
   }
 
   /** 위의 추천이 바뀌어도 읽던 것(추천이나 대화)은 제자리에 둔다 */

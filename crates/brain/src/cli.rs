@@ -22,6 +22,7 @@ use serde_json::Value;
 use crate::by_web;
 use crate::engine::{Backend, Call, Raw};
 use crate::sources::{self, Registry};
+use crate::tools::{self, State};
 use crate::{BrainError, Usage};
 
 pub const PROVIDER: &str = "claude-code";
@@ -121,7 +122,12 @@ fn program() -> PathBuf {
         return p.into();
     }
     let path = std::env::var_os("PATH").unwrap_or_default();
-    find(std::env::split_paths(&path), dirs::home_dir().as_deref()).unwrap_or("claude".into())
+    find(
+        NAME,
+        std::env::split_paths(&path),
+        dirs::home_dir().as_deref(),
+    )
+    .unwrap_or("claude".into())
 }
 
 /// 윈도에서 npm이 까는 `claude.cmd`는 찾지 않는다: 배치 파일에는 여러 줄 인자(지시문)를 넘길 수 없다
@@ -131,7 +137,12 @@ const NAME: &str = if cfg!(windows) {
     "claude"
 };
 
-fn find(path: impl Iterator<Item = PathBuf>, home: Option<&Path>) -> Option<PathBuf> {
+/// 명령을 PATH와 흔한 설치 자리에서 찾는다
+pub(crate) fn find(
+    name: &str,
+    path: impl Iterator<Item = PathBuf>,
+    home: Option<&Path>,
+) -> Option<PathBuf> {
     let mut dirs: Vec<PathBuf> = path.collect();
     let in_home = [
         ".local/bin",
@@ -154,12 +165,12 @@ fn find(path: impl Iterator<Item = PathBuf>, home: Option<&Path>) -> Option<Path
     dirs.extend(nvm.into_iter().rev().map(|(_, p)| p.join("bin")));
     dirs.into_iter()
         .filter(|d| d.is_absolute())
-        .map(|d| d.join(NAME))
+        .map(|d| d.join(name))
         .find(|p| p.is_file())
 }
 
-/// claude를 부르는 명령. npm으로 깐 claude는 옆에 있는 node가 필요하므로 그 폴더를 PATH 앞에 넣는다
-fn command(program: &Path) -> Command {
+/// CLI를 부르는 명령. npm으로 깐 것은 옆에 있는 node가 필요하므로 그 폴더를 PATH 앞에 넣는다
+pub(crate) fn command(program: &Path) -> Command {
     let mut c = Command::new(program);
     if let Some(dir) = program.parent().filter(|d| d.is_absolute()) {
         let old = std::env::var_os("PATH").unwrap_or_default();
@@ -459,6 +470,7 @@ impl Reader {
                     text,
                     seen,
                     usage: self.used,
+                    ..Default::default()
                 }));
             }
             _ => {}
@@ -579,15 +591,40 @@ impl Drop for TempDir {
     }
 }
 
-/// 명령이 있고 실행되는지(로그인은 보지 않는다)
-pub fn available() -> bool {
-    command(&program())
-        .arg("--version")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|s| s.success())
+/// 깔려 있고 로그인했는지. CLI에게 묻는다(인증 파일은 읽지 않는다)
+pub fn state() -> State {
+    state_of(&program())
+}
+
+fn state_of(program: &Path) -> State {
+    let status: Option<Value> = tools::ask(program, &["auth", "status"])
+        .and_then(|(_, out)| serde_json::from_str(&out).ok());
+    // 이메일 같은 다른 칸도 오지만 이것만 본다
+    match status.and_then(|v| v["loggedIn"].as_bool()) {
+        Some(true) => State::Ready,
+        Some(false) => State::LoggedOut,
+        // 이 명령이 없는 예전 판이면 로그인은 모른다
+        None => match tools::ask(program, &["--version"]) {
+            Some((0, _)) => State::Installed,
+            _ => State::Missing,
+        },
+    }
+}
+
+/// 실행 파일을 만든다. 여기서 직접 쓰면 그 순간 다른 시험이 띄운 프로세스가 쓰기로 연 파일을 물려받아
+/// "쓰는 중인 파일"(ETXTBSY)로 실행이 거절될 때가 있다. 쓰는 일을 자식에게 맡기면 여기서는 연 적이 없다
+#[cfg(all(test, unix))]
+pub(crate) fn script(p: &Path, text: impl AsRef<str>) {
+    let mut sh = Command::new("sh")
+        .args(["-c", "cat > \"$0\" && chmod 755 \"$0\""])
+        .arg(p)
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = sh.stdin.take().unwrap();
+    stdin.write_all(text.as_ref().as_bytes()).unwrap();
+    drop(stdin);
+    assert!(sh.wait().unwrap().success());
 }
 
 #[cfg(all(test, unix))]
@@ -597,21 +634,6 @@ mod tests {
     use super::*;
     use crate::engine::Engine;
     use crate::{AskRequest, Brain, CollectPacket};
-
-    /// 실행 파일을 만든다. 여기서 직접 쓰면 그 순간 다른 시험이 띄운 프로세스가 쓰기로 연 파일을 물려받아
-    /// "쓰는 중인 파일"(ETXTBSY)로 실행이 거절될 때가 있다. 쓰는 일을 자식에게 맡기면 여기서는 연 적이 없다
-    fn script(p: &Path, text: impl AsRef<str>) {
-        let mut sh = Command::new("sh")
-            .args(["-c", "cat > \"$0\" && chmod 755 \"$0\""])
-            .arg(p)
-            .stdin(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let mut stdin = sh.stdin.take().unwrap();
-        stdin.write_all(text.as_ref().as_bytes()).unwrap();
-        drop(stdin);
-        assert!(sh.wait().unwrap().success());
-    }
 
     /// 받은 인자와 표준 입력을 파일에 적고, 정해 둔 줄들을 내는 가짜 claude
     fn fake(dir: &std::path::Path, lines: &[Value]) -> PathBuf {
@@ -636,6 +658,23 @@ mod tests {
         p
     }
 
+    #[test]
+    fn it_asks_claude_whether_it_is_logged_in() {
+        let d = TempDir::new("cli-state").unwrap();
+        let p = d.path().join("claude");
+        let at = |body: &str| {
+            script(&p, format!("#!/bin/sh\n{body}\n"));
+            state_of(&p)
+        };
+        assert_eq!(
+            at("echo '{\"loggedIn\": true, \"email\": \"x\"}'"),
+            State::Ready
+        );
+        assert_eq!(at("echo '{\"loggedIn\": false}'; exit 1"), State::LoggedOut);
+        assert_eq!(at("[ \"$1\" = --version ] || exit 1"), State::Installed);
+        assert_eq!(state_of(&d.path().join("none")), State::Missing);
+    }
+
     /// Finder에서 띄운 앱처럼 PATH에 없어도 흔한 자리에서 찾고, npm으로 깐 것이 옆의 node를 찾는다
     #[test]
     fn claude_is_found_outside_the_path() {
@@ -653,17 +692,17 @@ mod tests {
         let by_npm = put(nvm, "claude", "#!/usr/bin/env yeobaek-node\n");
         put(nvm, "yeobaek-node", "#!/bin/sh\necho 옆의 node\n");
         // 이 컴퓨터에 깔린 것이 있으면(/usr/local/bin) 그것이 먼저다
-        let found = find(system(), Some(&home)).unwrap();
+        let found = find(NAME, system(), Some(&home)).unwrap();
         assert!(found == by_npm || !found.starts_with(&home), "{found:?}");
         let out = command(&by_npm).output().unwrap();
         assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "옆의 node");
 
         let native = put(".local/bin", "claude", "#!/bin/sh\n");
-        assert_eq!(find(system(), Some(&home)).unwrap(), native);
+        assert_eq!(find(NAME, system(), Some(&home)).unwrap(), native);
         // 터미널의 PATH에 있는 것이 먼저다
         let first = put("먼저", "claude", "#!/bin/sh\n");
         let path = std::iter::once(home.join("먼저"));
-        assert_eq!(find(path, Some(&home)).unwrap(), first);
+        assert_eq!(find(NAME, path, Some(&home)).unwrap(), first);
     }
 
     fn result(extra: Value) -> Value {

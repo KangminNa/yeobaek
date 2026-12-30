@@ -18,8 +18,10 @@ use crate::cli::Cli;
 use crate::engine::Engine;
 use crate::google::Google;
 use crate::keys::OsKeychain;
+use crate::lookup::Looker;
 use crate::mock::MockBrain;
 use crate::openai::OpenAi;
+use crate::tools::{self, Codex, Gemini};
 use crate::{
     Answer, AskRequest, Brain, BrainError, CollectPacket, Gathered, Judged, Made, MakeRequest,
     ReviewRequest, SourceCheck, Usage,
@@ -66,9 +68,10 @@ impl ModelRef {
             "google" => Ok(Box::new(Engine(Google::connect(&self.model, &OsKeychain)?))),
             "claude-code" => Ok(Box::new(Engine(Cli::new(&self.model)))),
             "mock" => Ok(Box::new(MockBrain::from_model(&self.model))),
-            other => Err(BrainError::Unavailable(format!(
-                "아직 연결하지 않은 회사입니다: {other}"
-            ))),
+            tools::CODEX => Ok(Box::new(Engine(Looker::new(Codex::new(&self.model))?))),
+            tools::GEMINI => Ok(Box::new(Engine(Looker::new(Gemini::new(&self.model))?))),
+            // 사용자가 더한 연결
+            other => crate::links::connect(other, &self.model, &OsKeychain),
         }
     }
 }

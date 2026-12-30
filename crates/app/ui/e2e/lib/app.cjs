@@ -13,6 +13,8 @@ async function start({ width = 1280, height = 900, scale = 1 } = {}) {
     console.error('PAGE ERROR', e.message);
     process.exitCode = 1;
   });
+  // 시험을 고치는 동안에는 짧게 기다린다
+  if (process.env.YEOBAEK_WAIT) page.setDefaultTimeout(Number(process.env.YEOBAEK_WAIT));
   await page.addInitScript(fake);
   return { browser, page };
 }

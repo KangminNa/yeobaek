@@ -24,7 +24,7 @@
 
 ## 시작하기
 
-1. **AI를 준비합니다.** [Claude Code](https://claude.com/claude-code)를 깔고 로그인해 두면 API 키가 필요 없습니다. Anthropic, OpenAI, Google의 API 키로도 쓸 수 있습니다.
+1. **AI를 준비합니다.** CLI나 API, 둘 중 편한 쪽으로 연결합니다. [Claude Code](https://claude.com/claude-code), Codex, Gemini CLI에 로그인해 두면 API 키가 필요 없습니다. API로는 Anthropic, OpenAI, Google과 OpenRouter, Ollama처럼 OpenAI와 같은 방식을 쓰는 곳을 연결합니다.
 2. **앱을 엽니다.** [Releases](https://github.com/KangminNa/yeobaek/releases)에서 맥(애플 칩) `.dmg`나 윈도 `.exe`를 받습니다. 서명하지 않은 앱이라 처음 한 번은 [허용](docs/설치.md)해야 합니다. 아직 올라온 파일이 없으면 아래처럼 소스에서 띄웁니다.
 3. **첫 화면에서 AI와 서재 폴더를 고르고 쓰기 시작합니다.** 처음이라면 [확인 순서표](docs/확인-순서표.md)를 따라 글 한 편을 써 보세요.
 

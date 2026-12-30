@@ -3,6 +3,7 @@
 // 꾸밈 없이: 검정과 회색, 애니메이션 없음.
 
 import { type BlockData, type BlockKind, KIND_TEXT } from "./backend";
+import { aiName } from "./ai";
 
 const SVG = "http://www.w3.org/2000/svg";
 
@@ -151,7 +152,7 @@ export function renderPhoto(d: BlockData, image: string | null): HTMLElement {
   } else {
     fig.appendChild(html("p", "blk-missing", "그림 파일을 찾지 못했습니다"));
   }
-  fig.appendChild(html("figcaption", "blk-ai", `AI가 만든 그림 · ${d.image?.model ?? "모델 모름"}`));
+  fig.appendChild(html("figcaption", "blk-ai", `AI가 만든 그림 · ${aiName(d.image?.model) || "모델 모름"}`));
   return fig;
 }
 

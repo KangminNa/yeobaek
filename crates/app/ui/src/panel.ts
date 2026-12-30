@@ -23,6 +23,7 @@ import type {
 } from "./backend";
 import { renderBlockBody } from "./block-render";
 import { sync } from "./hold";
+import { aiName } from "./ai";
 
 type Child = Node | string | null | false;
 
@@ -529,7 +530,7 @@ export function renderBlock(
       ) as HTMLButtonElement;
       b.disabled = making || ver.version === v.version;
       b.addEventListener("click", () => h.version(ver.version));
-      return el("li", {}, b, " ", el("span", {}, ver.request), el("span", { class: "muted small" }, ` ${ver.model}`));
+      return el("li", {}, b, " ", el("span", {}, ver.request), el("span", { class: "muted small" }, ` ${aiName(ver.model)}`));
     }),
   );
 
@@ -599,8 +600,8 @@ export function renderBlock(
       el(
         "div",
         { class: "blk-sides" },
-        side(`지금 v${v.version} · ${cur?.model ?? ""}`, v.data, v.image),
-        side(`비교 v${c.version} · ${c.model}`, c.data, c.image),
+        side(`지금 v${v.version} · ${aiName(cur?.model)}`, v.data, v.image),
+        side(`비교 v${c.version} · ${aiName(c.model)}`, c.data, c.image),
       ),
       el("div", { class: "write-actions" }, take, keep),
     );

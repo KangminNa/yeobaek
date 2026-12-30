@@ -20,7 +20,7 @@ const { start, unfold } = require('./lib/app.cjs');
     ];
     window.__fake.install(async (cmd, args) => {
       if (cmd === 'setup_view')
-        return { first_run: false, keys: [{ provider: 'anthropic', name: 'Anthropic', source: 'keychain', placeholder: 'sk-ant-…' }], keychain_error: null, models: { chat: 'a', auto: 'a', make: 'a', photo: '' }, choices: [], images: [], library: '/home/me/여백', default_library: '/home/me/여백', sessions: { found: 0, projects: 0, enabled: false, imported_turns: 0 } };
+        return { first_run: false, keys: [{ provider: 'anthropic', name: 'Anthropic', source: 'keychain', placeholder: 'sk-ant-…' }], keychain_error: null, models: { chat: 'a', auto: 'a', make: 'a', photo: '' }, choices: [], images: [], links: [], library: '/home/me/여백', default_library: '/home/me/여백', sessions: { found: 0, projects: 0, enabled: false, imported_turns: 0 } };
       if (cmd === 'plugin:dialog|open') return window.__pick;
       if (cmd === 'search_library') {
         if (window.__noLibrary) throw '서재를 먼저 골라 주세요';

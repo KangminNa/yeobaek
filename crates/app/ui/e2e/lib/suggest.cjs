@@ -65,7 +65,7 @@ function fake({ TEXT, HERE, SHADE, CALL }) {
     const at = found < 0 ? all.length - 1 : found;
     const now = all[at];
     return JSON.parse(JSON.stringify(suggested({
-      done: now ? { event: now.event, at: now.at, model: 'echo' } : null,
+      done: now ? { event: now.event, at: now.at, brain: 'mock', model: 'echo' } : null,
       newer: at < all.length - 1 ? all.at(-1).at : null,
       items: now ? items(now) : [],
       past: all.slice(0, Math.max(at, 0)).reverse().flatMap(items).filter((s) => !s.placed),

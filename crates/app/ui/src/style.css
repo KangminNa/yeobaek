@@ -56,6 +56,15 @@ input:not([type="checkbox"], [type="radio"], [type="range"]), textarea, select {
   color: inherit;
   font: inherit;
 }
+/* 웹킷(맥, 리눅스)은 선택칸을 회색 상자로 그린다. 화살표만 직접 그린다 */
+select {
+  -webkit-appearance: none;
+  appearance: none;
+  border-radius: 0;
+  padding-right: 22px;
+  background: linear-gradient(45deg, transparent 50%, var(--ink) 50%) right 9px center / 5px 5px no-repeat,
+    linear-gradient(-45deg, transparent 50%, var(--ink) 50%) right 4px center / 5px 5px no-repeat;
+}
 :is(input, textarea):focus-visible { outline: 0; border-bottom-width: 2px; padding-bottom: 3px; }
 textarea { display: block; width: 100%; resize: none; field-sizing: content; }
 input[type="checkbox"], input[type="radio"], input[type="range"] { accent-color: var(--ink); }
@@ -281,6 +290,8 @@ ul.spent li { display: flex; justify-content: space-between; gap: 12px; padding:
 .setup h1:focus { outline: none; }
 .setup-step { margin-top: 48px; }
 .setup-step h2 { display: flex; align-items: center; gap: 8px; margin: 0 0 8px; font-size: 18px; }
+/* 번호는 차례로 정하는 첫 실행에만 */
+.setup:not(.first) .step { display: none; }
 .setup .step::after { content: "."; }
 .setup-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; margin: 10px 0; }
 .setup-row input:not([type="checkbox"]) { flex: 1; min-width: 200px; }
@@ -296,11 +307,30 @@ ul.spent li { display: flex; justify-content: space-between; gap: 12px; padding:
 .setup-nokey { font-weight: 700; }
 .setup-nokey:empty { display: none; }
 .setup-foot { display: flex; justify-content: flex-end; margin-top: 48px; font-size: 18px; }
-.setup-keys { margin: 10px 0; }
-.setup-keys[open] > summary { margin-bottom: 14px; }
 .setup-key { margin: 0 0 18px; }
 .setup-key h3 { margin: 0; font-size: 15px; }
 .setup-key .setup-row { margin: 4px 0; }
+.setup-each { margin: 16px 0 0; }
+.setup-roles .muted { flex-basis: 100%; }
+.setup-roles select { flex: 0 1 320px; }
+.setup-each[open] > summary { margin-bottom: 12px; }
+.ai-now select { flex: 1; min-width: 220px; }
+/* CLI로 / API로: 고른 쪽만 굵고 밑줄이 두껍다 */
+.ai-tabs { display: flex; gap: 28px; margin: 36px 0 16px; border-bottom: 1px solid var(--ink); font-size: 17px; }
+.ai-tabs button { padding: 6px 0; text-decoration: none; border-bottom: 3px solid transparent; }
+.ai-tabs button[aria-selected="true"] { font-weight: 700; border-bottom-color: var(--ink); }
+.ai-list { margin: 0; padding: 0; list-style: none; }
+.ai-list li { margin: 20px 0; }
+.ai-list h3 { margin: 0; font-size: 15px; }
+.ai-list p { margin: 0; }
+.ai-list .setup-row { margin: 0; }
+.ai-using { font-weight: 700; }
+.ai-command { display: flex; align-items: baseline; gap: 16px; margin: 6px 0; }
+.ai-command code { padding: 4px 0 4px 12px; border-left: 2px solid var(--ink); font-size: 13.5px; user-select: all; }
+.ai-about { word-break: break-all; }
+.ai-add { margin-top: 28px; }
+.ai-form { margin-top: 8px; }
+.ai-line { display: grid; grid-template-columns: 6em 1fr; gap: 12px; align-items: center; margin: 8px 0; }
 .setup-type { display: grid; grid-template-columns: 6em 1fr 4.5em; gap: 12px; align-items: center; margin: 10px 0; }
 .setup-type input[type="range"] { width: 100%; }
 .setup-type output { text-align: right; font-variant-numeric: tabular-nums; }

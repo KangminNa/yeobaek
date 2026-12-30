@@ -3,6 +3,7 @@
 
 import * as backend from "./backend";
 import { el } from "./panel";
+import { aiName } from "./ai";
 
 const every = (h: number) => (h === 0 ? "안 함" : h === 24 ? "하루마다" : `${h}시간마다`);
 
@@ -111,7 +112,7 @@ export function createSourceTalk(h: Hooks) {
         easy.length > 1 ? el("p", {}, all) : null,
         p.note ? el("p", {}, `모델의 말: ${p.note}`) : null,
         p.dropped.length ? el("ul", { class: "muted source-dropped" }, ...[...new Set(p.dropped)].map((d) => el("li", {}, d))) : null,
-        el("p", { class: "muted" }, `${p.model} · 입력 ${p.usage.input} · 출력 ${p.usage.output} 토큰`),
+        el("p", { class: "muted" }, `${aiName(p.model)} · 입력 ${p.usage.input} · 출력 ${p.usage.output} 토큰`),
       ].filter((x) => x !== null),
     );
     msg.textContent = items.length ? "제안입니다. 아직 바뀐 것은 없습니다." : "바꿀 것을 찾지 못했습니다. 바뀐 것은 없습니다.";

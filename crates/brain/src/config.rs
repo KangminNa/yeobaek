@@ -33,7 +33,17 @@
 //! name = "나무 소식"
 //! kind = "feed"            # feed(RSS·Atom), json
 //! url = "https://example.org/rss"   # {q} 자리에 검색어, {key} 자리에 키
-//! ```
+//!
+//! [ai.ai-1]                # 사용자가 더한 AI 연결. 모델은 "ai-1/모델 이름". 키는 여기 없다(키체인)
+//! name = "내 컴퓨터의 Ollama"
+//! kind = "api"             # api(OpenAI 호환), cli
+//! url = "http://localhost:11434/v1"
+//! keyed = false            # 키체인에 키가 있나
+//!
+//! [ai.ai-2]
+//! name = "내 CLI"
+//! kind = "cli"
+//! command = "llm -m qwen3" # 글은 표준 입력으로, {prompt}가 있으면 그 자리로
 //!
 //! [publish]                # 발행: 글을 모으는 GitHub 저장소와 그 페이지에 보일 이름
 //! repo = "https://github.com/me/me.github.io"
@@ -43,6 +53,7 @@
 //! process = true           # 글마다 붙이는 작성 기록: 쓴 기간, 확인한 출처, 든 토큰
 //! sources = true
 //! tokens = true
+//! ```
 //!
 //! 앱이 이 파일을 고칠 때(첫 실행, 설정)는 바꾼 값만 바꾸고 주석과 다른 값은 그대로 둔다([`update`]).
 
@@ -53,6 +64,7 @@ use toml_edit::{DocumentMut, Item, value};
 
 use crate::Usage;
 use crate::custom::{Custom, Kind};
+use crate::links::{self, Link, Links};
 use crate::proxy::Models;
 use crate::sources::{Customs, SourceConfig, Sources};
 
@@ -67,6 +79,8 @@ pub struct Config {
     pub sources: Sources,
     pub custom: Customs,
     pub publish: Publish,
+    /// 사용자가 더한 AI 연결
+    pub ai: Links,
 }
 
 /// 발행하는 곳과 이름, 글에 붙일 작성 기록. 로그인은 여기 없다(컴퓨터의 git이 갖고 있다)
@@ -186,6 +200,9 @@ pub enum Change {
     /// 등록과 그 켜기·횟수 설정을 함께 지운다
     RemoveCustom(String),
     Publish(Publish),
+    /// 사용자가 더한 AI 연결. [`Link::checked`]를 지난 값만
+    AddAi(String, Link),
+    RemoveAi(String),
 }
 
 /// 하루 한도. 자동 수집에만 건다
@@ -463,6 +480,34 @@ pub fn apply(raw: &str, changes: &[Change]) -> Result<String, String> {
                     t["map"] = value(m);
                 }
                 all[id] = Item::Table(t);
+            }
+            Change::AddAi(id, l) => {
+                let all = table(&mut doc, "ai")?;
+                if all.is_empty() {
+                    all.set_implicit(true);
+                }
+                let mut t = toml_edit::Table::new();
+                t["name"] = value(&l.name);
+                match l.kind {
+                    links::Kind::Api => {
+                        t["kind"] = value("api");
+                        t["url"] = value(&l.url);
+                        t["keyed"] = value(l.keyed);
+                        if !l.model.is_empty() {
+                            t["model"] = value(&l.model);
+                        }
+                    }
+                    links::Kind::Cli => {
+                        t["kind"] = value("cli");
+                        t["command"] = value(&l.command);
+                    }
+                }
+                all[id] = Item::Table(t);
+            }
+            Change::RemoveAi(id) => {
+                if let Some(t) = doc.get_mut("ai").and_then(Item::as_table_like_mut) {
+                    t.remove(id);
+                }
             }
             Change::RemoveCustom(id) => {
                 for name in ["custom", "sources"] {
@@ -839,5 +884,41 @@ mod tests {
         let next = apply(raw, &[Change::Publish(p.clone())]).unwrap();
         assert!(next.starts_with(raw));
         assert_eq!(parse(&next).unwrap().publish, p);
+    }
+
+    #[test]
+    fn added_ai_links_are_written_and_removed_without_touching_the_rest() {
+        let api = Link {
+            name: "집".into(),
+            kind: links::Kind::Api,
+            url: "http://localhost:11434/v1".into(),
+            keyed: true,
+            model: String::new(),
+            command: String::new(),
+        };
+        let cli = Link {
+            name: "내 것".into(),
+            kind: links::Kind::Cli,
+            url: String::new(),
+            keyed: false,
+            model: String::new(),
+            command: "llm -m 'a b'".into(),
+        };
+        let raw = "# 내 메모\n[models]\nchat = \"ai-1/qwen\"\n";
+        let next = apply(
+            raw,
+            &[
+                Change::AddAi("ai-1".into(), api.clone()),
+                Change::AddAi("ai-2".into(), cli.clone()),
+            ],
+        )
+        .unwrap();
+        assert!(next.starts_with("# 내 메모"), "{next}");
+        let c = parse(&next).unwrap();
+        assert_eq!((&c.ai["ai-1"], &c.ai["ai-2"]), (&api, &cli));
+        let left = apply(&next, &[Change::RemoveAi("ai-1".into())]).unwrap();
+        let c = parse(&left).unwrap();
+        assert_eq!(c.ai.keys().collect::<Vec<_>>(), ["ai-2"]);
+        assert_eq!(c.models.chat, "ai-1/qwen");
     }
 }

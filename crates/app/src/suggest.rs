@@ -77,6 +77,7 @@ pub struct SuggestView {
 pub struct SuggestDone {
     pub event: i64,
     pub at: u64,
+    pub brain: String,
     pub model: String,
 }
 
@@ -700,6 +701,7 @@ impl Session {
         out.done = Some(SuggestDone {
             event,
             at,
+            brain: last.brain,
             model: last.model,
         });
         Ok(out)

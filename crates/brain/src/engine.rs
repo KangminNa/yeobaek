@@ -5,7 +5,8 @@
 //! 검색과 구조화 출력은 함께 쓰지 않는다. 회사마다 검색 결과의 인용과 스키마를 함께 쓰면 답이 잘리거나 출처가 비는 문제가
 //! 있어서, 검색할 때는 Anthropic 연결과 같이 JSON만 내라고 지시하고 받은 글을 엄격하게 읽는다.
 //! 학술 검색 도구(`search_papers`)는 Anthropic API 연결에만 있다. Claude Code는 자료원의 검색 주소를 웹 도구로 연다
-//! ([`crate::by_web`]). 다른 회사는 웹 검색으로 찾은 논문 주소를 같은 확인에 넘긴다.
+//! ([`crate::by_web`]). OpenAI·Google은 웹 검색으로 찾은 논문 주소를 같은 확인에 넘긴다.
+//! 그 밖의 AI는 앱이 대신 찾아 준다([`crate::lookup`]).
 
 use serde_json::Value;
 
@@ -45,6 +46,9 @@ pub struct Raw {
     pub text: String,
     /// 이번 호출의 검색 결과에 나온 주소. 출처 확인이 이것과 대조한다
     pub seen: Vec<String>,
+    /// 앱이 대신 찾은 논문과 기록([`crate::lookup`]). 출처 확인이 다시 묻지 않고 쓴다
+    pub papers: Vec<crate::scholar::Paper>,
+    pub entries: Vec<crate::reference::Entry>,
     pub usage: Usage,
 }
 
@@ -107,8 +111,8 @@ impl<B: Backend> Brain for Engine<B> {
             cards,
             next,
             seen: raw.seen,
-            papers: Vec::new(),
-            entries: Vec::new(),
+            papers: raw.papers,
+            entries: raw.entries,
             usage: raw.usage,
         })
     }
@@ -151,6 +155,8 @@ impl<B: Backend> Brain for Engine<B> {
             text,
             sources,
             seen: raw.seen,
+            papers: raw.papers,
+            entries: raw.entries,
             usage: raw.usage,
             ..Default::default()
         })
@@ -344,6 +350,7 @@ mod tests {
                     input: 1,
                     ..Default::default()
                 },
+                ..Default::default()
             })
         }
     }

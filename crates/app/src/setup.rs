@@ -9,20 +9,19 @@ use serde::Serialize;
 use yeobaek_brain::BrainError;
 use yeobaek_brain::config::{Change, Config};
 use yeobaek_brain::keys::{self, KeySource, KeyStore, Secret};
+use yeobaek_brain::links::{self, Link, Links};
 use yeobaek_brain::proxy::Models;
+use yeobaek_brain::tools::{self, State};
 use yeobaek_library::root::Probe;
 use yeobaek_library::{Imported, Index, Library, claude_code};
 
 /// 늘 고를 수 있는 모델. OpenAI·Google은 키가 있을 때 회사에서 받은 목록을, Claude Code는 명령이 있을 때 더한다
 pub const CHOICES: [(&str, &str); 3] = [
-    ("anthropic/claude-opus-5-5", "Claude Opus 5.5 · 가장 깊게"),
-    (
-        "anthropic/claude-sonnet-5-5",
-        "Claude Sonnet 5.5 · 빠르고 고르게",
-    ),
+    ("anthropic/claude-opus-5-5", "Claude Opus 5.5 (가장 꼼꼼함)"),
+    ("anthropic/claude-sonnet-5-5", "Claude Sonnet 5.5 (빠름)"),
     (
         "anthropic/claude-haiku-5-5",
-        "Claude Haiku 5.5 · 가장 빠르고 싸게",
+        "Claude Haiku 5.5 (가장 빠르고 저렴함)",
     ),
 ];
 
@@ -32,13 +31,76 @@ pub struct Choice {
     pub label: String,
 }
 
-/// Claude Code CLI로 고를 수 있는 것: (모델, 설명)
-pub const CLI_CHOICES: [(&str, &str); 4] = [
-    ("default", "로그인한 계정의 기본 모델"),
-    ("opus", "opus"),
-    ("sonnet", "sonnet"),
-    ("haiku", "haiku"),
+/// 여백이 아는 CLI. 도구를 막고 부를 줄 안다
+struct KnownCli {
+    id: &'static str,
+    name: &'static str,
+    state: fn() -> State,
+    /// "default"는 그 CLI의 기본 모델
+    models: &'static [&'static str],
+    install: &'static str,
+    login: &'static str,
+}
+
+const CLIS: [KnownCli; 3] = [
+    KnownCli {
+        id: yeobaek_brain::cli::PROVIDER,
+        name: "Claude Code",
+        state: yeobaek_brain::cli::state,
+        models: &["default", "opus", "sonnet", "haiku"],
+        install: if cfg!(windows) {
+            "irm https://claude.ai/install.ps1 | iex"
+        } else {
+            "curl -fsSL https://claude.ai/install.sh | bash"
+        },
+        login: "claude auth login",
+    },
+    KnownCli {
+        id: tools::CODEX,
+        name: "Codex",
+        state: tools::codex_state,
+        models: &["default"],
+        install: "npm install -g @openai/codex",
+        login: "codex login",
+    },
+    KnownCli {
+        id: tools::GEMINI,
+        name: "Gemini CLI",
+        state: tools::gemini_state,
+        models: &["default", "pro", "flash", "flash-lite"],
+        install: "npm install -g @google/gemini-cli",
+        login: "gemini",
+    },
 ];
+
+/// CLI 하나가 이 컴퓨터에서 어떤가. 명령은 사용자가 터미널에 붙여 넣는다(앱이 실행하지 않는다)
+#[derive(Debug, Clone, Serialize)]
+pub struct CliView {
+    pub id: String,
+    pub name: String,
+    pub state: State,
+    pub install: String,
+    pub login: String,
+}
+
+/// 사용자가 더한 연결 하나(키는 없다)
+#[derive(Debug, Clone, Serialize)]
+pub struct LinkView {
+    pub id: String,
+    #[serde(flatten)]
+    pub link: Link,
+}
+
+/// CLI마다 물어본 상태. 저마다 몇 초 걸릴 수 있어 함께 묻는다
+pub fn cli_states() -> Vec<(&'static str, State)> {
+    std::thread::scope(|s| {
+        let asked: Vec<_> = CLIS.iter().map(|c| (c.id, s.spawn(c.state))).collect();
+        asked
+            .into_iter()
+            .map(|(id, h)| (id, h.join().unwrap_or(State::Missing)))
+            .collect()
+    })
+}
 
 /// 회사 하나의 키 상태(키 자체는 없다)
 #[derive(Debug, Clone, Serialize)]
@@ -62,6 +124,8 @@ pub struct SetupView {
     /// 키체인을 열지 못한 까닭(있으면)
     pub keychain_error: Option<String>,
     pub models: Models,
+    /// 사용자가 더한 AI 연결
+    pub links: Vec<LinkView>,
     pub choices: Vec<Choice>,
     /// 사진 역할로 고를 수 있는 그림 모델(설정된 것만. 회사 목록은 `model_choices` 명령이 받는다)
     pub images: Vec<Choice>,
@@ -121,7 +185,7 @@ fn base_choices(models: &Models) -> Vec<Choice> {
     // 설정 파일에 손으로 적었거나 전에 고른 모델도 남긴다
     for m in [&models.chat, &models.auto, &models.make] {
         if !choices.iter().any(|c| &c.id == m) {
-            choices.push(choice(m.clone(), format!("{m} · 지금 설정")));
+            choices.push(choice(m.clone(), format!("{m} (지금 설정)")));
         }
     }
     choices
@@ -135,20 +199,75 @@ pub struct ChoicesView {
     pub images: Vec<Choice>,
     /// 목록을 받지 못한 회사와 까닭
     pub notes: Vec<String>,
+    pub clis: Vec<CliView>,
 }
 
 pub fn choices(
     models: &Models,
     store: &dyn KeyStore,
-    list: impl Fn(&str) -> Result<(Vec<String>, Vec<String>), BrainError>,
-    cli: bool,
+    links: &Links,
+    list: impl Fn(&str) -> Result<(Vec<String>, Vec<String>), BrainError> + Sync,
+    link_models: impl Fn(&str, &Link) -> Result<Vec<String>, BrainError> + Sync,
+    clis: &[(&str, State)],
 ) -> ChoicesView {
     let mut images = Vec::new();
-    let mut out = CHOICES
-        .iter()
-        .map(|(id, l)| choice(*id, *l))
-        .collect::<Vec<_>>();
+    let mut out = Vec::new();
     let mut notes = Vec::new();
+    // 바로 쓸 수 있는 CLI를 맨 위에
+    for c in &CLIS {
+        let state = clis.iter().find(|(id, _)| *id == c.id).map(|(_, s)| *s);
+        if matches!(state, Some(State::Ready | State::Installed)) {
+            out.extend(c.models.iter().map(|m| {
+                let m_name = if *m == "default" { "기본 모델" } else { m };
+                choice(format!("{}/{m}", c.id), format!("{} ({m_name})", c.name))
+            }));
+        }
+    }
+    out.extend(CHOICES.iter().map(|(id, l)| choice(*id, *l)));
+    // 더한 연결에 모델 목록을 함께 묻는다. 꺼져 있는 곳 하나가 나머지를 늦추지 않게
+    let asked: Vec<_> = std::thread::scope(|s| {
+        let ask = &link_models;
+        let hs: Vec<_> = links
+            .iter()
+            .map(|(id, l)| {
+                let api = l.kind == links::Kind::Api;
+                (id, l, api.then(|| s.spawn(move || ask(id, l))))
+            })
+            .collect();
+        hs.into_iter()
+            .map(|(id, l, h)| {
+                (
+                    id,
+                    l,
+                    h.map(|h| {
+                        h.join().unwrap_or_else(|_| {
+                            Err(BrainError::Unavailable(
+                                "앱 안에서 문제가 생겼습니다".into(),
+                            ))
+                        })
+                    }),
+                )
+            })
+            .collect()
+    });
+    for (id, l, models) in asked {
+        let Some(models) = models else {
+            out.push(choice(format!("{id}/default"), l.name.clone()));
+            continue;
+        };
+        let mut names = models.unwrap_or_else(|e| {
+            notes.push(format!("{} 모델 목록을 받지 못했습니다({e}).", l.name));
+            Vec::new()
+        });
+        if !l.model.is_empty() && !names.contains(&l.model) {
+            names.insert(0, l.model.clone());
+        }
+        out.extend(
+            names
+                .into_iter()
+                .map(|m| choice(format!("{id}/{m}"), format!("{}: {m}", l.name))),
+        );
+    }
     for (provider, name, _) in keys::PROVIDERS.iter().filter(|(p, _, _)| *p != "anthropic") {
         if !matches!(store.get(provider), Ok(Some(_))) {
             continue;
@@ -158,24 +277,16 @@ pub fn choices(
                 out.extend(
                     names
                         .into_iter()
-                        .map(|m| choice(format!("{provider}/{m}"), format!("{name} · {m}"))),
+                        .map(|m| choice(format!("{provider}/{m}"), format!("{name}: {m}"))),
                 );
                 images.extend(
                     pictures
                         .into_iter()
-                        .map(|m| choice(format!("{provider}/{m}"), format!("{name} · {m}"))),
+                        .map(|m| choice(format!("{provider}/{m}"), format!("{name}: {m}"))),
                 );
             }
-            Err(e) => notes.push(format!("{name} 모델 목록을 받지 못했습니다({e})")),
+            Err(e) => notes.push(format!("{name} 모델 목록을 받지 못했습니다({e}).")),
         }
-    }
-    if cli {
-        out.extend(CLI_CHOICES.iter().map(|(m, l)| {
-            choice(
-                format!("{}/{m}", yeobaek_brain::cli::PROVIDER),
-                format!("Claude Code · {l}"),
-            )
-        }));
     }
     for c in base_choices(models) {
         if !out.iter().any(|o| o.id == c.id) {
@@ -191,6 +302,19 @@ pub fn choices(
         choices: out,
         images,
         notes,
+        clis: CLIS
+            .iter()
+            .map(|c| CliView {
+                id: c.id.into(),
+                name: c.name.into(),
+                state: clis
+                    .iter()
+                    .find(|(id, _)| *id == c.id)
+                    .map_or(State::Missing, |(_, s)| *s),
+                install: c.install.into(),
+                login: c.login.into(),
+            })
+            .collect(),
     }
 }
 
@@ -200,7 +324,7 @@ fn base_images(models: &Models) -> Vec<Choice> {
     if p.is_empty() {
         Vec::new()
     } else {
-        vec![choice(p, format!("{p} · 지금 설정"))]
+        vec![choice(p, format!("{p} (지금 설정)"))]
     }
 }
 
@@ -228,6 +352,14 @@ pub fn view(config: &Config, store: &dyn KeyStore, counts: Option<Counts>) -> Se
             .collect(),
         keychain_error,
         models: config.models.clone(),
+        links: config
+            .ai
+            .iter()
+            .map(|(id, l)| LinkView {
+                id: id.clone(),
+                link: l.clone(),
+            })
+            .collect(),
         editor: config.editor.clone(),
         choices,
         images,
@@ -296,7 +428,7 @@ pub fn save_key(
         Ok(()) => None,
         Err(BrainError::Unauthorized) => {
             return Err(format!(
-                "{name}이(가) 이 키를 받지 않았습니다. 저장하지 않았습니다. 키를 다시 복사해 주세요"
+                "{name}에서 이 키를 받아 주지 않아 저장하지 않았습니다. 키를 다시 복사해 주세요"
             ));
         }
         Err(e) => Some(format!(
@@ -308,6 +440,132 @@ pub fn save_key(
         key: keys::source(store, provider),
         note,
     })
+}
+
+/// 더한 연결의 모델 목록
+pub fn link_models(id: &str, l: &Link, store: &dyn KeyStore) -> Result<Vec<String>, BrainError> {
+    let key = if l.keyed {
+        store
+            .get(&links::key_account(id))
+            .map_err(|e| BrainError::Blocked(e.to_string()))?
+    } else {
+        None
+    };
+    yeobaek_brain::compat::Compat::new(&l.name, &l.url, key, "")?.models()
+}
+
+/// AI 연결을 더한 결과: 새 연결의 번호와 알릴 것
+#[derive(Debug, Clone, Serialize)]
+pub struct Linked {
+    pub id: String,
+    pub note: Option<String>,
+}
+
+/// AI 연결을 더한다. API는 한 번 물어보고, CLI는 명령이 있는지 본다. 키는 키체인에만 넣는다
+pub fn add_link(
+    config_path: &Path,
+    have: &Links,
+    store: &dyn KeyStore,
+    draft: &Link,
+    key: &str,
+    now_ms: u64,
+) -> Result<(Linked, Config), String> {
+    let mut l = draft.checked()?;
+    if have.len() >= links::MAX_LINKS {
+        return Err(format!(
+            "AI 연결은 {}개까지 추가할 수 있습니다",
+            links::MAX_LINKS
+        ));
+    }
+    if have.values().any(|h| h.name == l.name) {
+        return Err("같은 이름의 연결이 있습니다. 다른 이름을 적어 주세요".into());
+    }
+    let mut note = None;
+    let mut secret = None;
+    match l.kind {
+        links::Kind::Api => {
+            if !key.trim().is_empty() {
+                secret = Some(yeobaek_brain::custom::check_key(key)?);
+            }
+            l.keyed = secret.is_some();
+            (l.url, note) = links::probe(&l, secret.clone())?;
+        }
+        links::Kind::Cli => {
+            tools::program_of(&l.command)?;
+        }
+    }
+    // 지운 연결의 번호를 다시 쓰지 않는다
+    let mut n = now_ms;
+    while have.contains_key(&format!("ai-{n}")) {
+        n += 1;
+    }
+    let id = format!("ai-{n}");
+    let account = links::key_account(&id);
+    if let Some(k) = &secret {
+        store.set(&account, k).map_err(|e| e.to_string())?;
+    }
+    match yeobaek_brain::config::update_at(config_path, &[Change::AddAi(id.clone(), l)]) {
+        Ok(config) => Ok((Linked { id, note }, config)),
+        Err(e) => {
+            if secret.is_some()
+                && let Err(k) = store.delete(&account)
+            {
+                return Err(format!(
+                    "{e}. 키체인에 넣은 키({account})도 지우지 못했습니다: {k}"
+                ));
+            }
+            Err(e)
+        }
+    }
+}
+
+/// 더한 연결을 지운다. 쓰고 있으면 지우지 않는다(다른 AI로 몰래 바꾸지 않는다)
+pub fn remove_link(
+    config_path: &Path,
+    config: &Config,
+    store: &dyn KeyStore,
+    id: &str,
+) -> Result<Config, String> {
+    let l = config
+        .ai
+        .get(id)
+        .ok_or("직접 추가한 연결만 지울 수 있습니다")?;
+    let m = &config.models;
+    let head = format!("{id}/");
+    if [&m.chat, &m.auto, &m.make, &m.photo]
+        .iter()
+        .any(|m| m.starts_with(&head))
+    {
+        return Err("지금 쓰는 AI입니다. 먼저 다른 모델을 골라 주세요".into());
+    }
+    // 키를 먼저 지운다(키를 못 지웠는데 목록에서만 사라지지 않게)
+    if l.keyed {
+        store
+            .delete(&links::key_account(id))
+            .map_err(|e| e.to_string())?;
+    }
+    yeobaek_brain::config::update_at(config_path, &[Change::RemoveAi(id.into())])
+}
+
+/// 고른 모델에 짧은 부탁을 하나 보내 정말 되는지 본다(사용자가 누를 때만. 토큰이 조금 든다)
+pub fn check_model(model: &str) -> Result<String, String> {
+    let mut brain = yeobaek_brain::proxy::ModelRef::parse(model)
+        .and_then(|m| m.connect())
+        .map_err(|e| e.to_string())?;
+    let req = yeobaek_brain::AskRequest {
+        question:
+            "연결을 확인하는 중입니다. info 항목 하나에 \u{201c}연결됨\u{201d}이라고만 적어 주세요."
+                .into(),
+        ..Default::default()
+    };
+    match brain.ask(&req) {
+        Ok(_) => Ok("답이 왔습니다. 쓸 수 있습니다.".into()),
+        Err(BrainError::Malformed(_)) => Err(
+            "연결은 되지만 여백이 읽을 수 있는 모양으로 답하지 못했습니다. 더 큰 모델을 골라 보세요".into(),
+        ),
+        Err(BrainError::Unauthorized) => Err("키가 맞지 않습니다. 키를 다시 넣어 주세요".into()),
+        Err(e) => Err(e.to_string()),
+    }
 }
 
 /// 역할별 모델을 바꾼다. 고를 수 있는 목록 밖이면 꼴(`회사/모델`)만 본다
@@ -429,11 +687,13 @@ mod tests {
         let c = choices(
             &Models::default(),
             &store,
+            &Links::default(),
             |p| {
                 asked.lock().unwrap().push(p.to_string());
                 Ok((vec!["gpt-x".into()], vec!["gpt-image-x".into()]))
             },
-            true,
+            |_, _| panic!("더한 연결이 없다"),
+            &[("claude-code", State::Ready), ("codex", State::LoggedOut)],
         );
         assert_eq!(
             *asked.lock().unwrap(),
@@ -442,7 +702,13 @@ mod tests {
         );
         let ids: Vec<&str> = c.choices.iter().map(|c| c.id.as_str()).collect();
         assert!(ids.contains(&"openai/gpt-x"));
-        assert!(ids.contains(&"claude-code/default"));
+        assert_eq!(ids[0], "claude-code/default", "키 없이 쓰는 것을 맨 위에");
+        assert!(
+            !ids.contains(&"codex/default"),
+            "로그인하지 않은 CLI는 고를 수 없다"
+        );
+        assert_eq!(c.clis.len(), 3);
+        assert_eq!(c.clis[2].state, State::Missing);
         assert!(ids.contains(&"anthropic/claude-opus-5-5"));
         assert!(
             !ids.contains(&"openai/gpt-image-x"),
@@ -456,11 +722,98 @@ mod tests {
         let c = choices(
             &Models::default(),
             &store,
+            &Links::default(),
             |_| Err(BrainError::Unauthorized),
-            false,
+            |_, _| panic!("더한 연결이 없다"),
+            &[],
         );
         assert_eq!(c.notes.len(), 1);
         assert!(!c.choices.iter().any(|c| c.id.starts_with("claude-code/")));
+    }
+
+    fn link(name: &str, kind: links::Kind) -> Link {
+        Link {
+            name: name.into(),
+            kind,
+            url: String::new(),
+            keyed: false,
+            model: String::new(),
+            command: String::new(),
+        }
+    }
+
+    /// 더한 연결: 목록을 주는 곳, 꺼져 있지만 모델을 적어 둔 곳, 명령
+    #[test]
+    fn added_links_show_up_as_choices() {
+        let mut off = link("꺼진 곳", links::Kind::Api);
+        off.model = "내모델".into();
+        let have: Links = [
+            ("ai-1".to_string(), link("올라마", links::Kind::Api)),
+            ("ai-2".to_string(), off),
+            ("ai-3".to_string(), link("내 명령", links::Kind::Cli)),
+        ]
+        .into();
+        let c = choices(
+            &Models::default(),
+            &MemoryKeys::default(),
+            &have,
+            |_| panic!("키가 없다"),
+            |id, _| match id {
+                "ai-1" => Ok(vec!["qwen3:8b".into()]),
+                _ => Err(BrainError::Unavailable("연결 실패".into())),
+            },
+            &[],
+        );
+        let found: Vec<(&str, &str)> = c
+            .choices
+            .iter()
+            .filter(|c| c.id.starts_with("ai-"))
+            .map(|c| (c.id.as_str(), c.label.as_str()))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                ("ai-1/qwen3:8b", "올라마: qwen3:8b"),
+                ("ai-2/내모델", "꺼진 곳: 내모델"),
+                ("ai-3/default", "내 명령"),
+            ]
+        );
+        assert_eq!(c.notes.len(), 1, "{:?}", c.notes);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn links_are_added_and_removed_but_never_the_one_in_use() {
+        let dir = std::env::temp_dir().join(format!("yeobaek-links-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        let store = MemoryKeys::default();
+        let mut d = link("내 명령", links::Kind::Cli);
+        d.command = "no-such-command-zz".into();
+        let e = add_link(&path, &Links::default(), &store, &d, "", 5).unwrap_err();
+        assert!(e.contains("찾지 못했습니다"), "{e}");
+        assert!(!path.exists());
+        d.command = "cat -".into();
+        let (added, config) = add_link(&path, &Links::default(), &store, &d, "", 5).unwrap();
+        assert_eq!(added.id, "ai-5");
+        assert_eq!(config.ai["ai-5"].command, "cat -");
+        let e = add_link(&path, &config.ai, &store, &d, "", 5).unwrap_err();
+        assert!(e.contains("같은 이름"), "{e}");
+
+        let used = save_models(
+            &path,
+            Models {
+                chat: "ai-5/default".into(),
+                ..Models::default()
+            },
+        )
+        .unwrap();
+        let e = remove_link(&path, &used, &store, "ai-5").unwrap_err();
+        assert!(e.contains("지금 쓰는 AI"), "{e}");
+        let free = save_models(&path, Models::default()).unwrap();
+        let left = remove_link(&path, &free, &store, "ai-5").unwrap();
+        assert!(left.ai.is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     struct Local;
